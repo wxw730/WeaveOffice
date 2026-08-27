@@ -48,3 +48,7 @@ Before implementing business functionality:
 Read this file completely before implementation:
 
 `docs/collaborative-sheet-plan.md`
+
+Read the current roadmap and technology decisions before starting a new stage:
+
+`docs/development-roadmap.md`

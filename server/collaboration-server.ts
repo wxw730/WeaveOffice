@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 
 import {
   docs,
+  getYDoc,
   setupWSConnection,
 } from '@y/websocket-server/utils'
 import { WebSocketServer, type WebSocket } from 'ws'
@@ -12,6 +13,16 @@ import {
   COLLABORATION_WEBSOCKET_PATH,
   parseCollaborationRoomName,
 } from '../shared/collaboration-room.js'
+import {
+  parseCollaborationCompactionThreshold,
+  prepareCollaborationDataDirectory,
+} from './config/collaboration-server-config.js'
+import {
+  createCollaborationRoomPersistence,
+  createLeveldbCollaborationPersistence,
+  DEFAULT_COLLABORATION_COMPACTION_THRESHOLD,
+  type CollaborationPersistence,
+} from './persistence/index.js'
 
 const DEFAULT_HOST = '0.0.0.0'
 const DEFAULT_PORT = 1234
@@ -28,6 +39,8 @@ export interface CollaborationServerOptions {
   host?: string
   port?: number
   idleRoomTimeoutMs?: number
+  persistence?: CollaborationPersistence
+  compactAfterUpdates?: number
   authorize?: (
     context: CollaborationConnectionContext,
   ) => boolean | Promise<boolean>
@@ -98,6 +111,34 @@ export function createCollaborationServer(
   const idleRoomTimeoutMs =
     options.idleRoomTimeoutMs ?? DEFAULT_IDLE_ROOM_TIMEOUT_MS
   const idleRoomTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const compactionThreshold =
+    options.compactAfterUpdates ?? DEFAULT_COLLABORATION_COMPACTION_THRESHOLD
+
+  if (
+    !Number.isSafeInteger(compactionThreshold) ||
+    compactionThreshold < 0
+  ) {
+    throw new TypeError('compactAfterUpdates must be a non-negative integer.')
+  }
+
+  const roomPersistence = options.persistence
+    ? createCollaborationRoomPersistence(options.persistence, {
+        compactAfterUpdates: compactionThreshold,
+      })
+    : null
+  let closing = false
+  let closePromise: Promise<void> | null = null
+
+  const getPersistenceHealth = () =>
+    roomPersistence?.getHealth() ?? {
+      enabled: false as const,
+      status: 'disabled' as const,
+      failureCount: 0,
+      lastFailureAt: null,
+      lastFailedOperation: null,
+      compactionCount: 0,
+      compactionThreshold,
+    }
 
   const httpServer: Server = createServer((request, response) => {
     if (request.method === 'GET' && request.url === '/health') {
@@ -105,6 +146,18 @@ export function createCollaborationServer(
         status: 'ok',
         activeRooms: docs.size,
         connectedClients: websocketServer.clients.size,
+        persistence: getPersistenceHealth(),
+      })
+      return
+    }
+
+    if (request.method === 'GET' && request.url === '/ready') {
+      const persistence = getPersistenceHealth()
+      const ready = !closing && persistence.status !== 'degraded'
+
+      writeJson(response, ready ? 200 : 503, {
+        status: ready ? 'ready' : 'not_ready',
+        persistence,
       })
       return
     }
@@ -128,6 +181,10 @@ export function createCollaborationServer(
   }
 
   const scheduleIdleRoomCleanup = (roomName: string): void => {
+    if (closing) {
+      return
+    }
+
     clearIdleRoomTimer(roomName)
 
     const timer = setTimeout(() => {
@@ -135,8 +192,23 @@ export function createCollaborationServer(
       const document = docs.get(roomName)
 
       if (document && document.conns.size === 0) {
-        document.destroy()
-        docs.delete(roomName)
+        void (async () => {
+          const canRelease = roomPersistence
+            ? await roomPersistence.release(roomName, document)
+            : true
+
+          if (
+            canRelease &&
+            document.conns.size === 0 &&
+            docs.get(roomName) === document
+          ) {
+            document.destroy()
+            docs.delete(roomName)
+          }
+        })().catch((error: unknown) => {
+          console.error(`Failed to persist idle room ${roomName}.`, error)
+          scheduleIdleRoomCleanup(roomName)
+        })
       }
     }, idleRoomTimeoutMs)
 
@@ -157,6 +229,24 @@ export function createCollaborationServer(
     })
   }
 
+  const preparePersistedRoom = async (roomName: string): Promise<void> => {
+    if (!roomPersistence) {
+      return
+    }
+
+    const document = getYDoc(roomName, true)
+
+    try {
+      await roomPersistence.prepare(roomName, document)
+    } catch (error) {
+      if (document.conns.size === 0 && docs.get(roomName) === document) {
+        document.destroy()
+        docs.delete(roomName)
+      }
+      throw error
+    }
+  }
+
   httpServer.on('upgrade', (request, socket, head) => {
     void (async () => {
       const context = parseConnectionContext(request)
@@ -170,6 +260,14 @@ export function createCollaborationServer(
         rejectUpgrade(socket, 403, 'Forbidden')
         return
       }
+
+      if (closing) {
+        rejectUpgrade(socket, 503, 'Service Unavailable')
+        return
+      }
+
+      clearIdleRoomTimer(context.roomName)
+      await preparePersistedRoom(context.roomName)
 
       websocketServer.handleUpgrade(request, socket, head, (websocket) => {
         acceptConnection(websocket, request, context.roomName)
@@ -207,37 +305,60 @@ export function createCollaborationServer(
     },
 
     close() {
-      for (const timer of idleRoomTimers.values()) {
-        clearTimeout(timer)
-      }
-      idleRoomTimers.clear()
-
-      for (const websocket of websocketServer.clients) {
-        websocket.terminate()
+      if (closePromise) {
+        return closePromise
       }
 
-      for (const [roomName, document] of docs) {
-        document.destroy()
-        docs.delete(roomName)
-      }
+      closePromise = (async () => {
+        closing = true
+        for (const timer of idleRoomTimers.values()) {
+          clearTimeout(timer)
+        }
+        idleRoomTimers.clear()
 
-      if (!listening) {
-        websocketServer.close()
-        return Promise.resolve()
-      }
+        for (const websocket of websocketServer.clients) {
+          websocket.terminate()
+        }
 
-      return new Promise((resolve, reject) => {
-        httpServer.close((error) => {
-          if (error) {
-            reject(error)
-            return
+        let closeError: unknown = null
+
+        try {
+          await roomPersistence?.close()
+        } catch (error) {
+          closeError = error
+        }
+
+        for (const [roomName, document] of docs) {
+          document.destroy()
+          docs.delete(roomName)
+        }
+
+        if (listening) {
+          try {
+            await new Promise<void>((resolve, reject) => {
+              httpServer.close((error) => {
+                if (error) {
+                  reject(error)
+                  return
+                }
+
+                listening = false
+                resolve()
+              })
+            })
+          } catch (error) {
+            closeError ??= error
           }
+        }
 
-          listening = false
-          websocketServer.close()
-          resolve()
-        })
-      })
+        websocketServer.close()
+
+        if (closeError !== null) {
+          throw closeError
+        }
+      })()
+
+      return closePromise
     },
   }
 }
@@ -249,18 +370,42 @@ async function startFromCommandLine(): Promise<void> {
     throw new TypeError('PORT must be a non-negative integer.')
   }
 
+  const persistenceDirectory = await prepareCollaborationDataDirectory(
+    process.env.COLLABORATION_DATA_DIR,
+  )
+  const compactionThreshold = parseCollaborationCompactionThreshold(
+    process.env.COLLABORATION_COMPACT_AFTER_UPDATES,
+  )
+
   const server = createCollaborationServer({
     host: process.env.HOST ?? DEFAULT_HOST,
     port: configuredPort,
+    compactAfterUpdates: compactionThreshold,
+    persistence: persistenceDirectory
+      ? createLeveldbCollaborationPersistence(persistenceDirectory)
+      : undefined,
   })
-  const address = await server.listen()
+  let address: CollaborationServerAddress
+
+  try {
+    address = await server.listen()
+  } catch (error) {
+    await server.close()
+    throw error
+  }
 
   console.log(
-    `Collaboration server listening on ws://${address.host}:${address.port}${COLLABORATION_WEBSOCKET_PATH}`,
+    `Collaboration server listening on ws://${address.host}:${address.port}${COLLABORATION_WEBSOCKET_PATH} (${persistenceDirectory ? `LevelDB: ${persistenceDirectory}, compact after ${compactionThreshold} updates` : 'in-memory'})`,
   )
 
   const shutdown = (): void => {
-    void server.close().finally(() => process.exit(0))
+    void server.close().then(
+      () => process.exit(0),
+      (error: unknown) => {
+        console.error('Failed to close the collaboration server.', error)
+        process.exit(1)
+      },
+    )
   }
 
   process.once('SIGINT', shutdown)

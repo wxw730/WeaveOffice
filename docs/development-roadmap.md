@@ -1,0 +1,171 @@
+# WeaveOffice 开发路线图与技术栈
+
+最后更新：2026-08-27
+
+本文档记录当前已经确定的产品方向、技术选型、实施顺序和阶段验收标准。开始新的开发阶段前，
+应先阅读本文件和 `docs/collaborative-sheet-plan.md`，并在阶段完成后更新进度。
+
+## 1. 产品方向
+
+WeaveOffice 是开源实时协同办公套件，当前先完成协作电子表格，后续扩展文档管理、上传、
+分享、权限、统计和 Word/DOCX 在线编辑。
+
+目标：
+
+- 单文档 20 人流畅协作，目标支持 50 人在线。
+- 表格与 Word 共用账号、权限、分享、存储、统计和任务系统。
+- 只使用 Univer OSS，不使用 Univer Pro 或商业协同 SDK。
+- Yjs 是协同数据源，Univer 负责编辑界面和本地计算。
+
+## 2. 已确定的技术栈
+
+### 2.1 前端与协同
+
+| 领域 | 选型 | 用途 |
+| --- | --- | --- |
+| 前端 | Vue 3、TypeScript、Vite | 产品界面与构建 |
+| 表格 | Univer OSS | 表格编辑、样式和公式计算 |
+| 协同 | Yjs | CRDT、离线编辑和并发合并 |
+| 实时通信 | WebSocket、`ws`、`y-websocket` | 房间内增量同步 |
+| 浏览器测试 | Playwright | 双客户端真实协同回归 |
+
+### 2.2 后端产品化
+
+| 领域 | 选型 | 用途 |
+| --- | --- | --- |
+| 语言 | TypeScript | API、协作服务和 Worker 共用类型 |
+| 运行时 | Node.js 24 LTS | HTTP、WebSocket 和后台任务 |
+| HTTP API | Fastify 5 | 账号、文档、分享、上传和统计 API |
+| API Schema | TypeBox、JSON Schema、OpenAPI | 请求校验、类型推导和接口文档 |
+| 数据访问 | Drizzle ORM、`pg`、Drizzle Kit | PostgreSQL 查询与迁移 |
+| 主数据库 | PostgreSQL 18 | 业务数据、Yjs 增量和快照 |
+| 对象存储 | MinIO（本地）、S3 兼容服务（生产） | XLSX、DOCX、图片、附件和归档 |
+| 分布式中间件 | Valkey 或 Redis | 跨实例广播、缓存、限流和会话 |
+| 后台任务 | BullMQ | 导入导出、快照压缩和统计聚合 |
+| 日志与监控 | Pino、Prometheus、OpenTelemetry | 日志、指标和链路追踪 |
+| 部署 | Docker Compose，后期 Kubernetes | 单机和集群部署 |
+
+主线后端继续使用 Node.js + TypeScript。Yjs 属于 JavaScript/TypeScript 生态，WebSocket 是
+I/O 密集型工作；XLSX/DOCX 转换等 CPU 密集任务放入独立 Worker，不阻塞协作连接。
+
+## 3. 数据存储边界
+
+### PostgreSQL
+
+保存用户、会话、文档元数据、成员权限、分享链接、审计日志、统计数据，以及生产环境的
+Yjs 二进制增量和快照。Yjs 数据使用 `BYTEA`，不能在每次按键时写入完整工作簿 JSON。
+
+计划中的核心表：
+
+- `users`
+- `sessions`
+- `documents`
+- `document_members`
+- `document_shares`
+- `yjs_document_snapshots`
+- `yjs_document_updates`
+- `uploaded_files`
+- `audit_logs`
+- `document_daily_stats`
+
+### LevelDB
+
+只用于当前单机持久化阶段。通过 `CollaborationPersistence` 接口隔离，后续替换为 PostgreSQL
+适配器时不得修改 Vue、Univer、Yjs 数据模型或协同适配器。
+
+### 对象存储
+
+保存用户上传的 XLSX/DOCX、图片、附件、导出文件、大型归档快照和备份。PostgreSQL 只保存
+对象键、大小、摘要、内容类型和归属关系。
+
+### Valkey / Redis
+
+只保存可重建的临时数据和分布式消息，不是文档最终数据源。Awareness 在线状态也不持久化。
+
+## 4. 总体架构
+
+```text
+Vue / Univer / Yjs
+├── REST API ──────> Fastify API ──────> PostgreSQL
+│                         └────────────> S3 / MinIO
+└── WebSocket ─────> Collaboration Server
+                          ├────────────> Yjs 增量与快照
+                          └────────────> Valkey / Redis 跨实例广播
+
+BullMQ Worker
+├── XLSX / DOCX 导入导出
+├── 快照压缩
+└── 统计聚合
+```
+
+建议的后端目录演进：
+
+```text
+apps/web
+apps/api
+apps/collaboration
+apps/worker
+packages/contracts
+packages/collaboration-core
+packages/persistence
+```
+
+在当前单体规模下不急于拆成多个部署单元，先通过模块边界保证以后可以拆分。
+
+## 5. 开发路线图
+
+### 阶段 A：本地协作 MVP（已完成）
+
+- 单元格、公式、样式、数字格式同步。
+- 稳定行列 ID 和并发插入、删除。
+- 合并、隐藏、尺寸、冻结和工作表生命周期。
+- 协同安全撤销重做、断线重连、离线合并。
+- 双浏览器自动化测试和循环写入检测。
+
+### 阶段 B：文档持久化（已完成）
+
+1. 定义 `CollaborationPersistence` 接口。✓
+2. 实现 LevelDB 本地适配器。✓
+3. 接入房间初始化、增量写入、回收和服务关闭生命周期。✓
+4. 实现服务重启后的文档恢复。✓
+5. 增加房间隔离和 Awareness 不持久化测试。✓
+6. 增加空文档和存储失败测试。✓
+7. 增加数据目录配置校验、损坏数据保护、持久化健康状态和就绪检查。✓
+8. 实现可配置的快照阈值、顺序增量写入和活跃房间压缩。✓
+
+验收标准：所有客户端退出或 Node.js 重启后文档仍可恢复；Awareness 不落盘；原有协同和
+双浏览器回归全部通过。
+
+### 阶段 C：后端产品化
+
+1. 引入 Fastify，拆分 REST API 和 WebSocket 协作模块。
+2. 引入 PostgreSQL、Drizzle Schema 和迁移。
+3. 实现用户、会话和服务端 WebSocket 鉴权。
+4. 实现文档 CRUD、列表、复制、回收站。
+5. 实现所有者、编辑者、查看者权限。
+6. 实现分享链接、有效期、密码和取消分享。
+7. 实现 XLSX 上传、导入和导出。
+8. 实现访问、编辑和活跃用户统计及审计日志。
+
+### 阶段 D：生产部署与水平扩展
+
+1. 使用 Valkey/Redis 进行多实例 Yjs 更新广播。
+2. 使用 MinIO/S3 保存上传文件和附件。
+3. 使用 BullMQ 处理导入导出、快照压缩和统计任务。
+4. 增加限流、备份、恢复、监控、告警和压测。
+5. 完成单文档 20 人流畅、50 人在线目标验收。
+
+### 阶段 E：Word/DOCX 在线协作
+
+1. 抽象 `spreadsheet` 和 `document` 文档类型。
+2. 建立独立富文本 Yjs 适配器。
+3. 实现段落、样式、列表、表格、图片协同。
+4. 实现 DOCX 上传、解析、在线编辑和导出。
+5. 复用账号、权限、分享、统计、对象存储和 Worker。
+6. 建立双浏览器 Word 协作回归测试。
+
+## 6. 当前开发焦点
+
+阶段 B 的 LevelDB 单机持久化、故障保护、快照阈值和自动化验收已经完成。下一步进入阶段 C：
+先搭建 Fastify API 骨架和 PostgreSQL 本地开发环境，再设计 Drizzle Schema 与数据库迁移；
+暂不安装 Valkey/Redis、BullMQ 或对象存储。

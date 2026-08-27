@@ -3,6 +3,9 @@
 开源实时协同办公套件，从多人在线表格开始。当前基于 Vue 3、TypeScript、Vite、
 Univer OSS、Yjs 和 WebSocket 构建。
 
+后续阶段、技术选型和数据存储边界见
+[开发路线图与技术栈](docs/development-roadmap.md)。
+
 当前已完成计划中的 Step 7：单元格值、公式、批量粘贴和批量删除通过
 `UniverYjsAdapter` 写入稀疏 Yjs 数据模型，并由 Node.js 协作服务器按
 `sheet:{documentId}` 隔离房间。Awareness 会同步临时用户、当前工作表和选区，页面会显示
@@ -27,10 +30,16 @@ Awareness、WebSocket/Y.Doc 的顺序释放，而且重复清理是安全的。
 npm install
 ```
 
-终端一启动内存协作服务器：
+终端一启动协作服务器。未配置数据目录时使用内存模式：
 
 ```bash
 npm run dev:server
+```
+
+需要在本地磁盘持久化时指定 LevelDB 数据目录：
+
+```bash
+COLLABORATION_DATA_DIR=.data/collaboration npm run dev:server
 ```
 
 终端二启动前端：
@@ -45,8 +54,8 @@ npm run dev
 http://localhost:5173/collaborative-sheet/demo
 ```
 
-相同 `documentId` 会同步；例如 `demo2` 会进入另一个隔离房间。协作服务器健康检查位于
-`http://localhost:1234/health`。
+相同 `documentId` 会同步；例如 `demo2` 会进入另一个隔离房间。协作服务器存活检查位于
+`http://localhost:1234/health`，就绪检查位于 `http://localhost:1234/ready`。
 
 ## 配置
 
@@ -55,10 +64,25 @@ http://localhost:5173/collaborative-sheet/demo
 
 ```text
 VITE_COLLABORATION_WS_URL=wss://example.com/collaboration
+COLLABORATION_DATA_DIR=.data/collaboration
+COLLABORATION_COMPACT_AFTER_UPDATES=500
 ```
 
-服务端支持 `HOST`、`PORT` 环境变量，并预留了 `authorize` 鉴权钩子。当前房间只保存在
-单进程内存中，最后一个客户端离开五分钟后回收；尚未加入持久化、Redis 或数据库。
+服务端支持 `HOST`、`PORT`、`COLLABORATION_DATA_DIR` 和
+`COLLABORATION_COMPACT_AFTER_UPDATES` 环境变量，并预留了 `authorize` 鉴权钩子。配置数据目录
+后，每个 Yjs 增量会立即按顺序写入 LevelDB；单个活跃房间默认累计 500 个更新后，将已有增量
+合并为压缩快照，房间空闲回收或服务关闭前还会执行最终压缩。设置阈值为 `0` 可关闭活跃期间
+的自动压缩，但不会关闭空闲和退出压缩。重新进入房间或重启服务后可以恢复，Awareness 在线
+状态不会落盘。未配置数据目录时仍为纯内存模式。
+
+Vite 会读取 `.env` 中的前端变量；服务端变量需在启动进程时传入，示例见上方持久化启动命令。
+持久化目录显式配置为空、指向文件或文件系统根目录，或者压缩阈值不是非负整数时，服务会
+拒绝启动。
+
+`/health` 始终用于判断 Node.js 进程是否存活，并返回连接数、房间数和持久化状态；一旦发生
+文档加载、增量写入、压缩或关闭失败，持久化状态会变为 `degraded`，`/ready` 会返回 HTTP
+503。加载失败的文档不会退化为空文档继续写入，从而避免覆盖原数据。当前尚未加入
+PostgreSQL、Valkey/Redis 或业务数据库。
 
 ## 验证
 
@@ -69,6 +93,7 @@ npm run inventory:univer:verify
 npm run verify:model
 npm run verify:lifecycle
 npm run verify:collaboration
+npm run verify:persistence
 npm run verify:worksheet
 npm run verify:browser
 npm run build
@@ -77,6 +102,8 @@ npm run build
 `verify:collaboration` 会临时启动随机端口服务和两个真实 WebSocket 客户端，验证同房间同步、
 跨房间隔离、主动断线、离线与在线并发修改、重连收敛、Awareness 离开与返回，以及收敛后
 不再产生循环写入；同时验证页面退出后重新进入同一房间能够恢复服务器中的文档状态。
+`verify:persistence` 会使用临时 LevelDB 数据目录启动两轮协作服务，验证空闲房间回收恢复、
+服务重启恢复、文档隔离，以及 Awareness 不落盘；测试结束后会删除临时数据。
 `verify:model` 会验证稳定行列 ID、完整单元格样式和数字格式、公式字段归一化、行列可见性、
 冻结配置迁移与结构变化、合并区域迁移、工作表标签操作、用户隔离撤销重做和并发收敛。
 `verify:lifecycle` 会验证正常初始化、初始化失败清理、重复退出，以及在 WebSocket 或 Univer
@@ -121,5 +148,7 @@ Step 7  断线重连 / 生命周期 / 批量操作强化         ✓
 回归    合并 / 冻结 / 隐藏 / 尺寸结构浏览器回归        ✓
 回归    工作表删除 / 重命名 / 排序浏览器回归           ✓
 回归    持续批量写入 / 并发编辑 / 循环写入检测         ✓
-下一步  服务端文档持久化
+扩展    LevelDB 持久化 / 房间回收 / 服务重启恢复       ✓
+下一步  持久化失败 / 损坏数据保护 / 配置完善
+后续    PostgreSQL 持久化与后端产品化
 ```
