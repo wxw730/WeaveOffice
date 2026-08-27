@@ -1,0 +1,62 @@
+{
+  "name": "weave-office",
+  "private": true,
+  "version": "0.0.0",
+  "packageManager": "npm@10.9.3",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:server": "tsx server/collaboration-server.ts",
+    "typecheck": "vue-tsc --noEmit",
+    "typecheck:server": "tsc --noEmit -p server/tsconfig.json",
+    "inventory:univer:verify": "node scripts/verify-univer-capability-inventory.mjs",
+    "inventory:univer:print": "node scripts/verify-univer-capability-inventory.mjs --print",
+    "verify:collaboration": "tsx server/verify-collaboration.ts",
+    "verify:browser": "playwright test",
+    "verify:browser:headed": "playwright test --headed",
+    "verify:lifecycle": "tsx scripts/verify-collaborative-lifecycle.ts",
+    "verify:model": "tsx scripts/verify-collaborative-model.ts",
+    "verify:worksheet": "tsx scripts/verify-worksheet-adapter.ts",
+    "build": "npm run typecheck && npm run typecheck:server && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@univerjs/core": "0.25.1",
+    "@univerjs/design": "0.25.1",
+    "@univerjs/docs": "0.25.1",
+    "@univerjs/docs-ui": "0.25.1",
+    "@univerjs/engine-formula": "0.25.1",
+    "@univerjs/engine-render": "0.25.1",
+    "@univerjs/sheets": "0.25.1",
+    "@univerjs/sheets-formula": "0.25.1",
+    "@univerjs/sheets-formula-ui": "0.25.1",
+    "@univerjs/sheets-numfmt": "0.25.1",
+    "@univerjs/sheets-numfmt-ui": "0.25.1",
+    "@univerjs/sheets-ui": "0.25.1",
+    "@univerjs/ui": "0.25.1",
+    "@y/websocket-server": "0.1.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "rxjs": "7.8.2",
+    "vue": "^3.5.41",
+    "vue-router": "4.6.4",
+    "ws": "^8.21.3",
+    "y-websocket": "^3.1.0",
+    "yjs": "13.6.32"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.62.1",
+    "@types/node": "^20.19.43",
+    "@types/ws": "^8.18.1",
+    "@vitejs/plugin-vue": "^5.2.4",
+    "tsx": "^4.23.12",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.3",
+    "vue-tsc": "^3.0.0"
+  },
+  "overrides": {
+    "@univerjs/core@0.25.1": {
+      "nanoid": "5.1.16"
+    }
+  }
+}

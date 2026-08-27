@@ -1,0 +1,1182 @@
+import { randomUUID } from 'node:crypto'
+
+import { expect, test, type Page } from '@playwright/test'
+
+import type { CollaborativeSpreadsheetTestDriver } from '../src/features/collaborative-sheet/services/create-collaborative-spreadsheet-lifecycle'
+
+declare global {
+  interface Window {
+    __COLLABORATIVE_SHEET_E2E__?: CollaborativeSpreadsheetTestDriver
+  }
+}
+
+const INITIAL_SHEET_ID = 'budget-sheet'
+const DEMO_GRID_LEFT = 62
+const DEMO_GRID_TOP = 183
+const DEMO_COLUMN_WIDTHS = [180, 110, 110, 150] as const
+const DEMO_ROW_HEIGHTS = [34, 30, 30, 30, 32] as const
+
+async function waitForSpreadsheet(page: Page): Promise<void> {
+  await expect(page.getByTestId('collaboration-connection')).toHaveAttribute(
+    'data-status',
+    'connected',
+  )
+  await page.waitForFunction(() => Boolean(window.__COLLABORATIVE_SHEET_E2E__))
+}
+
+async function setCellValue(
+  page: Page,
+  sheetId: string,
+  row: number,
+  column: number,
+  value: string | number | boolean,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, row, column, value }) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.setCellValue(
+        sheetId,
+        row,
+        column,
+        value,
+      )
+    },
+    { sheetId, row, column, value },
+  )
+}
+
+async function editDemoCellWithMouse(
+  page: Page,
+  row: number,
+  column: number,
+  value: string,
+): Promise<void> {
+  const cellLeft =
+    DEMO_GRID_LEFT +
+    DEMO_COLUMN_WIDTHS.slice(0, column).reduce(
+      (total, width) => total + width,
+      0,
+    )
+  const cellTop =
+    DEMO_GRID_TOP +
+    DEMO_ROW_HEIGHTS.slice(0, row).reduce(
+      (total, height) => total + height,
+      0,
+    )
+  const cellWidth = DEMO_COLUMN_WIDTHS[column]
+  const cellHeight = DEMO_ROW_HEIGHTS[row]
+
+  if (cellWidth === undefined || cellHeight === undefined) {
+    throw new RangeError(
+      `Demo mouse edit coordinates are unavailable for ${row},${column}.`,
+    )
+  }
+
+  await page.mouse.click(
+    cellLeft + cellWidth / 2,
+    cellTop + cellHeight / 2,
+  )
+  await page.keyboard.type(value)
+  await page.keyboard.press('Enter')
+}
+
+async function resizeFirstDemoColumnWithMouse(
+  page: Page,
+  width: number,
+): Promise<void> {
+  const columnBoundary = DEMO_GRID_LEFT + DEMO_COLUMN_WIDTHS[0]
+  const targetBoundary = DEMO_GRID_LEFT + width
+  const columnHeaderMiddle = DEMO_GRID_TOP - 16
+
+  await page.mouse.move(columnBoundary, columnHeaderMiddle)
+  await page.mouse.down()
+  await page.mouse.move(targetBoundary, columnHeaderMiddle, { steps: 8 })
+  await page.mouse.up()
+}
+
+async function getCellValue(
+  page: Page,
+  sheetId: string,
+  row: number,
+  column: number,
+): Promise<string | number | boolean | null | undefined> {
+  return page.evaluate(
+    ({ sheetId, row, column }) =>
+      window.__COLLABORATIVE_SHEET_E2E__?.getCellValue(
+        sheetId,
+        row,
+        column,
+      ),
+    { sheetId, row, column },
+  )
+}
+
+async function getCellDisplayValue(
+  page: Page,
+  sheetId: string,
+  row: number,
+  column: number,
+): Promise<string | undefined> {
+  return page.evaluate(
+    ({ sheetId, row, column }) =>
+      window.__COLLABORATIVE_SHEET_E2E__?.getCellDisplayValue(
+        sheetId,
+        row,
+        column,
+      ),
+    { sheetId, row, column },
+  )
+}
+
+async function getActiveSheetId(page: Page): Promise<string | undefined> {
+  return page.evaluate(() =>
+    window.__COLLABORATIVE_SHEET_E2E__?.getActiveSheetId(),
+  )
+}
+
+async function getSheetIds(page: Page): Promise<string[]> {
+  return page.evaluate(
+    () => window.__COLLABORATIVE_SHEET_E2E__?.getSheetIds() ?? [],
+  )
+}
+
+async function getSheetNames(page: Page): Promise<string[]> {
+  return page.evaluate(
+    () => window.__COLLABORATIVE_SHEET_E2E__?.getSheetNames() ?? [],
+  )
+}
+
+async function insertSheet(page: Page, name: string): Promise<string> {
+  return page.evaluate((sheetName) => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+    if (!driver) {
+      throw new Error('Spreadsheet E2E driver is not ready.')
+    }
+
+    return driver.insertSheet(sheetName)
+  }, name)
+}
+
+async function deleteSheet(page: Page, sheetId: string): Promise<boolean> {
+  return page.evaluate((id) => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+    if (!driver) {
+      throw new Error('Spreadsheet E2E driver is not ready.')
+    }
+
+    return driver.deleteSheet(id)
+  }, sheetId)
+}
+
+async function moveSheet(
+  page: Page,
+  sheetId: string,
+  index: number,
+): Promise<void> {
+  await page.evaluate(({ id, targetIndex }) => {
+    window.__COLLABORATIVE_SHEET_E2E__?.moveSheet(id, targetIndex)
+  }, { id: sheetId, targetIndex: index })
+}
+
+async function renameSheet(
+  page: Page,
+  sheetId: string,
+  name: string,
+): Promise<void> {
+  await page.evaluate(({ id, nextName }) => {
+    window.__COLLABORATIVE_SHEET_E2E__?.renameSheet(id, nextName)
+  }, { id: sheetId, nextName: name })
+}
+
+async function setActiveSheet(page: Page, sheetId: string): Promise<void> {
+  await page.evaluate((id) => {
+    window.__COLLABORATIVE_SHEET_E2E__?.setActiveSheet(id)
+  }, sheetId)
+}
+
+async function disconnect(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.__COLLABORATIVE_SHEET_E2E__?.disconnect()
+  })
+  await expect(page.getByTestId('collaboration-connection')).toHaveAttribute(
+    'data-status',
+    'disconnected',
+  )
+}
+
+async function reconnect(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+    if (!driver) {
+      throw new Error('Spreadsheet E2E driver is not ready.')
+    }
+
+    driver.reconnect()
+    await driver.waitForSync()
+  })
+  await expect(page.getByTestId('collaboration-connection')).toHaveAttribute(
+    'data-status',
+    'connected',
+  )
+}
+
+async function getCellFormula(
+  page: Page,
+  row: number,
+  column: number,
+): Promise<string | undefined> {
+  return page.evaluate(
+    ({ sheetId, row, column }) =>
+      window.__COLLABORATIVE_SHEET_E2E__?.getCellFormula(
+        sheetId,
+        row,
+        column,
+      ),
+    { sheetId: INITIAL_SHEET_ID, row, column },
+  )
+}
+
+async function getCollaborativeCellFormula(
+  page: Page,
+  row: number,
+  column: number,
+): Promise<string | undefined> {
+  return page.evaluate(
+    ({ sheetId, row, column }) =>
+      window.__COLLABORATIVE_SHEET_E2E__?.getCollaborativeCellFormula(
+        sheetId,
+        row,
+        column,
+      ),
+    { sheetId: INITIAL_SHEET_ID, row, column },
+  )
+}
+
+async function getDimensionCount(
+  page: Page,
+): Promise<{ columns: number; rows: number } | undefined> {
+  return page.evaluate((sheetId) => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+
+    if (!driver) {
+      return undefined
+    }
+
+    return {
+      columns: driver.getColumnCount(sheetId),
+      rows: driver.getRowCount(sheetId),
+    }
+  }, INITIAL_SHEET_ID)
+}
+
+async function getRowValues(
+  page: Page,
+  row: number,
+  startColumn: number,
+  count: number,
+): Promise<Array<string | number | boolean | null>> {
+  return page.evaluate(
+    ({ sheetId, row, startColumn, count }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      return Array.from({ length: count }, (_, offset) =>
+        driver.getCellValue(
+          sheetId,
+          row,
+          startColumn + offset,
+        ),
+      )
+    },
+    { sheetId: INITIAL_SHEET_ID, row, startColumn, count },
+  )
+}
+
+async function getColumnValues(
+  page: Page,
+  column: number,
+  startRow: number,
+  count: number,
+): Promise<Array<string | number | boolean | null>> {
+  return page.evaluate(
+    ({ sheetId, column, startRow, count }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      return Array.from({ length: count }, (_, offset) =>
+        driver.getCellValue(
+          sheetId,
+          startRow + offset,
+          column,
+        ),
+      )
+    },
+    { sheetId: INITIAL_SHEET_ID, column, startRow, count },
+  )
+}
+
+async function setColumnValues(
+  page: Page,
+  column: number,
+  startRow: number,
+  values: Array<string | number | boolean>,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, column, startRow, values }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      values.forEach((value, offset) => {
+        driver.setCellValue(sheetId, startRow + offset, column, value)
+      })
+    },
+    { sheetId: INITIAL_SHEET_ID, column, startRow, values },
+  )
+}
+
+async function getCollaborationStateVector(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+    if (!driver) {
+      throw new Error('Spreadsheet E2E driver is not ready.')
+    }
+
+    return driver.getCollaborationStateVector()
+  })
+}
+
+async function insertOfflineRow(
+  page: Page,
+  row: number,
+  label: string,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, row, label }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      driver.insertRows(sheetId, row, 1)
+      driver.setCellValue(sheetId, row, 0, label)
+    },
+    { sheetId: INITIAL_SHEET_ID, row, label },
+  )
+}
+
+async function insertOfflineColumn(
+  page: Page,
+  column: number,
+  label: string,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, column, label }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      driver.insertColumns(sheetId, column, 1)
+      driver.setCellValue(sheetId, 0, column, label)
+    },
+    { sheetId: INITIAL_SHEET_ID, column, label },
+  )
+}
+
+async function deleteOfflineRow(page: Page, row: number): Promise<void> {
+  await page.evaluate(({ sheetId, targetRow }) => {
+    window.__COLLABORATIVE_SHEET_E2E__?.deleteRows(
+      sheetId,
+      targetRow,
+      1,
+    )
+  }, { sheetId: INITIAL_SHEET_ID, targetRow: row })
+}
+
+async function deleteOfflineColumn(
+  page: Page,
+  column: number,
+): Promise<void> {
+  await page.evaluate(({ sheetId, targetColumn }) => {
+    window.__COLLABORATIVE_SHEET_E2E__?.deleteColumns(
+      sheetId,
+      targetColumn,
+      1,
+    )
+  }, { sheetId: INITIAL_SHEET_ID, targetColumn: column })
+}
+
+function columnName(column: number): string {
+  let remaining = column + 1
+  let name = ''
+
+  while (remaining > 0) {
+    const remainder = (remaining - 1) % 26
+    name = String.fromCharCode(65 + remainder) + name
+    remaining = Math.floor((remaining - 1) / 26)
+  }
+
+  return name
+}
+
+interface LayoutSnapshot {
+  columnVisible: boolean
+  columnWidth: number
+  freeze: {
+    startColumn: number
+    startRow: number
+    xSplit: number
+    ySplit: number
+  }
+  mergedRanges: Array<{
+    startRow: number
+    endRow: number
+    startColumn: number
+    endColumn: number
+  }>
+  rowHeight: number
+  rowVisible: boolean
+}
+
+async function getLayoutSnapshot(
+  page: Page,
+  row: number,
+  column: number,
+): Promise<LayoutSnapshot | undefined> {
+  return page.evaluate(
+    ({ sheetId, row, column }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+
+      if (!driver) {
+        return undefined
+      }
+
+      const { startColumn, startRow, xSplit, ySplit } =
+        driver.getFreeze(sheetId)
+      return {
+        columnVisible: driver.getColumnVisible(sheetId, column),
+        columnWidth: driver.getColumnWidth(sheetId, column),
+        freeze: { startColumn, startRow, xSplit, ySplit },
+        mergedRanges: driver.getMergedRanges(sheetId),
+        rowHeight: driver.getRowHeight(sheetId, row),
+        rowVisible: driver.getRowVisible(sheetId, row),
+      }
+    },
+    { sheetId: INITIAL_SHEET_ID, row, column },
+  )
+}
+
+test('two clients synchronize mouse and keyboard edits, formula errors, and local sheet focus', async ({
+  browser,
+}) => {
+  const roomId = `browser-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await expect(firstPage.getByTestId('collaboration-user-count')).toHaveText(
+      '2 人在线',
+    )
+    await expect(secondPage.getByTestId('collaboration-user-count')).toHaveText(
+      '2 人在线',
+    )
+
+    await setCellValue(firstPage, INITIAL_SHEET_ID, 1, 2, 7)
+    await expect
+      .poll(() => getCellValue(secondPage, INITIAL_SHEET_ID, 1, 2))
+      .toBe(7)
+
+    await setCellValue(secondPage, INITIAL_SHEET_ID, 1, 1, 25)
+    await expect
+      .poll(() => getCellDisplayValue(firstPage, INITIAL_SHEET_ID, 1, 1))
+      .toContain('25')
+    await expect
+      .poll(() => getCellDisplayValue(firstPage, INITIAL_SHEET_ID, 1, 3))
+      .toContain('175')
+    await expect
+      .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 3))
+      .toContain('175')
+
+    await editDemoCellWithMouse(firstPage, 1, 2, 'not-a-number')
+    await expect
+      .poll(() => getCellValue(secondPage, INITIAL_SHEET_ID, 1, 2))
+      .toBe('not-a-number')
+    await expect
+      .poll(() => getCellDisplayValue(firstPage, INITIAL_SHEET_ID, 1, 3))
+      .toBe('#VALUE!')
+    await expect
+      .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 3))
+      .toBe('#VALUE!')
+
+    for (let sample = 0; sample < 6; sample += 1) {
+      expect(
+        await getCellDisplayValue(firstPage, INITIAL_SHEET_ID, 1, 3),
+      ).toBe('#VALUE!')
+      expect(
+        await getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 3),
+      ).toBe('#VALUE!')
+      await firstPage.waitForTimeout(100)
+    }
+
+    await editDemoCellWithMouse(secondPage, 1, 2, '8')
+    await expect
+      .poll(() => getCellValue(firstPage, INITIAL_SHEET_ID, 1, 2))
+      .toBe(8)
+    await expect
+      .poll(() => getCellDisplayValue(firstPage, INITIAL_SHEET_ID, 1, 3))
+      .toContain('200')
+    await expect
+      .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 3))
+      .toContain('200')
+
+    expect(await getActiveSheetId(firstPage)).toBe(INITIAL_SHEET_ID)
+    expect(await getActiveSheetId(secondPage)).toBe(INITIAL_SHEET_ID)
+    const insertedSheetId = await insertSheet(firstPage, '浏览器协同回归')
+
+    expect(await getActiveSheetId(firstPage)).toBe(insertedSheetId)
+    await expect.poll(() => getSheetIds(secondPage)).toContain(insertedSheetId)
+    expect(await getActiveSheetId(secondPage)).toBe(INITIAL_SHEET_ID)
+
+    await setActiveSheet(firstPage, INITIAL_SHEET_ID)
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    await expect
+      .poll(() => getCellValue(secondPage, INITIAL_SHEET_ID, 1, 2))
+      .toBe(8)
+    await expect
+      .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toContain('25')
+    await expect.poll(() => getSheetIds(secondPage)).toContain(insertedSheetId)
+    expect(await getActiveSheetId(secondPage)).toBe(INITIAL_SHEET_ID)
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('offline concurrent row and column changes converge with formula references', async ({
+  browser,
+}) => {
+  const roomId = `structure-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+  const firstRowLabel = '窗口 A 离线行'
+  const secondRowLabel = '窗口 B 离线行'
+  const firstColumnLabel = '窗口 A 离线列'
+  const secondColumnLabel = '窗口 B 离线列'
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await Promise.all([disconnect(firstPage), disconnect(secondPage)])
+    await Promise.all([
+      insertOfflineRow(firstPage, 2, firstRowLabel),
+      insertOfflineRow(secondPage, 2, secondRowLabel),
+    ])
+    await Promise.all([reconnect(firstPage), reconnect(secondPage)])
+
+    await expect
+      .poll(() => getDimensionCount(firstPage))
+      .toEqual({ columns: 26, rows: 102 })
+    await expect
+      .poll(() => getDimensionCount(secondPage))
+      .toEqual({ columns: 26, rows: 102 })
+    await expect
+      .poll(async () =>
+        (await getColumnValues(firstPage, 0, 0, 8)).filter(
+          (value) => value === firstRowLabel || value === secondRowLabel,
+        ),
+      )
+      .toHaveLength(2)
+    await expect
+      .poll(() => getColumnValues(secondPage, 0, 0, 8))
+      .toEqual(await getColumnValues(firstPage, 0, 0, 8))
+
+    const rowLabels = await getColumnValues(firstPage, 0, 0, 8)
+    const developmentRow = rowLabels.indexOf('开发')
+    const totalRow = rowLabels.indexOf('合计')
+
+    expect(developmentRow).toBeGreaterThan(1)
+    expect(totalRow).toBeGreaterThan(developmentRow)
+    await expect
+      .poll(() => getCellFormula(firstPage, developmentRow, 3))
+      .toBe(`=B${developmentRow + 1}*C${developmentRow + 1}`)
+    await expect
+      .poll(() => getCellFormula(secondPage, developmentRow, 3))
+      .toBe(`=B${developmentRow + 1}*C${developmentRow + 1}`)
+    await expect
+      .poll(() => getCellFormula(firstPage, totalRow, 3))
+      .toBe(`=SUM(D2:D${totalRow})`)
+
+    const firstRowIndex = rowLabels.indexOf(firstRowLabel)
+    const secondRowIndex = rowLabels.indexOf(secondRowLabel)
+
+    expect(firstRowIndex).toBeGreaterThan(0)
+    expect(secondRowIndex).toBeGreaterThan(0)
+    await Promise.all([disconnect(firstPage), disconnect(secondPage)])
+    await Promise.all([
+      deleteOfflineRow(firstPage, firstRowIndex),
+      deleteOfflineRow(secondPage, secondRowIndex),
+    ])
+    await Promise.all([reconnect(firstPage), reconnect(secondPage)])
+
+    await expect
+      .poll(() => getDimensionCount(firstPage))
+      .toEqual({ columns: 26, rows: 100 })
+    await expect
+      .poll(() => getDimensionCount(secondPage))
+      .toEqual({ columns: 26, rows: 100 })
+    await expect
+      .poll(() => getColumnValues(firstPage, 0, 0, 5))
+      .toEqual(['项目', '设计', '开发', '测试', '合计'])
+    await expect.poll(() => getCellFormula(firstPage, 2, 3)).toBe('=B3*C3')
+    await expect
+      .poll(() => getCollaborativeCellFormula(firstPage, 2, 3))
+      .toBe('=B3*C3')
+    await expect
+      .poll(() => getCellFormula(secondPage, 4, 3))
+      .toBe('=SUM(D2:D4)')
+    await expect
+      .poll(() => getCollaborativeCellFormula(secondPage, 4, 3))
+      .toBe('=SUM(D2:D4)')
+
+    await Promise.all([disconnect(firstPage), disconnect(secondPage)])
+    await Promise.all([
+      insertOfflineColumn(firstPage, 1, firstColumnLabel),
+      insertOfflineColumn(secondPage, 1, secondColumnLabel),
+    ])
+    await Promise.all([reconnect(firstPage), reconnect(secondPage)])
+
+    await expect
+      .poll(() => getDimensionCount(firstPage))
+      .toEqual({ columns: 28, rows: 100 })
+    await expect
+      .poll(() => getDimensionCount(secondPage))
+      .toEqual({ columns: 28, rows: 100 })
+    await expect
+      .poll(() => getRowValues(secondPage, 0, 0, 7))
+      .toEqual(await getRowValues(firstPage, 0, 0, 7))
+
+    const columnLabels = await getRowValues(firstPage, 0, 0, 7)
+    const priceColumn = columnLabels.indexOf('单价')
+    const quantityColumn = columnLabels.indexOf('数量')
+    const amountColumn = columnLabels.indexOf('金额')
+
+    expect(columnLabels).toEqual(
+      expect.arrayContaining([firstColumnLabel, secondColumnLabel]),
+    )
+    expect(priceColumn).toBeGreaterThan(2)
+    expect(quantityColumn).toBe(priceColumn + 1)
+    expect(amountColumn).toBe(quantityColumn + 1)
+    await expect
+      .poll(() => getCellFormula(firstPage, 1, amountColumn))
+      .toBe(`=${columnName(priceColumn)}2*${columnName(quantityColumn)}2`)
+    await expect
+      .poll(() => getCellFormula(secondPage, 4, amountColumn))
+      .toBe(
+        `=SUM(${columnName(amountColumn)}2:${columnName(amountColumn)}4)`,
+      )
+
+    const firstColumnIndex = columnLabels.indexOf(firstColumnLabel)
+    const secondColumnIndex = columnLabels.indexOf(secondColumnLabel)
+
+    expect(firstColumnIndex).toBeGreaterThan(0)
+    expect(secondColumnIndex).toBeGreaterThan(0)
+    await Promise.all([disconnect(firstPage), disconnect(secondPage)])
+    await Promise.all([
+      deleteOfflineColumn(firstPage, firstColumnIndex),
+      deleteOfflineColumn(secondPage, secondColumnIndex),
+    ])
+    await Promise.all([reconnect(firstPage), reconnect(secondPage)])
+
+    await expect
+      .poll(() => getDimensionCount(firstPage))
+      .toEqual({ columns: 26, rows: 100 })
+    await expect
+      .poll(() => getDimensionCount(secondPage))
+      .toEqual({ columns: 26, rows: 100 })
+    await expect
+      .poll(() => getRowValues(firstPage, 0, 0, 4))
+      .toEqual(['项目', '单价', '数量', '金额'])
+    await expect.poll(() => getCellFormula(firstPage, 1, 3)).toBe('=B2*C2')
+    await expect
+      .poll(() => getCellFormula(secondPage, 4, 3))
+      .toBe('=SUM(D2:D4)')
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('merged ranges, dimensions, visibility, and freeze survive structure changes', async ({
+  browser,
+}) => {
+  const roomId = `layout-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    const fixedRowHeights = [...DEMO_ROW_HEIGHTS, 41]
+    await firstPage.evaluate((sheetId) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.setRowHeight(sheetId, 10, 41)
+    }, INITIAL_SHEET_ID)
+    await expect
+      .poll(async () => (await getLayoutSnapshot(secondPage, 10, 0))?.rowHeight)
+      .toBe(41)
+
+    await resizeFirstDemoColumnWithMouse(firstPage, 72)
+    await expect
+      .poll(async () => (await getLayoutSnapshot(firstPage, 3, 0))?.columnWidth)
+      .toBeLessThan(100)
+    for (const [index, expectedHeight] of fixedRowHeights.entries()) {
+      const row = index < DEMO_ROW_HEIGHTS.length ? index : 10
+      await expect
+        .poll(async () => (await getLayoutSnapshot(firstPage, row, 0))?.rowHeight)
+        .toBe(expectedHeight)
+      await expect
+        .poll(async () => (await getLayoutSnapshot(secondPage, row, 0))?.rowHeight)
+        .toBe(expectedHeight)
+    }
+
+    await firstPage.evaluate((sheetId) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.mergeCells(sheetId, 5, 0, 2, 2)
+    }, INITIAL_SHEET_ID)
+    await expect
+      .poll(async () => (await getLayoutSnapshot(secondPage, 5, 0))?.mergedRanges)
+      .toContainEqual({
+        startRow: 5,
+        endRow: 6,
+        startColumn: 0,
+        endColumn: 1,
+      })
+
+    await firstPage.evaluate((sheetId) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      driver?.insertRows(sheetId, 5, 1)
+      driver?.insertColumns(sheetId, 0, 1)
+    }, INITIAL_SHEET_ID)
+    await expect
+      .poll(() => getDimensionCount(secondPage))
+      .toEqual({ columns: 27, rows: 101 })
+    await expect
+      .poll(async () => (await getLayoutSnapshot(secondPage, 6, 1))?.mergedRanges)
+      .toContainEqual({
+        startRow: 6,
+        endRow: 7,
+        startColumn: 1,
+        endColumn: 2,
+      })
+
+    await secondPage.evaluate((sheetId) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.unmergeCells(
+        sheetId,
+        6,
+        1,
+        2,
+        2,
+      )
+    }, INITIAL_SHEET_ID)
+    await expect
+      .poll(async () => (await getLayoutSnapshot(firstPage, 6, 1))?.mergedRanges)
+      .toEqual([])
+
+    await secondPage.evaluate((sheetId) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      driver?.deleteRows(sheetId, 5, 1)
+      driver?.deleteColumns(sheetId, 0, 1)
+    }, INITIAL_SHEET_ID)
+    await expect
+      .poll(() => getDimensionCount(firstPage))
+      .toEqual({ columns: 26, rows: 100 })
+
+    await firstPage.evaluate((sheetId) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      driver?.setRowHeight(sheetId, 2, 48)
+      driver?.setColumnWidth(sheetId, 2, 164)
+      driver?.hideRows(sheetId, 2, 1)
+      driver?.hideColumns(sheetId, 2, 1)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getLayoutSnapshot(secondPage, 2, 2)).toMatchObject({
+      columnVisible: false,
+      columnWidth: 164,
+      rowHeight: 48,
+      rowVisible: false,
+    })
+
+    await firstPage.evaluate((sheetId) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      driver?.insertRows(sheetId, 2, 1)
+      driver?.insertColumns(sheetId, 2, 1)
+    }, INITIAL_SHEET_ID)
+    await expect
+      .poll(() => getDimensionCount(secondPage))
+      .toEqual({ columns: 27, rows: 101 })
+    await expect.poll(() => getLayoutSnapshot(secondPage, 3, 3)).toMatchObject({
+      columnVisible: false,
+      columnWidth: 164,
+      rowHeight: 48,
+      rowVisible: false,
+    })
+
+    await secondPage.evaluate((sheetId) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      driver?.showRows(sheetId, 3, 1)
+      driver?.showColumns(sheetId, 3, 1)
+      driver?.setRowHeight(sheetId, 3, 56)
+      driver?.setColumnWidth(sheetId, 3, 176)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getLayoutSnapshot(firstPage, 3, 3)).toMatchObject({
+      columnVisible: true,
+      columnWidth: 176,
+      rowHeight: 56,
+      rowVisible: true,
+    })
+
+    await secondPage.evaluate((sheetId) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      driver?.deleteRows(sheetId, 2, 1)
+      driver?.deleteColumns(sheetId, 2, 1)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getLayoutSnapshot(firstPage, 2, 2)).toMatchObject({
+      columnVisible: true,
+      columnWidth: 176,
+      rowHeight: 56,
+      rowVisible: true,
+    })
+
+    await firstPage.evaluate((sheetId) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.setFreeze(sheetId, {
+        startRow: 2,
+        startColumn: 2,
+        xSplit: 2,
+        ySplit: 2,
+      })
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getLayoutSnapshot(secondPage, 2, 2)).toMatchObject({
+      freeze: { startRow: 2, startColumn: 2, xSplit: 2, ySplit: 2 },
+    })
+
+    await firstPage.evaluate((sheetId) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      driver?.insertRows(sheetId, 0, 1)
+      driver?.insertColumns(sheetId, 0, 1)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getLayoutSnapshot(secondPage, 3, 3)).toMatchObject({
+      freeze: { startRow: 3, startColumn: 3, xSplit: 3, ySplit: 3 },
+    })
+
+    await secondPage.evaluate((sheetId) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      driver?.deleteRows(sheetId, 0, 1)
+      driver?.deleteColumns(sheetId, 0, 1)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getLayoutSnapshot(firstPage, 2, 2)).toMatchObject({
+      freeze: { startRow: 2, startColumn: 2, xSplit: 2, ySplit: 2 },
+    })
+
+    await secondPage.evaluate((sheetId) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.cancelFreeze(sheetId)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getLayoutSnapshot(firstPage, 2, 2)).toMatchObject({
+      freeze: { startRow: -1, startColumn: -1, xSplit: 0, ySplit: 0 },
+    })
+
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    await expect.poll(() => getLayoutSnapshot(secondPage, 2, 2)).toMatchObject({
+      columnVisible: true,
+      columnWidth: 176,
+      freeze: { startRow: -1, startColumn: -1, xSplit: 0, ySplit: 0 },
+      mergedRanges: [],
+      rowHeight: 56,
+      rowVisible: true,
+    })
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('worksheet rename, reorder, and deletion preserve each client focus', async ({
+  browser,
+}) => {
+  const roomId = `worksheets-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    const detailSheetId = await insertSheet(firstPage, '明细')
+    const summarySheetId = await insertSheet(firstPage, '统计')
+    const initialOrder = [INITIAL_SHEET_ID, detailSheetId, summarySheetId]
+
+    await expect.poll(() => getSheetIds(firstPage)).toEqual(initialOrder)
+    await expect.poll(() => getSheetIds(secondPage)).toEqual(initialOrder)
+    expect(await getActiveSheetId(secondPage)).toBe(INITIAL_SHEET_ID)
+
+    await setActiveSheet(firstPage, INITIAL_SHEET_ID)
+    await setActiveSheet(secondPage, detailSheetId)
+    await renameSheet(secondPage, INITIAL_SHEET_ID, '年度预算')
+    await expect
+      .poll(() => getSheetNames(firstPage))
+      .toEqual(['年度预算', '明细', '统计'])
+    await expect
+      .poll(() => getSheetNames(secondPage))
+      .toEqual(['年度预算', '明细', '统计'])
+    expect(await getActiveSheetId(firstPage)).toBe(INITIAL_SHEET_ID)
+    expect(await getActiveSheetId(secondPage)).toBe(detailSheetId)
+
+    await moveSheet(firstPage, summarySheetId, 0)
+    const firstReorder = [summarySheetId, INITIAL_SHEET_ID, detailSheetId]
+    await expect.poll(() => getSheetIds(firstPage)).toEqual(firstReorder)
+    await expect.poll(() => getSheetIds(secondPage)).toEqual(firstReorder)
+    expect(await getActiveSheetId(firstPage)).toBe(INITIAL_SHEET_ID)
+    expect(await getActiveSheetId(secondPage)).toBe(detailSheetId)
+
+    await moveSheet(secondPage, detailSheetId, 0)
+    const secondReorder = [detailSheetId, summarySheetId, INITIAL_SHEET_ID]
+    await expect.poll(() => getSheetIds(firstPage)).toEqual(secondReorder)
+    await expect.poll(() => getSheetIds(secondPage)).toEqual(secondReorder)
+    expect(await getActiveSheetId(firstPage)).toBe(INITIAL_SHEET_ID)
+    expect(await getActiveSheetId(secondPage)).toBe(detailSheetId)
+
+    expect(await deleteSheet(firstPage, summarySheetId)).toBe(true)
+    await expect
+      .poll(() => getSheetIds(firstPage))
+      .toEqual([detailSheetId, INITIAL_SHEET_ID])
+    await expect
+      .poll(() => getSheetIds(secondPage))
+      .toEqual([detailSheetId, INITIAL_SHEET_ID])
+    expect(await getActiveSheetId(firstPage)).toBe(INITIAL_SHEET_ID)
+    expect(await getActiveSheetId(secondPage)).toBe(detailSheetId)
+
+    expect(await deleteSheet(firstPage, detailSheetId)).toBe(true)
+    await expect.poll(() => getSheetIds(firstPage)).toEqual([INITIAL_SHEET_ID])
+    await expect.poll(() => getSheetIds(secondPage)).toEqual([INITIAL_SHEET_ID])
+    expect(await getActiveSheetId(firstPage)).toBe(INITIAL_SHEET_ID)
+    await expect.poll(() => getActiveSheetId(secondPage)).toBe(INITIAL_SHEET_ID)
+
+    await Promise.all([firstPage.reload(), secondPage.reload()])
+    await Promise.all([
+      waitForSpreadsheet(firstPage),
+      waitForSpreadsheet(secondPage),
+    ])
+    await expect.poll(() => getSheetIds(firstPage)).toEqual([INITIAL_SHEET_ID])
+    await expect.poll(() => getSheetIds(secondPage)).toEqual([INITIAL_SHEET_ID])
+    await expect.poll(() => getSheetNames(firstPage)).toEqual(['年度预算'])
+    await expect.poll(() => getSheetNames(secondPage)).toEqual(['年度预算'])
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('sustained concurrent and offline edits converge without write loops', async ({
+  browser,
+}) => {
+  const roomId = `stability-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+  const startRow = 10
+  const editCount = 48
+  const firstOnlineValues = Array.from(
+    { length: editCount },
+    (_, index) => `窗口 A 在线 ${index}`,
+  )
+  const secondOnlineValues = Array.from(
+    { length: editCount },
+    (_, index) => `窗口 B 在线 ${index}`,
+  )
+  const firstOfflineValues = Array.from(
+    { length: editCount },
+    (_, index) => `窗口 A 离线 ${index}`,
+  )
+  const secondOnlineWhileOfflineValues = Array.from(
+    { length: editCount },
+    (_, index) => `窗口 B 持续在线 ${index}`,
+  )
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await Promise.all([
+      setColumnValues(firstPage, 4, startRow, firstOnlineValues),
+      setColumnValues(secondPage, 5, startRow, secondOnlineValues),
+    ])
+    await expect
+      .poll(() => getColumnValues(secondPage, 4, startRow, editCount))
+      .toEqual(firstOnlineValues)
+    await expect
+      .poll(() => getColumnValues(firstPage, 5, startRow, editCount))
+      .toEqual(secondOnlineValues)
+
+    await Promise.all([
+      firstPage.evaluate((sheetId) => {
+        const driver = window.__COLLABORATIVE_SHEET_E2E__
+        if (!driver) {
+          throw new Error('Spreadsheet E2E driver is not ready.')
+        }
+
+        for (let index = 0; index < 16; index += 1) {
+          driver.setCellValue(sheetId, 1, 1, 10 + index)
+        }
+      }, INITIAL_SHEET_ID),
+      secondPage.evaluate((sheetId) => {
+        const driver = window.__COLLABORATIVE_SHEET_E2E__
+        if (!driver) {
+          throw new Error('Spreadsheet E2E driver is not ready.')
+        }
+
+        for (let index = 0; index < 16; index += 1) {
+          driver.setCellValue(sheetId, 1, 2, 2 + index)
+        }
+      }, INITIAL_SHEET_ID),
+    ])
+    await Promise.all([
+      setCellValue(firstPage, INITIAL_SHEET_ID, 1, 1, 25),
+      setCellValue(secondPage, INITIAL_SHEET_ID, 1, 2, 8),
+    ])
+    await expect
+      .poll(() => getCellDisplayValue(firstPage, INITIAL_SHEET_ID, 1, 3))
+      .toContain('200')
+    await expect
+      .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 3))
+      .toContain('200')
+
+    await disconnect(firstPage)
+    await Promise.all([
+      setColumnValues(firstPage, 6, startRow, firstOfflineValues),
+      setColumnValues(
+        secondPage,
+        7,
+        startRow,
+        secondOnlineWhileOfflineValues,
+      ),
+    ])
+    await Promise.all([
+      setCellValue(firstPage, INITIAL_SHEET_ID, 70, 8, '窗口 A 冲突值'),
+      setCellValue(secondPage, INITIAL_SHEET_ID, 70, 8, '窗口 B 冲突值'),
+    ])
+    expect(await getCellValue(secondPage, INITIAL_SHEET_ID, startRow, 6)).toBe(
+      null,
+    )
+    expect(await getCellValue(firstPage, INITIAL_SHEET_ID, startRow, 7)).toBe(
+      null,
+    )
+
+    await reconnect(firstPage)
+    await expect
+      .poll(() => getColumnValues(secondPage, 6, startRow, editCount))
+      .toEqual(firstOfflineValues)
+    await expect
+      .poll(() => getColumnValues(firstPage, 7, startRow, editCount))
+      .toEqual(secondOnlineWhileOfflineValues)
+    await expect
+      .poll(async () => {
+        const [firstValue, secondValue] = await Promise.all([
+          getCellValue(firstPage, INITIAL_SHEET_ID, 70, 8),
+          getCellValue(secondPage, INITIAL_SHEET_ID, 70, 8),
+        ])
+        return firstValue === secondValue ? firstValue : null
+      })
+      .toMatch(/窗口 [AB] 冲突值/)
+
+    await setCellValue(
+      firstPage,
+      INITIAL_SHEET_ID,
+      1,
+      2,
+      'stability-error',
+    )
+    await expect
+      .poll(() => getCellDisplayValue(firstPage, INITIAL_SHEET_ID, 1, 3))
+      .toBe('#VALUE!')
+    await expect
+      .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 3))
+      .toBe('#VALUE!')
+    await setCellValue(secondPage, INITIAL_SHEET_ID, 1, 2, 8)
+    await expect
+      .poll(() => getCellDisplayValue(firstPage, INITIAL_SHEET_ID, 1, 3))
+      .toContain('200')
+    await expect
+      .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 3))
+      .toContain('200')
+
+    await firstPage.waitForTimeout(600)
+    const settledStateVector = await getCollaborationStateVector(firstPage)
+    expect(settledStateVector).not.toBe('')
+    expect(await getCollaborationStateVector(secondPage)).toBe(
+      settledStateVector,
+    )
+    for (let sample = 0; sample < 6; sample += 1) {
+      await firstPage.waitForTimeout(200)
+      expect(await getCollaborationStateVector(firstPage)).toBe(
+        settledStateVector,
+      )
+      expect(await getCollaborationStateVector(secondPage)).toBe(
+        settledStateVector,
+      )
+      expect(
+        await getCellDisplayValue(firstPage, INITIAL_SHEET_ID, 1, 3),
+      ).toContain('200')
+      expect(
+        await getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 3),
+      ).toContain('200')
+    }
+
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    await expect
+      .poll(() => getColumnValues(secondPage, 4, startRow, editCount))
+      .toEqual(firstOnlineValues)
+    await expect
+      .poll(() => getColumnValues(secondPage, 6, startRow, editCount))
+      .toEqual(firstOfflineValues)
+    await expect
+      .poll(() => getCollaborationStateVector(secondPage))
+      .toBe(settledStateVector)
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})

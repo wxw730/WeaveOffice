@@ -1,0 +1,1349 @@
+import type {
+  BooleanNumber,
+  IFreeze,
+  IRange,
+  IWorkbookData,
+  IWorksheetData,
+} from '@univerjs/core'
+import * as Y from 'yjs'
+
+import {
+  createCellIdentityKey,
+  parseCellIdentityKey,
+  parseCellKey,
+} from './cell-key'
+import {
+  isCollaborativeCellDataEqual,
+  toCollaborativeCellData,
+} from './collaborative-cell-data'
+import type {
+  CollaborativeCellData,
+  CollaborativeCellUpdate,
+  CollaborativeColumnData,
+  CollaborativeFreezeData,
+  CollaborativeMergeData,
+  CollaborativeRowData,
+  CollaborativeWorkbookMeta,
+  CollaborativeWorksheetConfig,
+  CollaborativeWorksheetMeta,
+} from './types'
+
+const WORKBOOK_META_KEY = 'workbookMeta'
+const SHEETS_KEY = 'sheets'
+const SHEET_ORDER_KEY = 'sheetOrder'
+const COLLABORATION_META_KEY = 'collaborationMeta'
+const SCHEMA_VERSION_KEY = 'schemaVersion'
+
+const SHEET_META_KEY = 'meta'
+const CELLS_KEY = 'cells'
+const ROWS_KEY = 'rows'
+const COLUMNS_KEY = 'columns'
+const ROW_ORDER_KEY = 'rowOrder'
+const COLUMN_ORDER_KEY = 'columnOrder'
+const MERGES_KEY = 'merges'
+const SHEET_CONFIG_KEY = 'config'
+const SHEET_FREEZE_KEY = 'freeze'
+
+export const CURRENT_COLLABORATION_SCHEMA_VERSION = 5
+const BOOLEAN_FALSE: BooleanNumber = 0
+const BOOLEAN_TRUE: BooleanNumber = 1
+
+function cloneValue<T>(value: T): T {
+  return structuredClone(value)
+}
+
+function replaceObjectMap<T extends object>(map: Y.Map<unknown>, value: T): void {
+  map.clear()
+
+  for (const key of Object.keys(value) as Array<keyof T>) {
+    const entryValue = value[key]
+
+    if (entryValue !== undefined) {
+      map.set(String(key), cloneValue(entryValue))
+    }
+  }
+}
+
+function readObjectMap<T extends object>(map: Y.Map<unknown>): T {
+  return Object.fromEntries(
+    Array.from(map.entries(), ([key, value]) => [key, cloneValue(value)]),
+  ) as T
+}
+
+function normalizeCollaborativeRowData(
+  data: CollaborativeRowData,
+): CollaborativeRowData {
+  const normalized = cloneValue(data)
+
+  if (typeof normalized.h === 'number' && normalized.ia === undefined) {
+    normalized.ia = BOOLEAN_FALSE
+  }
+
+  return normalized
+}
+
+function getRequiredMap<T>(parent: Y.Map<unknown>, key: string): Y.Map<T> {
+  const value = parent.get(key)
+
+  if (!(value instanceof Y.Map)) {
+    throw new TypeError(`Collaborative sheet is missing Y.Map "${key}".`)
+  }
+
+  return value as Y.Map<T>
+}
+
+function getRequiredArray<T>(parent: Y.Map<unknown>, key: string): Y.Array<T> {
+  const value = parent.get(key)
+
+  if (!(value instanceof Y.Array)) {
+    throw new TypeError(`Collaborative sheet is missing Y.Array "${key}".`)
+  }
+
+  return value as Y.Array<T>
+}
+
+function toNonNegativeInteger(value: unknown): number | undefined {
+  return Number.isSafeInteger(value) && Number(value) >= 0
+    ? Number(value)
+    : undefined
+}
+
+function isFreeze(value: unknown): value is IFreeze {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+
+  const freeze = value as Partial<IFreeze>
+  return (
+    Number.isSafeInteger(freeze.startRow) &&
+    Number(freeze.startRow) >= -1 &&
+    Number.isSafeInteger(freeze.startColumn) &&
+    Number(freeze.startColumn) >= -1 &&
+    Number.isSafeInteger(freeze.ySplit) &&
+    Number(freeze.ySplit) >= 0 &&
+    Number.isSafeInteger(freeze.xSplit) &&
+    Number(freeze.xSplit) >= 0
+  )
+}
+
+function tryParseLegacyCellKey(
+  key: string,
+): { row: number; column: number } | undefined {
+  try {
+    return parseCellKey(key)
+  } catch {
+    return undefined
+  }
+}
+
+function getWorksheetDimensions(
+  worksheetData: Partial<IWorksheetData>,
+): { rowCount: number; columnCount: number } {
+  let lastRow = -1
+  let lastColumn = -1
+
+  for (const [rowKey, rowCells] of Object.entries(worksheetData.cellData ?? {})) {
+    const row = toNonNegativeInteger(Number(rowKey))
+
+    if (row === undefined || !rowCells) {
+      continue
+    }
+
+    lastRow = Math.max(lastRow, row)
+
+    for (const columnKey of Object.keys(rowCells)) {
+      const column = toNonNegativeInteger(Number(columnKey))
+
+      if (column !== undefined) {
+        lastColumn = Math.max(lastColumn, column)
+      }
+    }
+  }
+
+  for (const rowKey of Object.keys(worksheetData.rowData ?? {})) {
+    const row = toNonNegativeInteger(Number(rowKey))
+    if (row !== undefined) {
+      lastRow = Math.max(lastRow, row)
+    }
+  }
+
+  for (const columnKey of Object.keys(worksheetData.columnData ?? {})) {
+    const column = toNonNegativeInteger(Number(columnKey))
+    if (column !== undefined) {
+      lastColumn = Math.max(lastColumn, column)
+    }
+  }
+
+  for (const range of worksheetData.mergeData ?? []) {
+    lastRow = Math.max(lastRow, range.endRow)
+    lastColumn = Math.max(lastColumn, range.endColumn)
+  }
+
+  return {
+    rowCount: Math.max(
+      toNonNegativeInteger(worksheetData.rowCount) ?? 0,
+      lastRow + 1,
+    ),
+    columnCount: Math.max(
+      toNonNegativeInteger(worksheetData.columnCount) ?? 0,
+      lastColumn + 1,
+    ),
+  }
+}
+
+function assertDimensionInsertion(
+  index: number,
+  count: number,
+  currentLength: number,
+  label: string,
+): void {
+  if (!Number.isSafeInteger(index) || index < 0 || index > currentLength) {
+    throw new RangeError(`${label} insertion index is out of bounds: ${index}`)
+  }
+
+  if (!Number.isSafeInteger(count) || count <= 0) {
+    throw new RangeError(`${label} insertion count must be a positive integer.`)
+  }
+}
+
+function assertDimensionRemoval(
+  index: number,
+  count: number,
+  currentLength: number,
+  label: string,
+): void {
+  if (
+    !Number.isSafeInteger(index) ||
+    !Number.isSafeInteger(count) ||
+    index < 0 ||
+    count <= 0 ||
+    index + count > currentLength
+  ) {
+    throw new RangeError(
+      `${label} removal range is out of bounds: ${index}..${index + count - 1}`,
+    )
+  }
+}
+
+function createDimensionIds(kind: 'row' | 'column', count: number): string[] {
+  return Array.from(
+    { length: count },
+    () => `${kind}-${globalThis.crypto.randomUUID()}`,
+  )
+}
+
+function createMergeKey(data: CollaborativeMergeData): string {
+  return [
+    data.startRowId,
+    data.endRowId,
+    data.startColumnId,
+    data.endColumnId,
+  ].join(':')
+}
+
+function rangesIntersect(left: IRange, right: IRange): boolean {
+  return !(
+    left.endRow < right.startRow ||
+    left.startRow > right.endRow ||
+    left.endColumn < right.startColumn ||
+    left.startColumn > right.endColumn
+  )
+}
+
+export class LocalCollaborativeSheet {
+  readonly meta: Y.Map<unknown>
+  readonly cells: Y.Map<CollaborativeCellData>
+  readonly rows: Y.Map<CollaborativeRowData>
+  readonly columns: Y.Map<CollaborativeColumnData>
+  readonly rowOrder: Y.Array<string>
+  readonly columnOrder: Y.Array<string>
+  readonly merges: Y.Map<CollaborativeMergeData>
+  readonly config: Y.Map<unknown>
+  readonly freeze: Y.Map<unknown>
+
+  constructor(
+    private readonly document: Y.Doc,
+    readonly root: Y.Map<unknown>,
+  ) {
+    this.meta = getRequiredMap(root, SHEET_META_KEY)
+    this.cells = getRequiredMap(root, CELLS_KEY)
+    this.rows = getRequiredMap(root, ROWS_KEY)
+    this.columns = getRequiredMap(root, COLUMNS_KEY)
+    this.rowOrder = getRequiredArray(root, ROW_ORDER_KEY)
+    this.columnOrder = getRequiredArray(root, COLUMN_ORDER_KEY)
+    this.merges = getRequiredMap(root, MERGES_KEY)
+    this.config = getRequiredMap(root, SHEET_CONFIG_KEY)
+    this.freeze = getRequiredMap(root, SHEET_FREEZE_KEY)
+  }
+
+  getMeta(): CollaborativeWorksheetMeta {
+    return readObjectMap(this.meta)
+  }
+
+  getConfig(): CollaborativeWorksheetConfig {
+    return readObjectMap(this.config)
+  }
+
+  getFreezeData(): CollaborativeFreezeData {
+    return readObjectMap(this.freeze)
+  }
+
+  getFreeze(): IFreeze | undefined {
+    const data = this.getFreezeData()
+    const rowRange = this.getFreezeAxisRange(
+      data.rowStartId,
+      data.rowEndId,
+      true,
+    )
+    const columnRange = this.getFreezeAxisRange(
+      data.columnStartId,
+      data.columnEndId,
+      false,
+    )
+
+    if (!rowRange && !columnRange) {
+      return undefined
+    }
+
+    return {
+      startRow: rowRange ? rowRange.end + 1 : -1,
+      ySplit: rowRange ? rowRange.end - rowRange.start + 1 : 0,
+      startColumn: columnRange ? columnRange.end + 1 : -1,
+      xSplit: columnRange ? columnRange.end - columnRange.start + 1 : 0,
+    }
+  }
+
+  setFreeze(freeze: IFreeze | undefined): void {
+    const nextData: CollaborativeFreezeData = {}
+
+    if (freeze && freeze.ySplit > 0) {
+      const start = freeze.startRow - freeze.ySplit
+      const end = freeze.startRow - 1
+      nextData.rowStartId = this.getRequiredRowId(start)
+      nextData.rowEndId = this.getRequiredRowId(end)
+    }
+
+    if (freeze && freeze.xSplit > 0) {
+      const start = freeze.startColumn - freeze.xSplit
+      const end = freeze.startColumn - 1
+      nextData.columnStartId = this.getRequiredColumnId(start)
+      nextData.columnEndId = this.getRequiredColumnId(end)
+    }
+
+    replaceObjectMap(this.freeze, nextData)
+  }
+
+  getMergeRanges(): IRange[] {
+    const ranges: IRange[] = []
+
+    for (const data of this.merges.values()) {
+      const range = this.getMergeRange(data)
+      if (range) {
+        ranges.push(range)
+      }
+    }
+
+    return ranges.sort(
+      (left, right) =>
+        left.startRow - right.startRow ||
+        left.startColumn - right.startColumn ||
+        left.endRow - right.endRow ||
+        left.endColumn - right.endColumn,
+    )
+  }
+
+  addMerges(ranges: readonly IRange[]): void {
+    for (const range of ranges) {
+      const data = this.toCollaborativeMergeData(range)
+      const key = createMergeKey(data)
+
+      if (!this.merges.has(key)) {
+        this.merges.set(key, data)
+      }
+    }
+  }
+
+  removeMerges(ranges: readonly IRange[]): void {
+    for (const [key, data] of [...this.merges.entries()]) {
+      const currentRange = this.getMergeRange(data)
+
+      if (
+        !currentRange ||
+        ranges.some((range) => rangesIntersect(currentRange, range))
+      ) {
+        this.merges.delete(key)
+      }
+    }
+  }
+
+  getMergeRange(data: CollaborativeMergeData): IRange | undefined {
+    const startRow = this.getRowIndex(data.startRowId)
+    const endRow = this.getRowIndex(data.endRowId)
+    const startColumn = this.getColumnIndex(data.startColumnId)
+    const endColumn = this.getColumnIndex(data.endColumnId)
+
+    if (
+      startRow === undefined ||
+      endRow === undefined ||
+      startColumn === undefined ||
+      endColumn === undefined
+    ) {
+      return undefined
+    }
+
+    return { startRow, endRow, startColumn, endColumn }
+  }
+
+  getRowId(row: number): string | undefined {
+    return this.rowOrder.get(row)
+  }
+
+  getColumnId(column: number): string | undefined {
+    return this.columnOrder.get(column)
+  }
+
+  getRowIndex(rowId: string): number | undefined {
+    const index = this.rowOrder.toArray().indexOf(rowId)
+    return index < 0 ? undefined : index
+  }
+
+  getColumnIndex(columnId: string): number | undefined {
+    const index = this.columnOrder.toArray().indexOf(columnId)
+    return index < 0 ? undefined : index
+  }
+
+  getCellPosition(key: string): { row: number; column: number } | undefined {
+    const { rowId, columnId } = parseCellIdentityKey(key)
+    const row = this.getRowIndex(rowId)
+    const column = this.getColumnIndex(columnId)
+
+    return row === undefined || column === undefined
+      ? undefined
+      : { row, column }
+  }
+
+  getCell(row: number, column: number): CollaborativeCellData | undefined {
+    const key = this.getCellKey(row, column)
+
+    if (!key) {
+      return undefined
+    }
+
+    const data = this.cells.get(key)
+    return data === undefined ? undefined : toCollaborativeCellData(data)
+  }
+
+  setCell(row: number, column: number, data: CollaborativeCellData): void {
+    const key = this.getRequiredCellKey(row, column)
+    const normalizedData = toCollaborativeCellData(data)
+
+    if (isCollaborativeCellDataEqual(this.cells.get(key), normalizedData)) {
+      return
+    }
+
+    this.cells.set(key, normalizedData)
+  }
+
+  deleteCell(row: number, column: number): void {
+    const key = this.getCellKey(row, column)
+
+    if (key) {
+      this.cells.delete(key)
+    }
+  }
+
+  setCells(updates: readonly CollaborativeCellUpdate[], origin?: unknown): void {
+    this.document.transact(() => {
+      for (const update of updates) {
+        if (update.data === null) {
+          this.deleteCell(update.row, update.column)
+        } else {
+          this.setCell(update.row, update.column, update.data)
+        }
+      }
+    }, origin)
+  }
+
+  getRow(row: number): CollaborativeRowData | undefined {
+    const rowId = this.getRowId(row)
+
+    if (!rowId) {
+      return undefined
+    }
+
+    const data = this.rows.get(rowId)
+    return data === undefined ? undefined : cloneValue(data)
+  }
+
+  setRowHeight(row: number, height: number): void {
+    const rowId = this.getRequiredRowId(row)
+    const currentData = this.rows.get(rowId)
+
+    if (currentData?.h === height && currentData.ia === 0) {
+      return
+    }
+
+    this.rows.set(rowId, {
+      ...cloneValue(currentData ?? {}),
+      h: height,
+      ia: 0,
+    })
+  }
+
+  setRowHidden(row: number, hidden: boolean): void {
+    const rowId = this.getRequiredRowId(row)
+    const currentData = this.rows.get(rowId)
+    const isCurrentlyHidden = currentData?.hd === BOOLEAN_TRUE
+
+    if (isCurrentlyHidden === hidden) {
+      return
+    }
+
+    const nextData = cloneValue(currentData ?? {})
+
+    if (hidden) {
+      nextData.hd = BOOLEAN_TRUE
+    } else {
+      delete nextData.hd
+    }
+
+    if (Object.keys(nextData).length === 0) {
+      this.rows.delete(rowId)
+    } else {
+      this.rows.set(rowId, nextData)
+    }
+  }
+
+  getColumn(column: number): CollaborativeColumnData | undefined {
+    const columnId = this.getColumnId(column)
+
+    if (!columnId) {
+      return undefined
+    }
+
+    const data = this.columns.get(columnId)
+    return data === undefined ? undefined : cloneValue(data)
+  }
+
+  setColumnWidth(column: number, width: number): void {
+    const columnId = this.getRequiredColumnId(column)
+    const currentData = this.columns.get(columnId)
+
+    if (currentData?.w === width) {
+      return
+    }
+
+    this.columns.set(columnId, {
+      ...cloneValue(currentData ?? {}),
+      w: width,
+    })
+  }
+
+  setColumnHidden(column: number, hidden: boolean): void {
+    const columnId = this.getRequiredColumnId(column)
+    const currentData = this.columns.get(columnId)
+    const isCurrentlyHidden = currentData?.hd === BOOLEAN_TRUE
+
+    if (isCurrentlyHidden === hidden) {
+      return
+    }
+
+    const nextData = cloneValue(currentData ?? {})
+
+    if (hidden) {
+      nextData.hd = BOOLEAN_TRUE
+    } else {
+      delete nextData.hd
+    }
+
+    if (Object.keys(nextData).length === 0) {
+      this.columns.delete(columnId)
+    } else {
+      this.columns.set(columnId, nextData)
+    }
+  }
+
+  insertRows(
+    index: number,
+    count: number,
+    rowData: readonly (CollaborativeRowData | undefined)[] = [],
+  ): string[] {
+    assertDimensionInsertion(index, count, this.rowOrder.length, 'Row')
+    const rowIds = createDimensionIds('row', count)
+
+    this.rowOrder.insert(index, rowIds)
+
+    for (let offset = 0; offset < count; offset += 1) {
+      const data = rowData[offset]
+      if (data) {
+        this.rows.set(
+          rowIds[offset] as string,
+          normalizeCollaborativeRowData(data),
+        )
+      }
+    }
+
+    this.meta.set('rowCount', this.rowOrder.length)
+    return rowIds
+  }
+
+  removeRows(index: number, count: number): string[] {
+    assertDimensionRemoval(index, count, this.rowOrder.length, 'Row')
+    const rowIds = this.rowOrder.slice(index, index + count)
+    const removedRowIds = new Set(rowIds)
+    const remainingFrozenRowIds = this.getFrozenDimensionIds(true).filter(
+      (rowId) => !removedRowIds.has(rowId),
+    )
+
+    this.deleteCells((rowId) => removedRowIds.has(rowId))
+    for (const rowId of rowIds) {
+      this.rows.delete(rowId)
+    }
+    this.rowOrder.delete(index, count)
+    this.setFrozenDimensionIds(true, remainingFrozenRowIds)
+    this.meta.set('rowCount', this.rowOrder.length)
+
+    return rowIds
+  }
+
+  insertColumns(
+    index: number,
+    count: number,
+    columnData: readonly (CollaborativeColumnData | undefined)[] = [],
+  ): string[] {
+    assertDimensionInsertion(index, count, this.columnOrder.length, 'Column')
+    const columnIds = createDimensionIds('column', count)
+
+    this.columnOrder.insert(index, columnIds)
+
+    for (let offset = 0; offset < count; offset += 1) {
+      const data = columnData[offset]
+      if (data) {
+        this.columns.set(columnIds[offset] as string, cloneValue(data))
+      }
+    }
+
+    this.meta.set('columnCount', this.columnOrder.length)
+    return columnIds
+  }
+
+  removeColumns(index: number, count: number): string[] {
+    assertDimensionRemoval(index, count, this.columnOrder.length, 'Column')
+    const columnIds = this.columnOrder.slice(index, index + count)
+    const removedColumnIds = new Set(columnIds)
+    const remainingFrozenColumnIds = this.getFrozenDimensionIds(false).filter(
+      (columnId) => !removedColumnIds.has(columnId),
+    )
+
+    this.deleteCells((_, columnId) => removedColumnIds.has(columnId))
+    for (const columnId of columnIds) {
+      this.columns.delete(columnId)
+    }
+    this.columnOrder.delete(index, count)
+    this.setFrozenDimensionIds(false, remainingFrozenColumnIds)
+    this.meta.set('columnCount', this.columnOrder.length)
+
+    return columnIds
+  }
+
+  private getCellKey(row: number, column: number): string | undefined {
+    const rowId = this.getRowId(row)
+    const columnId = this.getColumnId(column)
+
+    return rowId && columnId
+      ? createCellIdentityKey(rowId, columnId)
+      : undefined
+  }
+
+  private getFreezeAxisRange(
+    startId: string | undefined,
+    endId: string | undefined,
+    isRow: boolean,
+  ): { start: number; end: number } | undefined {
+    if (!startId || !endId) {
+      return undefined
+    }
+
+    const start = isRow
+      ? this.getRowIndex(startId)
+      : this.getColumnIndex(startId)
+    const end = isRow ? this.getRowIndex(endId) : this.getColumnIndex(endId)
+
+    return start === undefined || end === undefined || start > end
+      ? undefined
+      : { start, end }
+  }
+
+  private getFrozenDimensionIds(isRow: boolean): string[] {
+    const data = this.getFreezeData()
+    const range = this.getFreezeAxisRange(
+      isRow ? data.rowStartId : data.columnStartId,
+      isRow ? data.rowEndId : data.columnEndId,
+      isRow,
+    )
+
+    return range
+      ? (isRow ? this.rowOrder : this.columnOrder).slice(
+          range.start,
+          range.end + 1,
+        )
+      : []
+  }
+
+  private setFrozenDimensionIds(isRow: boolean, ids: readonly string[]): void {
+    const startKey = isRow ? 'rowStartId' : 'columnStartId'
+    const endKey = isRow ? 'rowEndId' : 'columnEndId'
+    const startId = ids[0]
+    const endId = ids.at(-1)
+
+    if (!startId || !endId) {
+      this.freeze.delete(startKey)
+      this.freeze.delete(endKey)
+      return
+    }
+
+    this.freeze.set(startKey, startId)
+    this.freeze.set(endKey, endId)
+  }
+
+  private toCollaborativeMergeData(range: IRange): CollaborativeMergeData {
+    return {
+      startRowId: this.getRequiredRowId(range.startRow),
+      endRowId: this.getRequiredRowId(range.endRow),
+      startColumnId: this.getRequiredColumnId(range.startColumn),
+      endColumnId: this.getRequiredColumnId(range.endColumn),
+    }
+  }
+
+  private getRequiredCellKey(row: number, column: number): string {
+    return createCellIdentityKey(
+      this.getRequiredRowId(row),
+      this.getRequiredColumnId(column),
+    )
+  }
+
+  private getRequiredRowId(row: number): string {
+    const rowId = this.getRowId(row)
+
+    if (!rowId) {
+      throw new RangeError(`Collaborative row index is out of bounds: ${row}`)
+    }
+
+    return rowId
+  }
+
+  private getRequiredColumnId(column: number): string {
+    const columnId = this.getColumnId(column)
+
+    if (!columnId) {
+      throw new RangeError(
+        `Collaborative column index is out of bounds: ${column}`,
+      )
+    }
+
+    return columnId
+  }
+
+  private deleteCells(
+    shouldDelete: (rowId: string, columnId: string) => boolean,
+  ): void {
+    for (const key of [...this.cells.keys()]) {
+      const { rowId, columnId } = parseCellIdentityKey(key)
+      if (shouldDelete(rowId, columnId)) {
+        this.cells.delete(key)
+      }
+    }
+  }
+}
+
+export class LocalCollaborativeWorkbook {
+  readonly document: Y.Doc
+  readonly collaborationMeta: Y.Map<unknown>
+  readonly workbookMeta: Y.Map<unknown>
+  readonly sheets: Y.Map<Y.Map<unknown>>
+  readonly sheetOrder: Y.Array<string>
+
+  private destroyed = false
+
+  constructor(initialData?: IWorkbookData, document: Y.Doc = new Y.Doc()) {
+    this.document = document
+    this.collaborationMeta = this.document.getMap(COLLABORATION_META_KEY)
+    this.workbookMeta = this.document.getMap(WORKBOOK_META_KEY)
+    this.sheets = this.document.getMap(SHEETS_KEY)
+    this.sheetOrder = this.document.getArray(SHEET_ORDER_KEY)
+
+    if (initialData) {
+      this.initialize(initialData)
+    } else if (this.isInitialized()) {
+      this.migrateToCurrentSchema()
+    }
+  }
+
+  initialize(workbookData: IWorkbookData): void {
+    if (
+      this.workbookMeta.size > 0 ||
+      this.sheets.size > 0 ||
+      this.sheetOrder.length > 0
+    ) {
+      throw new Error('Collaborative workbook has already been initialized.')
+    }
+
+    this.document.transact(() => {
+      this.collaborationMeta.set(
+        SCHEMA_VERSION_KEY,
+        CURRENT_COLLABORATION_SCHEMA_VERSION,
+      )
+      const { sheets, sheetOrder, ...workbookMeta } = workbookData
+      replaceObjectMap(this.workbookMeta, workbookMeta)
+
+      const initializedSheetIds = new Set<string>()
+
+      for (const sheetId of sheetOrder) {
+        this.createSheet(sheetId, sheets[sheetId] ?? {})
+        initializedSheetIds.add(sheetId)
+      }
+
+      for (const [sheetId, sheetData] of Object.entries(sheets)) {
+        if (!initializedSheetIds.has(sheetId)) {
+          this.createSheet(sheetId, sheetData)
+        }
+      }
+    }, 'initial-workbook-data')
+  }
+
+  getWorkbookMeta(): CollaborativeWorkbookMeta {
+    return readObjectMap(this.workbookMeta)
+  }
+
+  getSchemaVersion(): number {
+    return toNonNegativeInteger(
+      this.collaborationMeta.get(SCHEMA_VERSION_KEY),
+    ) ?? 1
+  }
+
+  normalizeFormulaCells(origin?: unknown): void {
+    this.document.transact(() => {
+      for (const sheetId of this.sheets.keys()) {
+        const sheet = this.getSheet(sheetId)
+
+        if (!sheet) {
+          continue
+        }
+
+        for (const [key, data] of sheet.cells.entries()) {
+          const normalizedData = toCollaborativeCellData(data)
+
+          if (!isCollaborativeCellDataEqual(data, normalizedData)) {
+            sheet.cells.set(key, normalizedData)
+          }
+        }
+      }
+    }, origin)
+  }
+
+  isInitialized(): boolean {
+    return (
+      this.workbookMeta.size > 0 ||
+      this.sheets.size > 0 ||
+      this.sheetOrder.length > 0
+    )
+  }
+
+  toWorkbookData(): IWorkbookData {
+    if (!this.isInitialized()) {
+      throw new Error('Collaborative workbook has not been initialized.')
+    }
+
+    const sheets: Record<string, Partial<IWorksheetData>> = {}
+    const orderedSheetIds = this.sheetOrder.toArray()
+    const allSheetIds = [
+      ...orderedSheetIds,
+      ...Array.from(this.sheets.keys()).filter(
+        (sheetId) => !orderedSheetIds.includes(sheetId),
+      ),
+    ]
+
+    for (const sheetId of allSheetIds) {
+      const worksheetData = this.toWorksheetData(sheetId)
+
+      if (worksheetData) {
+        sheets[sheetId] = worksheetData
+      }
+    }
+
+    return {
+      ...this.getWorkbookMeta(),
+      sheetOrder: orderedSheetIds,
+      sheets,
+    }
+  }
+
+  getSheet(sheetId: string): LocalCollaborativeSheet | undefined {
+    const root = this.sheets.get(sheetId)
+    return root ? new LocalCollaborativeSheet(this.document, root) : undefined
+  }
+
+  toWorksheetData(sheetId: string): Partial<IWorksheetData> | undefined {
+    const sheet = this.getSheet(sheetId)
+
+    if (!sheet) {
+      return undefined
+    }
+
+    const cellData: NonNullable<IWorksheetData['cellData']> = {}
+    const rowData: NonNullable<IWorksheetData['rowData']> = {}
+    const columnData: NonNullable<IWorksheetData['columnData']> = {}
+    const rowIndexes = new Map(
+      sheet.rowOrder.toArray().map((rowId, index) => [rowId, index]),
+    )
+    const columnIndexes = new Map(
+      sheet.columnOrder.toArray().map((columnId, index) => [columnId, index]),
+    )
+
+    for (const [key, data] of sheet.cells.entries()) {
+      const { rowId, columnId } = parseCellIdentityKey(key)
+      const row = rowIndexes.get(rowId)
+      const column = columnIndexes.get(columnId)
+
+      if (row === undefined || column === undefined) {
+        continue
+      }
+
+      const rowCells = cellData[row] ?? {}
+      rowCells[column] = cloneValue(data)
+      cellData[row] = rowCells
+    }
+
+    for (const [key, data] of sheet.rows.entries()) {
+      const row = rowIndexes.get(key)
+      if (row !== undefined) {
+        rowData[row] = cloneValue(data)
+      }
+    }
+
+    for (const [key, data] of sheet.columns.entries()) {
+      const column = columnIndexes.get(key)
+      if (column !== undefined) {
+        columnData[column] = cloneValue(data)
+      }
+    }
+
+    const freeze = sheet.getFreeze()
+
+    return {
+      ...sheet.getConfig(),
+      ...(freeze ? { freeze } : {}),
+      ...sheet.getMeta(),
+      id: sheetId,
+      rowCount: sheet.rowOrder.length,
+      columnCount: sheet.columnOrder.length,
+      cellData,
+      rowData,
+      columnData,
+      mergeData: sheet.getMergeRanges(),
+    }
+  }
+
+  createSheet(
+    sheetId: string,
+    worksheetData: Partial<IWorksheetData>,
+    index: number = this.sheetOrder.length,
+  ): LocalCollaborativeSheet {
+    if (this.sheets.has(sheetId)) {
+      throw new Error(`Collaborative sheet already exists: ${sheetId}`)
+    }
+
+    if (
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      index > this.sheetOrder.length
+    ) {
+      throw new RangeError(`Sheet insertion index is out of bounds: ${index}`)
+    }
+
+    const root = new Y.Map<unknown>()
+    root.set(SHEET_META_KEY, new Y.Map<unknown>())
+    root.set(CELLS_KEY, new Y.Map<CollaborativeCellData>())
+    root.set(ROWS_KEY, new Y.Map<CollaborativeRowData>())
+    root.set(COLUMNS_KEY, new Y.Map<CollaborativeColumnData>())
+    const rowOrder = new Y.Array<string>()
+    const columnOrder = new Y.Array<string>()
+    const { rowCount, columnCount } = getWorksheetDimensions(worksheetData)
+    rowOrder.push(createDimensionIds('row', rowCount))
+    columnOrder.push(createDimensionIds('column', columnCount))
+    root.set(ROW_ORDER_KEY, rowOrder)
+    root.set(COLUMN_ORDER_KEY, columnOrder)
+    root.set(MERGES_KEY, new Y.Map<CollaborativeMergeData>())
+    root.set(SHEET_CONFIG_KEY, new Y.Map<unknown>())
+    root.set(SHEET_FREEZE_KEY, new Y.Map<unknown>())
+    this.sheets.set(sheetId, root)
+
+    const sheet = new LocalCollaborativeSheet(this.document, root)
+    this.populateSheet(sheetId, sheet, worksheetData)
+
+    if (!this.sheetOrder.toArray().includes(sheetId)) {
+      this.sheetOrder.insert(index, [sheetId])
+    }
+
+    return sheet
+  }
+
+  removeSheet(sheetId: string): boolean {
+    if (!this.sheets.has(sheetId)) {
+      return false
+    }
+
+    this.sheets.delete(sheetId)
+
+    const order = this.sheetOrder.toArray()
+    for (let index = order.length - 1; index >= 0; index -= 1) {
+      if (order[index] === sheetId) {
+        this.sheetOrder.delete(index, 1)
+      }
+    }
+
+    return true
+  }
+
+  renameSheet(sheetId: string, name: string): boolean {
+    const sheet = this.getSheet(sheetId)
+
+    if (!sheet) {
+      return false
+    }
+
+    sheet.meta.set('name', name)
+    return true
+  }
+
+  moveSheet(sheetId: string, toIndex: number): boolean {
+    const order = this.sheetOrder.toArray()
+    const fromIndex = order.indexOf(sheetId)
+
+    if (
+      fromIndex < 0 ||
+      !Number.isSafeInteger(toIndex) ||
+      toIndex < 0 ||
+      toIndex >= order.length
+    ) {
+      return false
+    }
+
+    if (fromIndex === toIndex) {
+      return true
+    }
+
+    this.sheetOrder.delete(fromIndex, 1)
+    this.sheetOrder.insert(toIndex, [sheetId])
+    return true
+  }
+
+  normalizeSheetOrder(): boolean {
+    const order = this.sheetOrder.toArray()
+    const knownSheetIds = new Set(this.sheets.keys())
+    const seenSheetIds = new Set<string>()
+    const indexesToDelete: number[] = []
+
+    for (let index = 0; index < order.length; index += 1) {
+      const sheetId = order[index] as string
+
+      if (!knownSheetIds.has(sheetId) || seenSheetIds.has(sheetId)) {
+        indexesToDelete.push(index)
+      } else {
+        seenSheetIds.add(sheetId)
+      }
+    }
+
+    for (let index = indexesToDelete.length - 1; index >= 0; index -= 1) {
+      this.sheetOrder.delete(indexesToDelete[index] as number, 1)
+    }
+
+    const missingSheetIds = [...knownSheetIds]
+      .filter((sheetId) => !seenSheetIds.has(sheetId))
+      .sort()
+
+    if (missingSheetIds.length > 0) {
+      this.sheetOrder.push(missingSheetIds)
+    }
+
+    return indexesToDelete.length > 0 || missingSheetIds.length > 0
+  }
+
+  destroy(): void {
+    if (this.destroyed) {
+      return
+    }
+
+    this.destroyed = true
+    this.document.destroy()
+  }
+
+  private populateSheet(
+    sheetId: string,
+    sheet: LocalCollaborativeSheet,
+    worksheetData: Partial<IWorksheetData>,
+  ): void {
+    const {
+      id = sheetId,
+      name,
+      cellData,
+      rowData,
+      columnData,
+      mergeData,
+      freeze,
+      ...config
+    } = worksheetData
+
+    replaceObjectMap(sheet.meta, {
+      id,
+      name,
+      rowCount: sheet.rowOrder.length,
+      columnCount: sheet.columnOrder.length,
+    } satisfies CollaborativeWorksheetMeta)
+    replaceObjectMap(sheet.config, config satisfies CollaborativeWorksheetConfig)
+
+    if (freeze) {
+      sheet.setFreeze(freeze)
+    }
+
+    if (cellData) {
+      for (const rowKey of Object.keys(cellData)) {
+        const row = Number(rowKey)
+        const rowCells = cellData[row]
+
+        if (!rowCells) {
+          continue
+        }
+
+        for (const columnKey of Object.keys(rowCells)) {
+          const column = Number(columnKey)
+          const data = rowCells[column]
+
+          if (data) {
+            sheet.setCell(row, column, data)
+          }
+        }
+      }
+    }
+
+    if (rowData) {
+      for (const rowKey of Object.keys(rowData)) {
+        const row = Number(rowKey)
+        const rowId = sheet.getRowId(row)
+        const data = rowData[row]
+        if (rowId && data) {
+          sheet.rows.set(rowId, normalizeCollaborativeRowData(data))
+        }
+      }
+    }
+
+    if (columnData) {
+      for (const columnKey of Object.keys(columnData)) {
+        const column = Number(columnKey)
+        const columnId = sheet.getColumnId(column)
+        const data = columnData[column]
+        if (columnId && data) {
+          sheet.columns.set(columnId, cloneValue(data))
+        }
+      }
+    }
+
+    if (mergeData?.length) {
+      sheet.addMerges(mergeData)
+    }
+  }
+
+  private migrateToCurrentSchema(): void {
+    const currentVersion = this.getSchemaVersion()
+
+    if (currentVersion > CURRENT_COLLABORATION_SCHEMA_VERSION) {
+      throw new Error(
+        `Unsupported collaboration schema version: ${currentVersion}`,
+      )
+    }
+
+    if (currentVersion === CURRENT_COLLABORATION_SCHEMA_VERSION) {
+      return
+    }
+
+    this.document.transact(() => {
+      if (currentVersion < 2) {
+        for (const root of this.sheets.values()) {
+          this.migrateSheetToStableDimensionIds(root)
+        }
+      }
+
+      if (currentVersion < 3) {
+        for (const root of this.sheets.values()) {
+          this.migrateSheetMergesToStableIds(root)
+        }
+      }
+
+      if (currentVersion < 4) {
+        for (const root of this.sheets.values()) {
+          this.migrateSheetFreezeToStableIds(root)
+        }
+      }
+
+      if (currentVersion < 5) {
+        for (const root of this.sheets.values()) {
+          this.migrateSheetExplicitRowHeights(root)
+        }
+      }
+
+      this.collaborationMeta.set(
+        SCHEMA_VERSION_KEY,
+        CURRENT_COLLABORATION_SCHEMA_VERSION,
+      )
+    }, 'migrate-collaboration-schema')
+  }
+
+  private migrateSheetToStableDimensionIds(root: Y.Map<unknown>): void {
+    const meta = getRequiredMap<unknown>(root, SHEET_META_KEY)
+    const cells = getRequiredMap<CollaborativeCellData>(root, CELLS_KEY)
+    const rows = getRequiredMap<CollaborativeRowData>(root, ROWS_KEY)
+    const columns = getRequiredMap<CollaborativeColumnData>(root, COLUMNS_KEY)
+    const merges = getRequiredArray<IRange>(root, MERGES_KEY)
+    let lastRow = -1
+    let lastColumn = -1
+
+    for (const key of cells.keys()) {
+      const position = tryParseLegacyCellKey(key)
+      if (position) {
+        lastRow = Math.max(lastRow, position.row)
+        lastColumn = Math.max(lastColumn, position.column)
+      }
+    }
+
+    for (const key of rows.keys()) {
+      const row = toNonNegativeInteger(Number(key))
+      if (row !== undefined) {
+        lastRow = Math.max(lastRow, row)
+      }
+    }
+
+    for (const key of columns.keys()) {
+      const column = toNonNegativeInteger(Number(key))
+      if (column !== undefined) {
+        lastColumn = Math.max(lastColumn, column)
+      }
+    }
+
+    for (const range of merges.toArray()) {
+      lastRow = Math.max(lastRow, range.endRow)
+      lastColumn = Math.max(lastColumn, range.endColumn)
+    }
+
+    const rowCount = Math.max(
+      toNonNegativeInteger(meta.get('rowCount')) ?? 0,
+      lastRow + 1,
+    )
+    const columnCount = Math.max(
+      toNonNegativeInteger(meta.get('columnCount')) ?? 0,
+      lastColumn + 1,
+    )
+    const rowOrder = new Y.Array<string>()
+    const columnOrder = new Y.Array<string>()
+    rowOrder.push(createDimensionIds('row', rowCount))
+    columnOrder.push(createDimensionIds('column', columnCount))
+    root.set(ROW_ORDER_KEY, rowOrder)
+    root.set(COLUMN_ORDER_KEY, columnOrder)
+
+    const rowIds = rowOrder.toArray()
+    const columnIds = columnOrder.toArray()
+
+    for (const [key, data] of [...cells.entries()]) {
+      const position = tryParseLegacyCellKey(key)
+
+      if (!position) {
+        continue
+      }
+
+      const rowId = rowIds[position.row]
+      const columnId = columnIds[position.column]
+
+      if (rowId && columnId) {
+        cells.set(createCellIdentityKey(rowId, columnId), cloneValue(data))
+      }
+      cells.delete(key)
+    }
+
+    for (const [key, data] of [...rows.entries()]) {
+      const row = toNonNegativeInteger(Number(key))
+
+      if (row !== undefined && rowIds[row]) {
+        rows.set(rowIds[row], cloneValue(data))
+      }
+      rows.delete(key)
+    }
+
+    for (const [key, data] of [...columns.entries()]) {
+      const column = toNonNegativeInteger(Number(key))
+
+      if (column !== undefined && columnIds[column]) {
+        columns.set(columnIds[column], cloneValue(data))
+      }
+      columns.delete(key)
+    }
+
+    meta.set('rowCount', rowOrder.length)
+    meta.set('columnCount', columnOrder.length)
+  }
+
+  private migrateSheetMergesToStableIds(root: Y.Map<unknown>): void {
+    const legacyMerges = getRequiredArray<IRange>(root, MERGES_KEY).toArray()
+    const rowOrder = getRequiredArray<string>(root, ROW_ORDER_KEY).toArray()
+    const columnOrder = getRequiredArray<string>(root, COLUMN_ORDER_KEY).toArray()
+    const merges = new Y.Map<CollaborativeMergeData>()
+
+    root.set(MERGES_KEY, merges)
+
+    for (const range of legacyMerges) {
+      const startRowId = rowOrder[range.startRow]
+      const endRowId = rowOrder[range.endRow]
+      const startColumnId = columnOrder[range.startColumn]
+      const endColumnId = columnOrder[range.endColumn]
+
+      if (!startRowId || !endRowId || !startColumnId || !endColumnId) {
+        continue
+      }
+
+      const data: CollaborativeMergeData = {
+        startRowId,
+        endRowId,
+        startColumnId,
+        endColumnId,
+      }
+      merges.set(createMergeKey(data), data)
+    }
+  }
+
+  private migrateSheetFreezeToStableIds(root: Y.Map<unknown>): void {
+    const config = getRequiredMap<unknown>(root, SHEET_CONFIG_KEY)
+    const legacyFreeze = config.get('freeze')
+    const freeze = new Y.Map<unknown>()
+    root.set(SHEET_FREEZE_KEY, freeze)
+    config.delete('freeze')
+
+    if (isFreeze(legacyFreeze)) {
+      new LocalCollaborativeSheet(this.document, root).setFreeze(legacyFreeze)
+    }
+  }
+
+  private migrateSheetExplicitRowHeights(root: Y.Map<unknown>): void {
+    const rows = getRequiredMap<CollaborativeRowData>(root, ROWS_KEY)
+
+    for (const [rowId, data] of rows.entries()) {
+      if (typeof data.h === 'number' && data.ia === undefined) {
+        rows.set(rowId, normalizeCollaborativeRowData(data))
+      }
+    }
+  }
+}
+
+export function createLocalCollaborativeWorkbook(
+  initialData?: IWorkbookData,
+  document?: Y.Doc,
+): LocalCollaborativeWorkbook {
+  return new LocalCollaborativeWorkbook(initialData, document)
+}

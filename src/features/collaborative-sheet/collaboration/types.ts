@@ -1,0 +1,56 @@
+import type {
+  ICellData,
+  IColumnData,
+  IFreeze,
+  IRowData,
+  IWorkbookData,
+  IWorksheetData,
+} from '@univerjs/core'
+
+export type CollaborativeWorkbookMeta = Omit<
+  IWorkbookData,
+  'sheets' | 'sheetOrder'
+>
+
+export type CollaborativeWorksheetMeta = Pick<
+  Partial<IWorksheetData>,
+  'id' | 'name' | 'rowCount' | 'columnCount'
+>
+
+export type CollaborativeWorksheetConfig = Omit<
+  Partial<IWorksheetData>,
+  | 'id'
+  | 'name'
+  | 'rowCount'
+  | 'columnCount'
+  | 'cellData'
+  | 'rowData'
+  | 'columnData'
+  | 'mergeData'
+  | 'freeze'
+>
+
+export type CollaborativeCellData = ICellData
+export type CollaborativeRowData = Partial<IRowData>
+export type CollaborativeColumnData = Partial<IColumnData>
+export interface CollaborativeMergeData {
+  startRowId: string
+  endRowId: string
+  startColumnId: string
+  endColumnId: string
+}
+
+export interface CollaborativeFreezeData {
+  rowStartId?: string
+  rowEndId?: string
+  columnStartId?: string
+  columnEndId?: string
+}
+
+export type CollaborativeWorksheetFreeze = IFreeze
+
+export interface CollaborativeCellUpdate {
+  row: number
+  column: number
+  data: CollaborativeCellData | null
+}

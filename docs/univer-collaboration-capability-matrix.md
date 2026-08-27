@@ -1,0 +1,536 @@
+# Univer 表格协同能力矩阵
+
+## 1. 范围与维护规则
+
+本文档对应项目锁定的 Univer OSS `0.25.1`，覆盖当前实际安装的表格相关包：
+
+- `@univerjs/core`
+- `@univerjs/sheets`
+- `@univerjs/sheets-ui`
+- `@univerjs/sheets-formula`
+- `@univerjs/sheets-formula-ui`
+- `@univerjs/sheets-numfmt`
+- `@univerjs/sheets-numfmt-ui`
+
+文末原始 API 清单由 `scripts/verify-univer-capability-inventory.mjs` 从已安装包的公开类型入口和 Facade 事件声明中提取。升级 Univer 后必须重新生成并人工评审能力矩阵，不能只更新版本号。
+
+状态含义：
+
+- `已支持`：已有 Univer ⇄ Yjs 双向适配器和至少模型级验证。
+- `部分支持`：主要数据路径已接入，但存在未覆盖的命令变体或自动化验证缺口。
+- `未支持`：当前仍是单客户端本地状态。
+- `保持本地`：产品设计上不应进入持久化 Yjs 数据。
+- `Awareness`：只同步在线临时状态，不持久化。
+
+## 2. 事件和命令的接入原则
+
+1. UI Command 不是协同协议。工具栏、快捷键、右键菜单和 Facade API 最终可能落到同一个底层 mutation，适配器优先监听 mutation 或归一化后的 Facade 事件。
+2. `SheetValueChanged` 负责捕获最终单元格数据，避免分别适配字体、边框、数字格式、粘贴等大量上层命令。
+3. `CommandExecuted` 负责捕获行列、合并、尺寸、工作表和配置等非单元格 mutation。
+4. 远端落地使用 Univer mutation，并带 `onlyLocal`；适配器同时使用 Yjs transaction origin 和应用计数阻断事件回环。
+5. 公式只同步表达式，计算结果、错误值和结果类型由各客户端本地派生。
+6. 选区、当前工作表和以后增加的编辑光标使用 Awareness；滚动、缩放、悬停和菜单状态保持本地。
+7. 权限不能只依靠 `Before*` 事件取消操作，生产环境必须在服务端校验 WebSocket 写入权限。
+8. 远端新增工作表使用 `fromCollab` 落地，只增加标签而不改变接收端当前工作表；活动工作表属于各客户端自己的 Awareness 状态。
+
+## 3. Facade 事件路由
+
+| 事件组 | 用途 | 协同策略 | 当前状态 |
+|---|---|---|---|
+| `BeforeCommandExecute` | 识别命令来源、公式计算结果和未来权限拦截 | 不直接写 Yjs | 已用于过滤公式派生结果 |
+| `CommandExecuted` | 捕获底层 mutation | 按 mutation 路由到对应适配器 | 已支持部分持久化操作 |
+| `SheetValueChanged` | 值、公式、清空、粘贴及单元格样式最终结果 | 写入稀疏 `cells` | 已支持 |
+| `ActiveSheetChanged` | 当前工作表 | Awareness | 已支持 |
+| `SelectionChanged` | 当前选区 | Awareness | 已支持 |
+| `SheetCreated/Deleted/Moved/NameChanged` | 工作表生命周期通知 | 当前使用底层 mutation，事件仅用于业务 UI | mutation 已支持 |
+| `SheetTabColorChanged/SheetHideChanged/GridlineChanged` | 工作表配置通知 | 写入 `sheet.config` | 未支持 |
+| `BeforeSheet*`、`BeforeGridline*` | 可取消的前置钩子 | 未来本地体验和权限提示 | 未支持服务端权限 |
+| `BeforeUndo/Undo/BeforeRedo/Redo` | 本地撤销生命周期 | 协作表格页面统一拦截，只允许当前客户端的 `Y.UndoManager` 执行；无本地历史时不操作 | 已支持 |
+| `WorkbookCreated/Disposed`、`LifeCycleChanged` | 实例生命周期 | 由独立生命周期服务统一初始化、取消和逆序释放，不作为文档内容 | 已支持 |
+| `SheetEditStarted/Changing/Ended` | 编辑器临时状态 | 未来 Awareness 的 `editingCell` | 未支持 |
+| Clipboard 事件 | 剪贴板交互 | 不同步剪贴板，只同步粘贴后的单元格 | 已按最终单元格处理 |
+| Cell/Header/Drag/Drop 事件 | 指针和拖放交互 | 保持本地；业务上传另行处理 | 保持本地 |
+| Scroll/Zoom 事件 | 视口状态 | 保持本地 | 保持本地 |
+| `SheetSkeletonChanged` | 渲染骨架失效通知 | 不作为协同源 | 保持本地 |
+
+## 4. 持久化能力矩阵
+
+| 能力 | 主要 Univer API | Yjs 落点 | 当前状态 | 后续工作 |
+|---|---|---|---|---|
+| 单元格值、公式、清空、批量粘贴 | `SetRangeValuesMutation`、`SheetValueChanged` | `sheet.cells` | 已支持 | 已覆盖双客户端值、键盘编辑、公式及 `#VALUE!` 错误恢复浏览器回归；继续增加粘贴回归 |
+| 公式计算结果和错误值 | formula calculation result | 不持久化 | 已支持 | 已覆盖两端公式计算；继续增加 `#VALUE!` 等回归 |
+| 字体、颜色、边框、对齐、换行 | `SetStyleCommand` 及样式命令 | `cell.s` 内联样式 | 已支持 | 增加真实浏览器视觉回归 |
+| 数字、货币、百分比格式 | `SetNumfmtMutation`、数字格式命令 | `cell.s.n` | 已支持 | 增加真实浏览器视觉回归 |
+| 自动填充、上下左右复制、移动范围 | fill/copy/move/reorder commands | 最终 `sheet.cells` | 部分支持 | 对每种命令验证最终变更范围 |
+| 插入、删除行列 | `InsertRowMutation`、`RemoveRowMutation`、`InsertColMutation`、`RemoveColMutation` | `rowOrder`、`columnOrder` | 已支持 | 已覆盖双客户端离线同位置行列插入、删除、重连收敛及公式引用浏览器回归 |
+| 移动行列 | `MoveRowsMutation`、`MoveColsMutation` | 稳定 ID 顺序 | 未支持 | 设计无重复的 CRDT move 语义 |
+| 行高、列宽 | row-height / col-width mutations | `rows`、`columns` | 已支持 | schema v5 将显式行高标记为固定高度；已覆盖鼠标缩放列宽及结构变化、刷新后的双客户端浏览器回归；继续增加自动列宽回归 |
+| 隐藏、取消隐藏行列 | hidden / visible mutations | `rows[rowId].hd`、`columns[columnId].hd` | 已支持 | 已覆盖隐藏、显示及结构变化后的双客户端浏览器回归 |
+| 合并、取消合并 | merge mutations | `sheet.merges` | 已支持 | 已覆盖结构变化后的合并、取消合并双客户端浏览器回归；继续增加并发交叉合并策略测试 |
+| 新增、删除、重命名、排序工作表 | sheet mutations | `sheets`、`sheetOrder`、`sheet.meta` | 已支持 | 已覆盖双客户端新增、删除、重命名、排序、独立当前表焦点及刷新恢复浏览器回归 |
+| 工作表复制 | `CopySheetCommand` | 新工作表及稀疏内容 | 部分支持 | 大工作表分块复制回归 |
+| 工作表隐藏、Tab 颜色 | hide/tab-color mutations | `sheet.config` / `sheet.meta` | 未支持 | 与冻结配置适配器一起实现 |
+| 冻结、取消冻结行列 | `SetFrozenMutation` | `sheet.freeze` 稳定行列 ID 锚点 | 已支持 | 已覆盖结构变化、取消冻结和刷新恢复的双客户端浏览器回归 |
+| 网格线、默认样式、RTL、表头尺寸 | worksheet config mutations | `sheet.config` | 未支持 | 明确共享配置与本地视图边界 |
+| 工作簿名称 | `SetWorkbookNameMutation` | `workbookMeta` | 未支持 | 接入文档业务层后实现 |
+| 定义名称 | defined-name commands | 独立 Yjs map | 未支持 | 公式阶段扩展 |
+| 范围自定义元数据、主题样式 | metadata/theme mutations | 独立 map 或 `sheet.config` | 未支持 | 按业务需要实现 |
+| 工作表/范围保护 | protection mutations | 权限模型 | 未支持 | 必须结合服务端权限，不单独做前端同步 |
+| Checkbox、文本分列 | checkbox/text-to-column commands | 最终单元格 | 部分支持 | 增加专项回归 |
+| Undo/Redo | `UndoCommand`、`RedoCommand` | 当前客户端 origin 的 `Y.UndoManager` | 已支持 | 增加真实浏览器长序列回归 |
+
+## 5. Awareness 与本地能力矩阵
+
+| 能力 | 主要 API / 事件 | 策略 | 当前状态 |
+|---|---|---|---|
+| 在线用户 | y-websocket Awareness | Awareness | 已支持 |
+| 当前工作表 | `ActiveSheetChanged` | Awareness | 已支持 |
+| 选区 | `SelectionChanged` | Awareness；渲染时按当前工作表边界裁剪过期范围 | 已支持 |
+| 正在编辑的单元格 | edit lifecycle events | Awareness | 未支持 |
+| 剪贴板内容 | clipboard events | 保持本地 | 符合设计 |
+| 滚动位置和缩放比例 | scroll/zoom events | 保持本地 | 符合设计 |
+| Hover、pointer、菜单、侧边栏 | UI events/operations | 保持本地 | 符合设计 |
+| 本地编辑器显示状态 | edit operations | 保持本地 | 符合设计 |
+
+## 6. 当前适配器覆盖
+
+| 适配器 | 负责范围 |
+|---|---|
+| `UniverYjsAdapter` | 单元格值、公式、清空、批量范围和内联样式 |
+| `UniverYjsDimensionAdapter` | 显式行高和列宽 |
+| `UniverYjsStructureAdapter` | 插入和删除行列 |
+| `UniverYjsVisibilityAdapter` | 隐藏和取消隐藏行列 |
+| `UniverYjsFreezeAdapter` | 冻结和取消冻结行列；结构变化后按稳定 ID 还原坐标 |
+| `UniverYjsMergeAdapter` | 合并和取消合并 |
+| `UniverYjsWorksheetAdapter` | 工作表新增、删除、重命名和顺序 |
+| `UniverYjsUndoRedoAdapter` | 将协同操作的撤销重做路由到当前客户端的 Yjs 历史，并保持 Univer 按钮栈状态 |
+| `UniverAwarenessAdapter` | 当前工作表、选区和远端选区显示；结构变化后裁剪越界的过期远端选区 |
+| `WebsocketCollaborationSession` | 自动重连、可控断开与重连、离线 `Y.Doc` 修改补同步和会话销毁 |
+| `CollaborativeSpreadsheetLifecycle` | 原子化创建 WebSocket/Y.Doc 与 Univer，会话取消、刷新/路由退出和幂等清理 |
+
+## 7. 实施优先级
+
+1. P0：服务端文档持久化设计与实现；本地协作 MVP 的持续批量写入、循环写入检测、工作表生命周期、合并、冻结、隐藏、尺寸、Canvas 鼠标、键盘、公式错误值及行列离线并发均已覆盖。
+2. P0：补充持久化后的服务重启、文档恢复与数据损坏保护测试。
+3. P1：移动行列、工作表隐藏/Tab 颜色、网格线和其他共享配置。
+4. P1：定义名称、范围元数据和大工作表复制。
+5. P2：保护与权限；必须和服务端鉴权一起实施。
+6. Local/Awareness：滚动和缩放保持本地，编辑单元格状态后续进入 Awareness。
+
+## 8. 公开 API 原始清单
+
+下面的区块是机器校验区，不要手工调整排序。
+
+<!-- generated-univer-api-inventory:start -->
+Inventory version: Univer OSS 0.25.1; 260 public command-like exports; 61 facade events.
+
+### @univerjs/core
+
+Commands / mutations / operations (3):
+
+```text
+NilCommand
+RedoCommand
+UndoCommand
+```
+
+Facade events (9):
+
+```text
+BeforeCommandExecute
+BeforeRedo
+BeforeUndo
+CommandExecuted
+DocCreated
+DocDisposed
+LifeCycleChanged
+Redo
+Undo
+```
+
+### @univerjs/sheets
+
+Commands / mutations / operations (169):
+
+```text
+AddRangeProtectionCommand
+AddRangeProtectionMutation
+AddRangeThemeMutation
+AddWorksheetMergeAllCommand
+AddWorksheetMergeCommand
+AddWorksheetMergeHorizontalCommand
+AddWorksheetMergeMutation
+AddWorksheetMergeVerticalCommand
+AddWorksheetProtectionCommand
+AddWorksheetProtectionMutation
+AppendRowCommand
+AutoClearContentCommand
+AutoFillCommand
+CancelFrozenCommand
+CancelMarkDirtyRowAutoHeightOperation
+ClearSelectionAllCommand
+ClearSelectionContentCommand
+ClearSelectionFormatCommand
+CopySheetCommand
+CopyWorksheetEndMutation
+DeleteRangeMoveLeftCommand
+DeleteRangeMoveUpCommand
+DeleteRangeProtectionCommand
+DeleteRangeProtectionMutation
+DeleteWorksheetProtectionCommand
+DeleteWorksheetProtectionMutation
+DeleteWorksheetRangeThemeStyleCommand
+DeleteWorksheetRangeThemeStyleMutation
+DeltaColumnWidthCommand
+DeltaRowHeightCommand
+EmptyMutation
+InsertColAfterCommand
+InsertColBeforeCommand
+InsertColByRangeCommand
+InsertColCommand
+InsertColMutation
+InsertDefinedNameCommand
+InsertMultiColsLeftCommand
+InsertMultiColsRightCommand
+InsertMultiRowsAboveCommand
+InsertMultiRowsAfterCommand
+InsertRangeMoveDownCommand
+InsertRangeMoveRightCommand
+InsertRowAfterCommand
+InsertRowBeforeCommand
+InsertRowByRangeCommand
+InsertRowCommand
+InsertRowMutation
+InsertSheetCommand
+InsertSheetMutation
+MarkDirtyFilterChangeMutation
+MarkDirtyRowAutoHeightOperation
+MoveColsCommand
+MoveColsMutation
+MoveRangeCommand
+MoveRangeMutation
+MoveRowsCommand
+MoveRowsMutation
+RefillCommand
+RegisterWorksheetRangeThemeStyleCommand
+RegisterWorksheetRangeThemeStyleMutation
+RemoveColByRangeCommand
+RemoveColCommand
+RemoveColMutation
+RemoveDefinedNameCommand
+RemoveNumfmtMutation
+RemoveRangeThemeMutation
+RemoveRowByRangeCommand
+RemoveRowCommand
+RemoveRowMutation
+RemoveSheetCommand
+RemoveSheetMutation
+RemoveWorksheetMergeCommand
+RemoveWorksheetMergeMutation
+ReorderRangeCommand
+ReorderRangeMutation
+ResetBackgroundColorCommand
+ResetTextColorCommand
+ScrollToCellOperation
+SelectRangeCommand
+SetBackgroundColorCommand
+SetBoldCommand
+SetBorderBasicCommand
+SetBorderColorCommand
+SetBorderCommand
+SetBorderPositionCommand
+SetBorderStyleCommand
+SetColDataCommand
+SetColDataMutation
+SetColHiddenCommand
+SetColHiddenMutation
+SetColVisibleMutation
+SetColWidthCommand
+SetDefinedNameCommand
+SetFontFamilyCommand
+SetFontSizeCommand
+SetFrozenCommand
+SetFrozenMutation
+SetGridlinesColorCommand
+SetGridlinesColorMutation
+SetHorizontalTextAlignCommand
+SetItalicCommand
+SetNumfmtMutation
+SetOverlineCommand
+SetProtectionCommand
+SetRangeCustomMetadataCommand
+SetRangeProtectionMutation
+SetRangeThemeMutation
+SetRangeValuesCommand
+SetRangeValuesMutation
+SetRowDataCommand
+SetRowDataMutation
+SetRowHeightCommand
+SetRowHiddenCommand
+SetRowHiddenMutation
+SetRowVisibleMutation
+SetSelectedColsVisibleCommand
+SetSelectedRowsVisibleCommand
+SetSelectionsOperation
+SetSpecificColsVisibleCommand
+SetSpecificRowsVisibleCommand
+SetStrikeThroughCommand
+SetStyleCommand
+SetTabColorCommand
+SetTabColorMutation
+SetTextColorCommand
+SetTextRotationCommand
+SetTextWrapCommand
+SetUnderlineCommand
+SetVerticalTextAlignCommand
+SetWorkbookNameCommand
+SetWorkbookNameMutation
+SetWorksheetActivateCommand
+SetWorksheetActiveOperation
+SetWorksheetColWidthMutation
+SetWorksheetColumnCountCommand
+SetWorksheetColumnCountMutation
+SetWorksheetDefaultStyleCommand
+SetWorksheetDefaultStyleMutation
+SetWorksheetHideCommand
+SetWorksheetHideMutation
+SetWorksheetNameCommand
+SetWorksheetNameMutation
+SetWorksheetOrderCommand
+SetWorksheetOrderMutation
+SetWorksheetPermissionPointsCommand
+SetWorksheetPermissionPointsMutation
+SetWorksheetProtectionCommand
+SetWorksheetProtectionMutation
+SetWorksheetRangeThemeStyleCommand
+SetWorksheetRangeThemeStyleMutation
+SetWorksheetRightToLeftCommand
+SetWorksheetRightToLeftMutation
+SetWorksheetRowAutoHeightMutation
+SetWorksheetRowCountCommand
+SetWorksheetRowCountMutation
+SetWorksheetRowHeightMutation
+SetWorksheetRowIsAutoHeightCommand
+SetWorksheetRowIsAutoHeightMutation
+SetWorksheetShowCommand
+SheetCopyDownCommand
+SheetCopyRightCommand
+SplitTextToColumnsCommand
+TextToNumberCommand
+ToggleCellCheckboxCommand
+ToggleGridlinesCommand
+ToggleGridlinesMutation
+UnregisterWorksheetRangeThemeStyleCommand
+UnregisterWorksheetRangeThemeStyleMutation
+```
+
+Facade events (20):
+
+```text
+ActiveSheetChanged
+BeforeActiveSheetChange
+BeforeGridlineColorChange
+BeforeGridlineEnableChange
+BeforeSheetCreate
+BeforeSheetDelete
+BeforeSheetHideChange
+BeforeSheetMove
+BeforeSheetNameChange
+BeforeSheetTabColorChange
+GridlineChanged
+SheetCreated
+SheetDeleted
+SheetHideChanged
+SheetMoved
+SheetNameChanged
+SheetTabColorChanged
+SheetValueChanged
+WorkbookCreated
+WorkbookDisposed
+```
+
+### @univerjs/sheets-ui
+
+Commands / mutations / operations (74):
+
+```text
+AddRangeProtectionFromContextMenuCommand
+AddRangeProtectionFromSheetBarCommand
+AddRangeProtectionFromToolbarCommand
+ApplyFormatPainterCommand
+ChangeSheetProtectionFromSheetBarCommand
+ChangeZoomRatioCommand
+DeleteRangeMoveLeftConfirmCommand
+DeleteRangeMoveUpConfirmCommand
+DeleteRangeProtectionFromContextMenuCommand
+DeleteWorksheetProtectionFormSheetBarCommand
+ExpandSelectionCommand
+HideColConfirmCommand
+HideRowConfirmCommand
+InsertRangeMoveDownConfirmCommand
+InsertRangeMoveRightConfirmCommand
+MoveSelectionCommand
+MoveSelectionEnterAndTabCommand
+RemoveColConfirmCommand
+RemoveRowConfirmCommand
+RemoveSheetConfirmCommand
+RenameSheetOperation
+ResetRangeTextColorCommand
+ResetScrollCommand
+ScrollCommand
+ScrollToCellCommand
+ScrollToRangeOperation
+SelectAllCommand
+SetActivateCellEditOperation
+SetCellEditVisibleArrowOperation
+SetCellEditVisibleOperation
+SetCellEditVisibleWithF2Operation
+SetColumnFrozenCommand
+SetColumnHeaderHeightCommand
+SetFirstColumnFrozenCommand
+SetFirstRowFrozenCommand
+SetFormatPainterOperation
+SetInfiniteFormatPainterCommand
+SetOnceFormatPainterCommand
+SetRangeBoldCommand
+SetRangeFontDecreaseCommand
+SetRangeFontFamilyCommand
+SetRangeFontIncreaseCommand
+SetRangeFontSizeCommand
+SetRangeItalicCommand
+SetRangeProtectionFromContextMenuCommand
+SetRangeStrickThroughCommand
+SetRangeSubscriptCommand
+SetRangeSuperscriptCommand
+SetRangeTextColorCommand
+SetRangeUnderlineCommand
+SetRowFrozenCommand
+SetRowHeaderWidthCommand
+SetScrollOperation
+SetScrollRelativeCommand
+SetSelectionFrozenCommand
+SetWorksheetColAutoWidthCommand
+SetZoomRatioCommand
+SetZoomRatioOperation
+SheetCopyCommand
+SheetCopyDownCommand
+SheetCopyRightCommand
+SheetCutCommand
+SheetPasteBesidesBorderCommand
+SheetPasteColWidthCommand
+SheetPasteCommand
+SheetPasteFormatCommand
+SheetPasteShortKeyCommand
+SheetPasteValueCommand
+SheetPermissionOpenDialogOperation
+SheetPermissionOpenPanelOperation
+ShowMenuListCommand
+SidebarDefinedNameOperation
+ViewSheetPermissionFromContextMenuCommand
+ViewSheetPermissionFromSheetBarCommand
+```
+
+Facade events (32):
+
+```text
+BeforeClipboardChange
+BeforeClipboardPaste
+BeforeSheetEditEnd
+BeforeSheetEditStart
+BeforeSheetZoomChange
+CellClicked
+CellHover
+CellPointerDown
+CellPointerMove
+CellPointerUp
+ClipboardChanged
+ClipboardPasted
+ColumnHeaderClick
+ColumnHeaderHover
+ColumnHeaderPointerDown
+ColumnHeaderPointerUp
+DragOver
+Drop
+RowHeaderClick
+RowHeaderHover
+RowHeaderPointerDown
+RowHeaderPointerUp
+Scroll
+SelectionChanged
+SelectionMoveEnd
+SelectionMoveStart
+SelectionMoving
+SheetEditChanging
+SheetEditEnded
+SheetEditStarted
+SheetSkeletonChanged
+SheetZoomChanged
+```
+
+### @univerjs/sheets-formula
+
+Commands / mutations / operations (2):
+
+```text
+InsertFunctionCommand
+QuickSumCommand
+```
+
+Facade events (0):
+
+```text
+(none)
+```
+
+### @univerjs/sheets-formula-ui
+
+Commands / mutations / operations (7):
+
+```text
+HelpFunctionOperation
+InsertFunctionOperation
+MoreFunctionsOperation
+ReferenceAbsoluteOperation
+SearchFunctionOperation
+SheetCopyFormulaOnlyCommand
+SheetOnlyPasteFormulaCommand
+```
+
+Facade events (0):
+
+```text
+(none)
+```
+
+### @univerjs/sheets-numfmt
+
+Commands / mutations / operations (5):
+
+```text
+AddDecimalCommand
+SetCurrencyCommand
+SetNumfmtCommand
+SetPercentCommand
+SubtractDecimalCommand
+```
+
+Facade events (0):
+
+```text
+(none)
+```
+
+### @univerjs/sheets-numfmt-ui
+
+Commands / mutations / operations (0):
+
+```text
+(none)
+```
+
+Facade events (0):
+
+```text
+(none)
+```
+<!-- generated-univer-api-inventory:end -->
