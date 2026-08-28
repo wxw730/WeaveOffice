@@ -1,0 +1,62 @@
+import { pathToFileURL } from 'node:url'
+
+import { createPostgresAuthenticationService } from '@weaveoffice/auth'
+import {
+  createPostgresDatabase,
+  readDatabaseConfig,
+} from '@weaveoffice/database'
+import { createPostgresDocumentService } from '@weaveoffice/documents'
+
+import { readApiServerRuntimeConfig } from './config.js'
+import { createApiServer } from './routes/index.js'
+
+async function startFromCommandLine(): Promise<void> {
+  const config = readApiServerRuntimeConfig()
+  const database = createPostgresDatabase(readDatabaseConfig())
+  const authentication = createPostgresAuthenticationService(database)
+  const documents = createPostgresDocumentService(database)
+  const server = createApiServer({
+    authentication,
+    database,
+    documents,
+    logger: true,
+    secureCookies: process.env.NODE_ENV === 'production',
+  })
+
+  try {
+    await server.listen({ host: config.host, port: config.port })
+  } catch (error) {
+    await server.close()
+    throw error
+  }
+
+  let shuttingDown = false
+  const shutdown = (): void => {
+    if (shuttingDown) {
+      return
+    }
+
+    shuttingDown = true
+    void server.close().then(
+      () => {
+        process.exitCode = 0
+      },
+      (error: unknown) => {
+        server.log.error(error, 'Failed to close the API server.')
+        process.exitCode = 1
+      },
+    )
+  }
+
+  process.once('SIGINT', shutdown)
+  process.once('SIGTERM', shutdown)
+}
+
+const entryPath = process.argv[1]
+
+if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
+  void startFromCommandLine().catch((error: unknown) => {
+    console.error(error)
+    process.exitCode = 1
+  })
+}

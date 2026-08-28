@@ -17,10 +17,10 @@
     "noFallthroughCasesInSwitch": true
   },
   "include": [
-    "src/**/*.ts",
-    "src/**/*.tsx",
-    "src/**/*.vue",
-    "shared/**/*.ts",
-    "vite.config.ts"
+    "apps/web/src/**/*.ts",
+    "apps/web/src/**/*.tsx",
+    "apps/web/src/**/*.vue",
+    "packages/shared/src/**/*.ts",
+    "apps/web/vite.config.ts"
   ]
 }

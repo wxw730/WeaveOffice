@@ -98,19 +98,21 @@ BullMQ Worker
 └── 统计聚合
 ```
 
-建议的后端目录演进：
+当前采用单仓库 npm workspaces，三个运行应用和共享能力已经物理拆分：
 
 ```text
-apps/web
-apps/api
-apps/collaboration
-apps/worker
-packages/contracts
-packages/collaboration-core
-packages/persistence
+apps/web                    Vue / Univer / Yjs 客户端
+apps/api                    Fastify 业务 API
+apps/collaboration          Yjs WebSocket 协作服务
+packages/auth               账号、会话和文档鉴权
+packages/database           PostgreSQL / Drizzle
+packages/documents          文档及成员领域服务
+packages/collaboration-core 协作持久化与房间生命周期
+packages/shared             跨端稳定协议与工具
 ```
 
-在当前单体规模下不急于拆成多个部署单元，先通过模块边界保证以后可以拆分。
+三个应用可以独立启动和部署，但继续共用一个 Git 仓库和根级锁文件。前端不能依赖后端包，API
+不能依赖协作应用；跨应用代码只能通过 `packages/` 复用。后续 Worker 作为第四个应用加入。
 
 ## 5. 开发路线图
 
@@ -138,6 +140,7 @@ packages/persistence
 
 ### 阶段 C：后端产品化
 
+0. 将前端、API、协作服务拆分为 npm workspaces，并提取共享包。✓
 1. 引入 Fastify，拆分 REST API 和 WebSocket 协作服务入口。✓
 2. 配置 PostgreSQL 18 本机开发环境和独立 `weave_office` 数据库。✓
 3. 引入 `pg`、Drizzle Schema、数据库连接和迁移。✓

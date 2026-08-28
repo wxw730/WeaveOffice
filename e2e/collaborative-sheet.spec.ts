@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import { expect, test, type Page } from '@playwright/test'
 
-import type { CollaborativeSpreadsheetTestDriver } from '../src/features/collaborative-sheet/services/create-collaborative-spreadsheet-lifecycle'
+import type { CollaborativeSpreadsheetTestDriver } from '../apps/web/src/features/collaborative-sheet/services/create-collaborative-spreadsheet-lifecycle'
 
 declare global {
   interface Window {

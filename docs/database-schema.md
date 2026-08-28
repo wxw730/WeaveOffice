@@ -59,7 +59,7 @@ COLLABORATION_PERSISTENCE=postgres
 
 ## 迁移流程
 
-修改 `server/database/schema.ts` 后执行：
+修改 `packages/database/src/schema.ts` 后执行：
 
 ```bash
 npm run db:generate

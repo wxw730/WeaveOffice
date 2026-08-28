@@ -1,0 +1,136 @@
+import type { IWorkbookData } from '@univerjs/core'
+
+import type {
+  CollaborationAwarenessSnapshot,
+  CollaborationUserIdentity,
+  CreateWebsocketCollaborationSessionOptions,
+  WebsocketCollaborationSession,
+} from '../collaboration'
+import type {
+  StandaloneSpreadsheetOptions,
+  StandaloneSpreadsheetSession,
+  StandaloneSpreadsheetTestDriver,
+} from './create-standalone-spreadsheet'
+
+export interface CollaborativeSpreadsheetLifecycleFactories {
+  createCollaborationSession(
+    options: CreateWebsocketCollaborationSessionOptions,
+  ): Promise<WebsocketCollaborationSession>
+  createSpreadsheetSession(
+    container: HTMLElement,
+    workbookData: IWorkbookData,
+    options: StandaloneSpreadsheetOptions,
+  ): Promise<StandaloneSpreadsheetSession>
+}
+
+export interface CreateCollaborativeSpreadsheetLifecycleOptions {
+  container: HTMLElement
+  documentId: string
+  initialWorkbookData: IWorkbookData
+  factories: CollaborativeSpreadsheetLifecycleFactories
+  onAwarenessChange(snapshot: CollaborationAwarenessSnapshot): void
+  readOnly?: boolean
+  user?: CollaborationUserIdentity
+  signal?: AbortSignal
+}
+
+export interface CollaborativeSpreadsheetLifecycle {
+  readonly documentId: string
+  readonly testDriver: CollaborativeSpreadsheetTestDriver
+  dispose(): void
+}
+
+export interface CollaborativeSpreadsheetTestDriver
+  extends StandaloneSpreadsheetTestDriver {
+  disconnect(): void
+  reconnect(): void
+  waitForSync(): Promise<void>
+}
+
+export async function createCollaborativeSpreadsheetLifecycle(
+  options: CreateCollaborativeSpreadsheetLifecycleOptions,
+): Promise<CollaborativeSpreadsheetLifecycle> {
+  let collaborationSession: WebsocketCollaborationSession | null = null
+  let spreadsheetSession: StandaloneSpreadsheetSession | null = null
+  let unsubscribeAwareness: (() => void) | null = null
+  let finalized = false
+
+  const disposeCreatedResources = (): void => {
+    const currentSpreadsheetSession = spreadsheetSession
+    const currentUnsubscribeAwareness = unsubscribeAwareness
+    const currentCollaborationSession = collaborationSession
+    spreadsheetSession = null
+    unsubscribeAwareness = null
+    collaborationSession = null
+
+    try {
+      currentSpreadsheetSession?.dispose()
+    } finally {
+      try {
+        currentUnsubscribeAwareness?.()
+      } finally {
+        currentCollaborationSession?.destroy()
+      }
+    }
+  }
+
+  try {
+    options.signal?.throwIfAborted()
+    collaborationSession =
+      await options.factories.createCollaborationSession({
+        documentId: options.documentId,
+        initialWorkbookData: options.initialWorkbookData,
+        signal: options.signal,
+        user: options.user,
+      })
+    options.signal?.throwIfAborted()
+
+    unsubscribeAwareness = collaborationSession.awareness.subscribe(
+      options.onAwarenessChange,
+    )
+    const workbookData = collaborationSession.workbook.toWorkbookData()
+
+    spreadsheetSession = await options.factories.createSpreadsheetSession(
+      options.container,
+      workbookData,
+      {
+        collaborativeWorkbook: collaborationSession.workbook,
+        collaborationAwareness: collaborationSession.awareness,
+        readOnly: options.readOnly,
+        signal: options.signal,
+      },
+    )
+    options.signal?.throwIfAborted()
+
+    const activeCollaborationSession = collaborationSession
+    const testDriver: CollaborativeSpreadsheetTestDriver = {
+      ...spreadsheetSession.testDriver,
+      disconnect() {
+        activeCollaborationSession.disconnect()
+      },
+      reconnect() {
+        activeCollaborationSession.reconnect()
+      },
+      waitForSync() {
+        return activeCollaborationSession.waitForSync()
+      },
+    }
+
+    return {
+      documentId: options.documentId,
+      testDriver,
+      dispose() {
+        if (finalized) {
+          return
+        }
+
+        finalized = true
+        disposeCreatedResources()
+      },
+    }
+  } catch (error) {
+    finalized = true
+    disposeCreatedResources()
+    throw error
+  }
+}

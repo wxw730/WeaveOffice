@@ -24,7 +24,7 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: 'node_modules/.bin/tsx server/collaboration-server.ts',
+      command: 'node_modules/.bin/tsx apps/collaboration/src/main.ts',
       env: {
         ...process.env,
         HOST: '127.0.0.1',
@@ -36,7 +36,7 @@ export default defineConfig({
     },
     {
       command:
-        'node_modules/.bin/vite --host 127.0.0.1 --port 4173 --mode test',
+        'node_modules/.bin/vite --config apps/web/vite.config.ts --host 127.0.0.1 --port 4173 --mode test',
       env: {
         ...process.env,
         VITE_DISABLE_AUTH: 'true',

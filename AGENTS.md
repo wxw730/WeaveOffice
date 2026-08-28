@@ -43,6 +43,22 @@ Before implementing business functionality:
 - Add linting if appropriate for the initialized project.
 - Do not add Redis or a database before the local collaboration MVP works.
 
+## Repository Layout
+
+This repository uses npm workspaces:
+
+- `apps/web`: Vue, Univer, and browser-side Yjs.
+- `apps/api`: Fastify HTTP API.
+- `apps/collaboration`: Yjs WebSocket collaboration service.
+- `packages/auth`: shared server authentication and authorization.
+- `packages/database`: PostgreSQL, Drizzle schema, and migrations.
+- `packages/documents`: document and member domain service.
+- `packages/collaboration-core`: collaboration persistence and room lifecycle.
+- `packages/shared`: stable cross-runtime protocols.
+
+Do not move application code back into root-level `src/` or `server/` directories. Do not import one
+application's internal source from another application; extract reusable production code into `packages/`.
+
 ## Main Design Document
 
 Read this file completely before implementation:

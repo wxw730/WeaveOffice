@@ -5,9 +5,11 @@ import { loadEnvFile } from 'node:process'
 import {
   createPostgresAuthenticationService,
   SESSION_COOKIE_NAME,
-} from '../server/auth/index.js'
-import { readDatabaseConfig } from '../server/config/database-config.js'
-import { createPostgresDatabase } from '../server/database/index.js'
+} from '@weaveoffice/auth'
+import {
+  createPostgresDatabase,
+  readDatabaseConfig,
+} from '@weaveoffice/database'
 
 test.skip(
   process.env.WEAVE_AUTH_E2E !== 'true',
@@ -36,6 +38,9 @@ test('login cookie protects the document route and authenticates WebSocket acces
   await expect(page.getByTestId('collaboration-connection')).toHaveAttribute(
     'data-status',
     'connected',
+  )
+  await expect(page.locator('.sheet-page__document')).toHaveText(
+    '文档：WeaveOffice Demo',
   )
 
   const secondPage = await context.newPage()
@@ -101,6 +106,14 @@ test('login cookie protects the document route and authenticates WebSocket acces
     'data-status',
     'connected',
   )
+  await expect(page.locator('.sheet-page__document')).toHaveText(
+    `文档：${lifecycleTitle}`,
+  )
+  const readonlySecondSheetId = await page.evaluate(
+    () =>
+      window.__COLLABORATIVE_SHEET_E2E__?.insertSheet('只读切换测试') ?? '',
+  )
+  expect(readonlySecondSheetId).toBeTruthy()
   await page.getByRole('link', { name: '首页' }).click()
 
   const lifecycleDocument = page
@@ -177,13 +190,170 @@ test('login cookie protects the document route and authenticates WebSocket acces
       .getByRole('button', { name: '关闭成员管理' })
       .click()
 
+    await memberPage.route(
+      '**/api/v1/documents/*/access',
+      async (route) => {
+        const response = await route.fetch()
+        const legacyBody = (await response.json()) as {
+          document?: unknown
+          role: string
+          user: unknown
+        }
+        delete legacyBody.document
+        await route.fulfill({ response, json: legacyBody })
+      },
+      { times: 1 },
+    )
     await memberDocument
       .getByRole('link', { name: lifecycleTitle, exact: true })
       .click()
     await expect(
       memberPage.getByTestId('collaboration-connection'),
     ).toHaveAttribute('data-status', 'connected')
-    await expect(memberPage.getByText('只读查看')).toBeVisible()
+    await expect(memberPage.locator('.sheet-page__document')).toHaveText(
+      `文档：${lifecycleTitle}`,
+    )
+    const connectionStatus = memberPage.getByTestId(
+      'collaboration-connection',
+    )
+    const readonlyStatus = memberPage.getByTestId('collaboration-readonly')
+    await expect(readonlyStatus).toBeVisible()
+    const startTab = memberPage.getByText('开始', { exact: true })
+    await expect(startTab).toBeVisible()
+    await expect
+      .poll(() =>
+        startTab.evaluate(
+          (element) => getComputedStyle(element).color !== 'rgba(0, 0, 0, 0)',
+        ),
+      )
+      .toBe(true)
+    await expect
+      .poll(() =>
+        memberPage.evaluate(
+          () =>
+            window.__COLLABORATIVE_SHEET_E2E__?.isSelectionDisabled() ?? false,
+        ),
+      )
+      .toBe(true)
+    await expect
+      .poll(() =>
+        memberPage.evaluate(
+          () =>
+            window.__COLLABORATIVE_SHEET_E2E__
+              ?.getSelectionControlCount() ?? -1,
+        ),
+      )
+      .toBe(0)
+
+    await memberPage.getByRole('tab', { name: '只读切换测试' }).click()
+    await expect
+      .poll(() =>
+        memberPage.evaluate(
+          () => window.__COLLABORATIVE_SHEET_E2E__?.getActiveSheetId() ?? '',
+        ),
+      )
+      .toBe(readonlySecondSheetId)
+    await expect
+      .poll(() =>
+        memberPage.evaluate(
+          () =>
+            window.__COLLABORATIVE_SHEET_E2E__
+              ?.getSelectionControlCount() ?? -1,
+        ),
+      )
+      .toBe(0)
+
+    const connectionBox = await connectionStatus.boundingBox()
+    const readonlyBox = await readonlyStatus.boundingBox()
+    expect(connectionBox).not.toBeNull()
+    expect(readonlyBox).not.toBeNull()
+    expect(readonlyBox!.x).toBeGreaterThan(
+      connectionBox!.x + connectionBox!.width,
+    )
+    expect(Math.abs(readonlyBox!.y - connectionBox!.y)).toBeLessThan(8)
+
+    const readOnlySheetId = await memberPage.evaluate(
+      () => window.__COLLABORATIVE_SHEET_E2E__?.getActiveSheetId() ?? '',
+    )
+    const readOnlyStateVector = await memberPage.evaluate(
+      () =>
+        window.__COLLABORATIVE_SHEET_E2E__?.getCollaborationStateVector() ?? '',
+    )
+    const spreadsheetHost = memberPage.locator('.standalone-spreadsheet__host')
+    const spreadsheetBox = await spreadsheetHost.boundingBox()
+    expect(spreadsheetBox).not.toBeNull()
+
+    await memberPage.mouse.move(
+      spreadsheetBox!.x + spreadsheetBox!.width / 2,
+      spreadsheetBox!.y + spreadsheetBox!.height / 2,
+    )
+    await memberPage.mouse.wheel(0, 700)
+    await expect
+      .poll(() =>
+        memberPage.evaluate(
+          (sheetId) =>
+            window.__COLLABORATIVE_SHEET_E2E__?.getScrollPosition(sheetId)
+              .sheetViewStartRow ?? 0,
+          readOnlySheetId,
+        ),
+      )
+      .toBeGreaterThan(0)
+
+    const canvasBox = await spreadsheetHost.locator('canvas').evaluateAll(
+      (canvases) =>
+        canvases
+          .map((canvas) => {
+            const rect = canvas.getBoundingClientRect()
+            return {
+              height: rect.height,
+              width: rect.width,
+              x: rect.x,
+              y: rect.y,
+            }
+          })
+          .sort(
+            (left, right) =>
+              right.width * right.height - left.width * left.height,
+          )[0] ?? null,
+    )
+    expect(canvasBox).not.toBeNull()
+    await memberPage.mouse.move(
+      canvasBox!.x + canvasBox!.width * 0.35,
+      canvasBox!.y + canvasBox!.height - 8,
+    )
+    await memberPage.mouse.down()
+    await memberPage.mouse.move(
+      canvasBox!.x + canvasBox!.width * 0.65,
+      canvasBox!.y + canvasBox!.height - 8,
+      { steps: 8 },
+    )
+    await memberPage.mouse.up()
+    await expect
+      .poll(() =>
+        memberPage.evaluate(
+          (sheetId) =>
+            window.__COLLABORATIVE_SHEET_E2E__?.getScrollPosition(sheetId)
+              .sheetViewStartColumn ?? 0,
+          readOnlySheetId,
+        ),
+      )
+      .toBeGreaterThan(0)
+
+    await memberPage.mouse.dblclick(
+      spreadsheetBox!.x + 95,
+      spreadsheetBox!.y + 135,
+    )
+    await memberPage.keyboard.type('viewer-must-not-edit')
+    await memberPage.keyboard.press('Enter')
+    await expect
+      .poll(() =>
+        memberPage.evaluate(
+          () =>
+            window.__COLLABORATIVE_SHEET_E2E__
+              ?.getCollaborationStateVector() ?? '',
+        ),
+      )
+      .toBe(readOnlyStateVector)
 
     await memberRow
       .getByLabel('Browser Member的权限')
@@ -195,7 +365,9 @@ test('login cookie protects the document route and authenticates WebSocket acces
     await expect(
       memberPage.getByTestId('collaboration-connection'),
     ).toHaveAttribute('data-status', 'connected')
-    await expect(memberPage.getByText('只读查看')).toHaveCount(0)
+    await expect(
+      memberPage.getByTestId('collaboration-readonly'),
+    ).toHaveCount(0)
 
     page.once('dialog', (dialog) => dialog.accept())
     await memberRow.getByRole('button', { name: '移除' }).click()

@@ -26,6 +26,26 @@ Yjs 前展开，确保复制内容的数字格式可跨浏览器恢复。撤销�
 退出由独立生命周期服务管理：初始化失败或被取消时会清理半成品资源，退出时按 Univer、
 Awareness、WebSocket/Y.Doc 的顺序释放，而且重复清理是安全的。
 
+## 仓库结构
+
+项目使用单仓库 npm workspaces，运行时拆成三个独立应用：
+
+```text
+apps/
+├── web/                    Vue 3、Univer 和 Yjs 客户端
+├── api/                    Fastify 业务 API
+└── collaboration/          Yjs WebSocket 协作服务
+packages/
+├── auth/                   账号、Cookie 会话和文档鉴权
+├── database/               PostgreSQL、Drizzle Schema 和迁移
+├── documents/              文档、成员和权限领域服务
+├── collaboration-core/     Yjs 持久化和房间生命周期
+└── shared/                 前后端共享的稳定协议
+```
+
+三个应用共用根目录 `package-lock.json`，但源代码、启动入口和测试已经分离。详细依赖边界见
+[仓库架构说明](docs/repository-architecture.md)。
+
 ## 本地启动
 
 安装依赖：
@@ -59,13 +79,15 @@ npm run dev:api
 终端二启动协作服务器。项目 `.env` 默认配置为 PostgreSQL 持久化和会话鉴权：
 
 ```bash
-npm run dev:server
+npm run dev:collaboration
 ```
+
+原来的 `npm run dev:server` 继续作为兼容别名保留。
 
 如需显式运行旧的单机 LevelDB 模式，可覆盖启动配置：
 
 ```bash
-COLLABORATION_PERSISTENCE=leveldb COLLABORATION_DATA_DIR=.data/collaboration npm run dev:server
+COLLABORATION_PERSISTENCE=leveldb COLLABORATION_DATA_DIR=.data/collaboration npm run dev:collaboration
 ```
 
 验证数据库与 PostgreSQL 协作持久化：
@@ -89,7 +111,7 @@ PostgreSQL 正常时 `/ready` 返回 `database: connected`；未配置或不可�
 终端三启动前端：
 
 ```bash
-npm run dev
+npm run dev:web
 ```
 
 浏览器打开登录页；登录后首页会显示数据库中的文档列表，可以新建空白表格、重命名并打开：
@@ -129,7 +151,7 @@ Yjs 增量按文档内原子序号写入 `yjs_document_updates`；单个活跃�
 `memory` 模式不持久化。
 
 Vite 会读取 `.env` 中的前端变量，并在开发模式把 `/api` 代理到 `localhost:3000`；
-`dev:server`、`dev:api` 和数据库脚本也会显式加载 `.env`。
+`dev:collaboration`、`dev:api` 和数据库脚本也会显式加载 `.env`。
 持久化模式无效、LevelDB 未配置数据目录、目录指向文件或文件系统根目录，或者压缩阈值不是
 非负整数时，服务会拒绝启动。
 
@@ -179,7 +201,8 @@ PostgreSQL 连接、迁移、外键、枚举和 Yjs `BYTEA` 读写；测试数�
 `verify:documents` 使用真实 PostgreSQL 验证文档事务新建、UUID 协作键、有效与回收站列表、
 重命名权限、所有者删除恢复、永久级联删除、REST API 和输入校验，测试完成后清理临时数据。
 `verify:browser:auth` 会启动完整产品栈，验证登录跳转、Cookie、同账号多窗口、数据库文档列表、
-新建、重命名、回收站完整生命周期、WebSocket 连接、退出和会话失效。
+新建、重命名、成员添加与角色修改、查看者只读、成员移除、回收站完整生命周期、WebSocket 连接、
+退出和会话失效。
 `verify:collaboration` 会临时启动随机端口服务和两个真实 WebSocket 客户端，验证同房间同步、
 跨房间隔离、主动断线、离线与在线并发修改、重连收敛、Awareness 离开与返回，以及收敛后
 不再产生循环写入；同时验证页面退出后重新进入同一房间能够恢复服务器中的文档状态。
