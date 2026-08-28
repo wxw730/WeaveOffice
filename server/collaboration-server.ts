@@ -6,6 +6,7 @@ import {
   docs,
   getYDoc,
   setupWSConnection,
+  type WSSharedDoc,
 } from '@y/websocket-server/utils'
 import { WebSocketServer, type WebSocket } from 'ws'
 
@@ -15,14 +16,24 @@ import {
 } from '../shared/collaboration-room.js'
 import {
   parseCollaborationCompactionThreshold,
+  parseCollaborationPersistenceMode,
   prepareCollaborationDataDirectory,
 } from './config/collaboration-server-config.js'
+import { readDatabaseConfig } from './config/database-config.js'
+import { createPostgresDatabase } from './database/index.js'
 import {
+  createPostgresAuthenticationService,
+  createSessionDocumentAuthorizer,
+} from './auth/index.js'
+import {
+  CollaborationDocumentNotFoundError,
   createCollaborationRoomPersistence,
   createLeveldbCollaborationPersistence,
+  createPostgresCollaborationPersistence,
   DEFAULT_COLLABORATION_COMPACTION_THRESHOLD,
   type CollaborationPersistence,
 } from './persistence/index.js'
+import { setupReadOnlyWebSocketConnection } from './read-only-websocket-connection.js'
 
 const DEFAULT_HOST = '0.0.0.0'
 const DEFAULT_PORT = 1234
@@ -43,7 +54,14 @@ export interface CollaborationServerOptions {
   compactAfterUpdates?: number
   authorize?: (
     context: CollaborationConnectionContext,
-  ) => boolean | Promise<boolean>
+  ) =>
+    | boolean
+    | CollaborationConnectionAuthorization
+    | Promise<boolean | CollaborationConnectionAuthorization>
+}
+
+export interface CollaborationConnectionAuthorization {
+  canWrite: boolean
 }
 
 export interface CollaborationServerAddress {
@@ -220,9 +238,20 @@ export function createCollaborationServer(
     websocket: WebSocket,
     request: IncomingMessage,
     roomName: string,
+    canWrite: boolean,
   ): void => {
     clearIdleRoomTimer(roomName)
-    setupWSConnection(websocket, request, { docName: roomName, gc: true })
+    const document = getYDoc(roomName, true)
+
+    if (canWrite) {
+      setupWSConnection(websocket, request, { docName: roomName, gc: true })
+    } else {
+      setupReadOnlyWebSocketConnection(
+        websocket,
+        request,
+        document as WSSharedDoc,
+      )
+    }
 
     websocket.once('close', () => {
       scheduleIdleRoomCleanup(roomName)
@@ -256,10 +285,17 @@ export function createCollaborationServer(
         return
       }
 
-      if (options.authorize && !(await options.authorize(context))) {
+      const authorization = options.authorize
+        ? await options.authorize(context)
+        : true
+
+      if (!authorization) {
         rejectUpgrade(socket, 403, 'Forbidden')
         return
       }
+
+      const canWrite =
+        authorization === true ? true : authorization.canWrite
 
       if (closing) {
         rejectUpgrade(socket, 503, 'Service Unavailable')
@@ -270,9 +306,14 @@ export function createCollaborationServer(
       await preparePersistedRoom(context.roomName)
 
       websocketServer.handleUpgrade(request, socket, head, (websocket) => {
-        acceptConnection(websocket, request, context.roomName)
+        acceptConnection(websocket, request, context.roomName, canWrite)
       })
-    })().catch(() => {
+    })().catch((error: unknown) => {
+      if (error instanceof CollaborationDocumentNotFoundError) {
+        rejectUpgrade(socket, 404, 'Document Not Found')
+        return
+      }
+
       rejectUpgrade(socket, 500, 'Internal Server Error')
     })
   })
@@ -370,21 +411,70 @@ async function startFromCommandLine(): Promise<void> {
     throw new TypeError('PORT must be a non-negative integer.')
   }
 
-  const persistenceDirectory = await prepareCollaborationDataDirectory(
-    process.env.COLLABORATION_DATA_DIR,
+  const persistenceMode = parseCollaborationPersistenceMode(
+    process.env.COLLABORATION_PERSISTENCE,
+    Boolean(process.env.COLLABORATION_DATA_DIR?.trim()),
   )
   const compactionThreshold = parseCollaborationCompactionThreshold(
     process.env.COLLABORATION_COMPACT_AFTER_UPDATES,
   )
+  let persistence: CollaborationPersistence | undefined
+  let persistenceDescription = 'in-memory'
+
+  if (persistenceMode === 'leveldb') {
+    const persistenceDirectory = await prepareCollaborationDataDirectory(
+      process.env.COLLABORATION_DATA_DIR,
+    )
+
+    if (!persistenceDirectory) {
+      throw new TypeError(
+        'COLLABORATION_DATA_DIR is required for LevelDB persistence.',
+      )
+    }
+
+    persistence = createLeveldbCollaborationPersistence(persistenceDirectory)
+    persistenceDescription = `LevelDB: ${persistenceDirectory}`
+  } else if (persistenceMode === 'postgres') {
+    const database = createPostgresDatabase(readDatabaseConfig())
+    try {
+      await database.pool.query('select 1')
+    } catch (error) {
+      await database.close()
+      throw new Error('Unable to connect to PostgreSQL collaboration storage.', {
+        cause: error,
+      })
+    }
+    persistence = createPostgresCollaborationPersistence(database, {
+      closeDatabaseOnClose: true,
+    })
+    const authentication = createPostgresAuthenticationService(database)
+    const authorize = createSessionDocumentAuthorizer(authentication)
+    persistenceDescription = 'PostgreSQL with session authorization'
+    const server = createCollaborationServer({
+      host: process.env.HOST ?? DEFAULT_HOST,
+      port: configuredPort,
+      compactAfterUpdates: compactionThreshold,
+      persistence,
+      authorize,
+    })
+    await listenFromCommandLine(server, persistenceDescription, compactionThreshold)
+    return
+  }
 
   const server = createCollaborationServer({
     host: process.env.HOST ?? DEFAULT_HOST,
     port: configuredPort,
     compactAfterUpdates: compactionThreshold,
-    persistence: persistenceDirectory
-      ? createLeveldbCollaborationPersistence(persistenceDirectory)
-      : undefined,
+    persistence,
   })
+  await listenFromCommandLine(server, persistenceDescription, compactionThreshold)
+}
+
+async function listenFromCommandLine(
+  server: CollaborationServer,
+  persistenceDescription: string,
+  compactionThreshold: number,
+): Promise<void> {
   let address: CollaborationServerAddress
 
   try {
@@ -395,7 +485,7 @@ async function startFromCommandLine(): Promise<void> {
   }
 
   console.log(
-    `Collaboration server listening on ws://${address.host}:${address.port}${COLLABORATION_WEBSOCKET_PATH} (${persistenceDirectory ? `LevelDB: ${persistenceDirectory}, compact after ${compactionThreshold} updates` : 'in-memory'})`,
+    `Collaboration server listening on ws://${address.host}:${address.port}${COLLABORATION_WEBSOCKET_PATH} (${persistenceDescription}, compact after ${compactionThreshold} updates)`,
   )
 
   const shutdown = (): void => {

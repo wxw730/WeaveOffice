@@ -5,11 +5,15 @@ Univer OSS、Yjs 和 WebSocket 构建。
 
 后续阶段、技术选型和数据存储边界见
 [开发路线图与技术栈](docs/development-roadmap.md)。
+API 错误格式、中文提示和前端兜底规则见
+[错误码与用户提示约定](docs/api-error-conventions.md)。
 
-当前已完成计划中的 Step 7：单元格值、公式、批量粘贴和批量删除通过
+当前已完成本地协作、完整结构同步、协同安全撤销重做、断线恢复、PostgreSQL 文档持久化和
+账号会话鉴权：单元格值、公式、批量粘贴和批量删除通过
 `UniverYjsAdapter` 写入稀疏 Yjs 数据模型，并由 Node.js 协作服务器按
-`sheet:{documentId}` 隔离房间。Awareness 会同步临时用户、当前工作表和选区，页面会显示
-连接状态、在线用户，并用每个用户的颜色标记远端选区。显式调整的行高和列宽通过独立的
+`sheet:{documentId}` 隔离房间。Awareness 会同步每个浏览器窗口的临时用户、当前工作表和选区；
+页面按登录用户 `userId` 去重显示在线人数，同一账号的多个窗口仍保留独立连接和远端选区。
+显式调整的行高和列宽通过独立的
 `UniverYjsDimensionAdapter` 同步，隐藏和取消隐藏行列通过稳定 ID 同步，不会为这些变化传输
 整个工作簿快照。冻结区域同样使用稳定行列 ID 作为边界，插入或删除行列后会重新计算 Univer
 所需的坐标。公式表达式参与协作，
@@ -30,31 +34,76 @@ Awareness、WebSocket/Y.Doc 的顺序释放，而且重复清理是安全的。
 npm install
 ```
 
-终端一启动协作服务器。未配置数据目录时使用内存模式：
+开发环境要求 Node.js 20 或更高版本、npm 10 或更高版本；生产目标仍采用路线图中的
+Node.js 24 LTS。
+
+项目直接使用本机 PostgreSQL，不依赖 Docker。首次配置时，需要创建 `weave_office` 数据库，
+并在被 Git 忽略的 `.env` 中配置 `DATABASE_URL`。`.env.example` 只包含密码占位符，不要提交
+本机密码。确认服务已启动、执行数据库迁移并创建本地 `demo` 文档：
+
+```bash
+npm run db:check
+npm run db:migrate
+npm run db:seed:local
+```
+
+本地种子账号是 `local@weaveoffice.dev`，默认开发密码是 `weaveoffice-local`；可以在被忽略的
+`.env` 中用 `LOCAL_DEVELOPMENT_PASSWORD` 覆盖，然后重新执行 `npm run db:seed:local`。
+
+终端一启动 Fastify API：
+
+```bash
+npm run dev:api
+```
+
+终端二启动协作服务器。项目 `.env` 默认配置为 PostgreSQL 持久化和会话鉴权：
 
 ```bash
 npm run dev:server
 ```
 
-需要在本地磁盘持久化时指定 LevelDB 数据目录：
+如需显式运行旧的单机 LevelDB 模式，可覆盖启动配置：
 
 ```bash
-COLLABORATION_DATA_DIR=.data/collaboration npm run dev:server
+COLLABORATION_PERSISTENCE=leveldb COLLABORATION_DATA_DIR=.data/collaboration npm run dev:server
 ```
 
-终端二启动前端：
+验证数据库与 PostgreSQL 协作持久化：
+
+```bash
+npm run verify:database
+npm run verify:postgres-persistence
+```
+
+API 默认监听 `http://localhost:3000`，提供 `/health`、`/ready` 和 `/api/v1/status`。
+PostgreSQL 正常时 `/ready` 返回 `database: connected`；未配置或不可用时返回 HTTP 503。注册、
+登录、退出和当前用户接口位于 `/api/v1/auth/*`；`GET/POST /api/v1/documents` 提供成员文档列表
+和新建，`PATCH /api/v1/documents/:documentId` 提供所有者、编辑者重命名。所有者还可以通过
+`DELETE /api/v1/documents/:documentId` 移入回收站，通过 `POST .../restore` 恢复，通过
+`DELETE .../permanent` 永久删除。会话使用 `HttpOnly`、`SameSite=Lax` Cookie。
+有效文档成员可通过 `GET /api/v1/documents/:documentId/members` 查看成员；所有者可通过对应的
+`POST`、`PATCH`、`DELETE` 成员接口添加、修改和移除成员，并通过
+`POST /api/v1/documents/:documentId/transfer-ownership` 转让所有权。当前添加成员要求对方已经
+注册，邮件邀请链接归入下一阶段的分享功能。
+
+终端三启动前端：
 
 ```bash
 npm run dev
 ```
 
-然后分别打开两个标签页：
+浏览器打开登录页；登录后首页会显示数据库中的文档列表，可以新建空白表格、重命名并打开：
 
 ```text
+http://localhost:5173/login
+http://localhost:5173/
 http://localhost:5173/collaborative-sheet/demo
 ```
 
-相同 `documentId` 会同步；例如 `demo2` 会进入另一个隔离房间。协作服务器存活检查位于
+相同 `documentId` 会同步。PostgreSQL 模式要求有效会话和 `document_members` 成员关系；非成员
+返回 403，数据库中不存在的文档不会由任意 URL 自动创建。`owner`、`editor` 可以写入，`viewer`
+的 Yjs 写入会在 WebSocket 协议层被丢弃，前端同时显示只读状态。本地种子会创建 `demo` 并把
+本地账号设为 owner。协作服务器存活检查位于
 `http://localhost:1234/health`，就绪检查位于 `http://localhost:1234/ready`。
 
 ## 配置
@@ -64,31 +113,51 @@ http://localhost:5173/collaborative-sheet/demo
 
 ```text
 VITE_COLLABORATION_WS_URL=wss://example.com/collaboration
-COLLABORATION_DATA_DIR=.data/collaboration
+COLLABORATION_PERSISTENCE=postgres
 COLLABORATION_COMPACT_AFTER_UPDATES=500
+DATABASE_URL=postgresql://user:password@host:5432/weave_office
+LOCAL_DEVELOPMENT_PASSWORD=replace-with-local-development-password
 ```
 
-服务端支持 `HOST`、`PORT`、`COLLABORATION_DATA_DIR` 和
-`COLLABORATION_COMPACT_AFTER_UPDATES` 环境变量，并预留了 `authorize` 鉴权钩子。配置数据目录
-后，每个 Yjs 增量会立即按顺序写入 LevelDB；单个活跃房间默认累计 500 个更新后，将已有增量
-合并为压缩快照，房间空闲回收或服务关闭前还会执行最终压缩。设置阈值为 `0` 可关闭活跃期间
-的自动压缩，但不会关闭空闲和退出压缩。重新进入房间或重启服务后可以恢复，Awareness 在线
-状态不会落盘。未配置数据目录时仍为纯内存模式。
+服务端支持 `HOST`、`PORT`、`COLLABORATION_PERSISTENCE`、`COLLABORATION_DATA_DIR` 和
+`COLLABORATION_COMPACT_AFTER_UPDATES` 环境变量，并预留了 `authorize` 鉴权钩子。
+`COLLABORATION_PERSISTENCE` 可设为 `postgres`、`leveldb` 或 `memory`。PostgreSQL 模式把每个
+Yjs 增量按文档内原子序号写入 `yjs_document_updates`；单个活跃房间默认累计 500 个更新后，
+合并为 `yjs_document_snapshots` 快照，房间空闲回收或服务关闭前还会执行最终压缩。设置阈值为
+`0` 可关闭活跃期间的自动压缩，但不会关闭空闲和退出压缩。重新进入房间或重启服务后可以
+恢复，Awareness 在线状态不会落库。LevelDB 模式必须同时配置 `COLLABORATION_DATA_DIR`；
+`memory` 模式不持久化。
 
-Vite 会读取 `.env` 中的前端变量；服务端变量需在启动进程时传入，示例见上方持久化启动命令。
-持久化目录显式配置为空、指向文件或文件系统根目录，或者压缩阈值不是非负整数时，服务会
-拒绝启动。
+Vite 会读取 `.env` 中的前端变量，并在开发模式把 `/api` 代理到 `localhost:3000`；
+`dev:server`、`dev:api` 和数据库脚本也会显式加载 `.env`。
+持久化模式无效、LevelDB 未配置数据目录、目录指向文件或文件系统根目录，或者压缩阈值不是
+非负整数时，服务会拒绝启动。
 
 `/health` 始终用于判断 Node.js 进程是否存活，并返回连接数、房间数和持久化状态；一旦发生
 文档加载、增量写入、压缩或关闭失败，持久化状态会变为 `degraded`，`/ready` 会返回 HTTP
-503。加载失败的文档不会退化为空文档继续写入，从而避免覆盖原数据。当前尚未加入
-PostgreSQL、Valkey/Redis 或业务数据库。
+503。加载失败的文档不会退化为空文档继续写入，从而避免覆盖原数据。
+
+生产部署必须让网页、API 和 WebSocket 使用同一个站点域名，并通过反向代理分别路由 `/api` 和
+`/collaboration`，这样浏览器才会自动把 `HttpOnly` 会话 Cookie 用于 WebSocket 握手。生产环境
+Cookie 会自动增加 `Secure`；服务端只保存会话令牌的 SHA-256 摘要，密码使用带随机盐的 scrypt。
+
+本地开发直接连接安装在主机上的 PostgreSQL 18，默认地址是 `127.0.0.1:5432`，项目数据库为
+`weave_office`。Fastify API 已通过 `pg`、Drizzle 连接数据库，首批用户、文档、成员、Yjs 快照
+和增量表已经纳入版本化迁移。协作 WebSocket 已由 PostgreSQL 持久化适配器接管；文档元数据
+来自 `documents`，协作内容从最新快照和其后的有序增量恢复。LevelDB 仅保留为显式选择的
+单机兼容模式，不会自动迁移到 PostgreSQL。详细结构见
+[数据库结构与迁移](docs/database-schema.md)。
 
 ## 验证
 
 ```bash
 npm run typecheck
 npm run typecheck:server
+npm run verify:api
+npm run verify:authentication
+npm run verify:database
+npm run verify:documents
+npm run verify:postgres-persistence
 npm run inventory:univer:verify
 npm run verify:model
 npm run verify:lifecycle
@@ -96,9 +165,21 @@ npm run verify:collaboration
 npm run verify:persistence
 npm run verify:worksheet
 npm run verify:browser
+npm run verify:browser:auth
 npm run build
 ```
 
+`verify:api` 使用 Fastify 内置请求注入验证运行配置、数据库正常/故障/未配置三种就绪状态、
+依赖清理、版本化路由、响应 Schema 和 404，不需要监听网络端口。`verify:database` 会验证真实
+PostgreSQL 连接、迁移、外键、枚举和 Yjs `BYTEA` 读写；测试数据在事务内回滚。
+`verify:postgres-persistence` 会验证两个独立适配器并发写入的原子序号、快照压缩、不存在文档
+的 HTTP 404、真实 WebSocket 写入，以及服务重启后从 PostgreSQL 恢复；测试业务数据会清理。
+`verify:authentication` 使用真实 PostgreSQL 和临时 WebSocket 服务验证注册、邮箱规范化、scrypt
+登录、会话、成员权限、未登录/非成员 403，以及 viewer 写入无法进入服务端 Y.Doc。
+`verify:documents` 使用真实 PostgreSQL 验证文档事务新建、UUID 协作键、有效与回收站列表、
+重命名权限、所有者删除恢复、永久级联删除、REST API 和输入校验，测试完成后清理临时数据。
+`verify:browser:auth` 会启动完整产品栈，验证登录跳转、Cookie、同账号多窗口、数据库文档列表、
+新建、重命名、回收站完整生命周期、WebSocket 连接、退出和会话失效。
 `verify:collaboration` 会临时启动随机端口服务和两个真实 WebSocket 客户端，验证同房间同步、
 跨房间隔离、主动断线、离线与在线并发修改、重连收敛、Awareness 离开与返回，以及收敛后
 不再产生循环写入；同时验证页面退出后重新进入同一房间能够恢复服务器中的文档状态。
@@ -149,6 +230,12 @@ Step 7  断线重连 / 生命周期 / 批量操作强化         ✓
 回归    工作表删除 / 重命名 / 排序浏览器回归           ✓
 回归    持续批量写入 / 并发编辑 / 循环写入检测         ✓
 扩展    LevelDB 持久化 / 房间回收 / 服务重启恢复       ✓
-下一步  持久化失败 / 损坏数据保护 / 配置完善
-后续    PostgreSQL 持久化与后端产品化
+强化    持久化失败 / 损坏数据保护 / 配置完善            ✓
+后端    Fastify / PostgreSQL / Drizzle 基础设施        ✓
+后端    PostgreSQL 协作增量 / 快照持久化                ✓
+后端    用户、Cookie 会话与 WebSocket 成员鉴权          ✓
+后端    文档列表 / 新建空白表格 / 重命名                 ✓
+后端    文档软删除 / 回收站 / 恢复 / 永久删除            ✓
+后端    文档成员 / 角色修改 / 移除 / 所有权转让           ✓
+下一步  分享链接 / 有效期 / 访问密码 / 取消分享
 ```

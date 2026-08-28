@@ -83,7 +83,7 @@
 
 | 能力 | 主要 API / 事件 | 策略 | 当前状态 |
 |---|---|---|---|
-| 在线用户 | y-websocket Awareness | Awareness | 已支持 |
+| 在线用户 | y-websocket Awareness | 每个窗口保留独立 Awareness 连接，展示人数按登录用户 `userId` 去重 | 已支持 |
 | 当前工作表 | `ActiveSheetChanged` | Awareness | 已支持 |
 | 选区 | `SelectionChanged` | Awareness；渲染时按当前工作表边界裁剪过期范围 | 已支持 |
 | 正在编辑的单元格 | edit lifecycle events | Awareness | 未支持 |

@@ -8,6 +8,30 @@ const PERSISTENCE_DIRECTORY_VARIABLE = 'COLLABORATION_DATA_DIR'
 const COMPACTION_THRESHOLD_VARIABLE =
   'COLLABORATION_COMPACT_AFTER_UPDATES'
 
+export type CollaborationPersistenceMode =
+  | 'memory'
+  | 'leveldb'
+  | 'postgres'
+
+export function parseCollaborationPersistenceMode(
+  configuredMode: string | undefined,
+  hasConfiguredDataDirectory: boolean,
+): CollaborationPersistenceMode {
+  if (configuredMode === undefined) {
+    return hasConfiguredDataDirectory ? 'leveldb' : 'memory'
+  }
+
+  const mode = configuredMode.trim().toLowerCase()
+
+  if (mode !== 'memory' && mode !== 'leveldb' && mode !== 'postgres') {
+    throw new TypeError(
+      'COLLABORATION_PERSISTENCE must be memory, leveldb, or postgres.',
+    )
+  }
+
+  return mode
+}
+
 export function parseCollaborationCompactionThreshold(
   configuredThreshold: string | undefined,
 ): number {

@@ -51,7 +51,11 @@ function getUserTitle(presence: CollaborationPresence): string {
   const selection = presence.selections[0]
     ? ` · ${formatSelection(presence.selections[0])}`
     : ''
-  return `${presence.user.name}${owner}${location}${selection}`
+  const connections =
+    presence.connectionCount > 1
+      ? ` · ${presence.connectionCount} 个窗口`
+      : ''
+  return `${presence.user.name}${owner}${connections}${location}${selection}`
 }
 </script>
 
@@ -73,7 +77,7 @@ function getUserTitle(presence: CollaborationPresence): string {
       <div class="presence-bar__avatars" aria-label="在线用户">
         <span
           v-for="presence in visibleUsers"
-          :key="presence.clientId"
+          :key="presence.user.id"
           class="presence-bar__avatar"
           :style="{ backgroundColor: presence.user.color }"
           :title="getUserTitle(presence)"

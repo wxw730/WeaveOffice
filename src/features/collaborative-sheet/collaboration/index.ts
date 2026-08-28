@@ -25,6 +25,7 @@ export type {
   CollaborationPresence,
   CollaborationSelection,
   CollaborationUser,
+  CollaborationUserIdentity,
 } from './collaboration-awareness'
 export {
   createLocalCollaborativeWorkbook,

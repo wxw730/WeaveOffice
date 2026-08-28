@@ -1,0 +1,175 @@
+interface ApiErrorResponse {
+  error?: {
+    code?: string
+    message?: string
+  }
+}
+
+export interface ErrorPresentation {
+  title: string
+  message: string
+}
+
+const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
+  API_UNAVAILABLE: {
+    title: '服务连接失败',
+    message: '暂时无法连接服务，请检查服务是否已启动后重试。',
+  },
+  AUTHENTICATION_REQUIRED: {
+    title: '登录状态已失效',
+    message: '请重新登录后继续操作。',
+  },
+  DOCUMENT_ACCESS_DENIED: {
+    title: '无法打开文档',
+    message: '文档已被删除、移入回收站，或你没有访问权限。',
+  },
+  DOCUMENT_DELETE_DENIED: {
+    title: '永久删除失败',
+    message: '只有文档所有者可以永久删除回收站中的文档。',
+  },
+  DOCUMENT_MEMBER_ALREADY_EXISTS: {
+    title: '添加成员失败',
+    message: '该用户已经是文档成员。',
+  },
+  DOCUMENT_MEMBER_LIST_DENIED: {
+    title: '无法查看成员',
+    message: '文档已被删除，或你已经不再是文档成员。',
+  },
+  DOCUMENT_MEMBER_MANAGE_DENIED: {
+    title: '无法管理成员',
+    message: '只有文档所有者可以添加、修改或移除成员。',
+  },
+  DOCUMENT_MEMBER_NOT_FOUND: {
+    title: '成员不存在',
+    message: '该用户已不是文档成员，请刷新成员列表。',
+  },
+  DOCUMENT_MEMBER_OWNER_IMMUTABLE: {
+    title: '无法修改所有者',
+    message: '请先将所有权转让给其他成员，再执行此操作。',
+  },
+  DOCUMENT_RENAME_DENIED: {
+    title: '重命名失败',
+    message: '你没有权限重命名该文档，或文档已被删除。',
+  },
+  DOCUMENT_RESTORE_DENIED: {
+    title: '恢复失败',
+    message: '只有文档所有者可以恢复该文档。',
+  },
+  DOCUMENT_TRASH_DENIED: {
+    title: '删除失败',
+    message: '只有文档所有者可以将文档移入回收站。',
+  },
+  DOCUMENT_OWNER_TRANSFER_TARGET_INVALID: {
+    title: '所有权转让失败',
+    message: '只能将所有权转让给当前文档的其他成员。',
+  },
+  DOCUMENT_USER_NOT_FOUND: {
+    title: '未找到用户',
+    message: '未找到该邮箱对应的注册用户，请确认对方已经注册。',
+  },
+  EMAIL_ALREADY_REGISTERED: {
+    title: '该邮箱已注册',
+    message: '请直接登录或更换邮箱后重试。',
+  },
+  INVALID_CREDENTIALS: {
+    title: '登录失败',
+    message: '邮箱或密码不正确，请重新输入。',
+  },
+}
+
+function fallbackPresentation(status: number): ErrorPresentation {
+  if (status === 400) {
+    return {
+      title: '提交内容有误',
+      message: '请检查填写内容是否完整、格式是否正确。',
+    }
+  }
+  if (status === 401) {
+    return API_ERROR_PRESENTATIONS.AUTHENTICATION_REQUIRED
+  }
+  if (status === 403) {
+    return {
+      title: '没有操作权限',
+      message: '当前账号无法执行此操作，请联系文档所有者。',
+    }
+  }
+  if (status === 404) {
+    return {
+      title: '内容不存在',
+      message: '请求的内容不存在，可能已经被删除。',
+    }
+  }
+  if (status === 409) {
+    return {
+      title: '操作发生冲突',
+      message: '数据可能已经发生变化，请刷新页面后重试。',
+    }
+  }
+
+  return {
+    title: '操作未完成',
+    message: '服务暂时无法完成请求，请稍后重试。',
+  }
+}
+
+export function getApiErrorPresentation(
+  code: string,
+  status: number,
+): ErrorPresentation {
+  return API_ERROR_PRESENTATIONS[code] ?? fallbackPresentation(status)
+}
+
+export function toErrorPresentation(
+  error: unknown,
+  fallback: ErrorPresentation,
+): ErrorPresentation {
+  return error instanceof ApiError
+    ? getApiErrorPresentation(error.code, error.status)
+    : fallback
+}
+
+export class ApiError extends Error {
+  readonly code: string
+  readonly status: number
+
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+export async function readApiError(response: Response): Promise<ApiError> {
+  let body: ApiErrorResponse = {}
+
+  try {
+    body = (await response.json()) as ApiErrorResponse
+  } catch {
+    // Use a stable fallback for non-JSON proxy and network responses.
+  }
+
+  const code = body.error?.code ?? 'REQUEST_FAILED'
+  const presentation = getApiErrorPresentation(code, response.status)
+
+  return new ApiError(response.status, code, presentation.message)
+}
+
+export async function requestApi(
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  try {
+    return await fetch(path, {
+      ...init,
+      credentials: 'include',
+      headers: {
+        ...(init.body ? { 'content-type': 'application/json' } : {}),
+        ...init.headers,
+      },
+    })
+  } catch {
+    const presentation = getApiErrorPresentation('API_UNAVAILABLE', 0)
+    throw new ApiError(0, 'API_UNAVAILABLE', presentation.message)
+  }
+}

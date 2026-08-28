@@ -70,8 +70,8 @@ Yjs 二进制增量和快照。Yjs 数据使用 `BYTEA`，不能在每次按键�
 
 ### LevelDB
 
-只用于当前单机持久化阶段。通过 `CollaborationPersistence` 接口隔离，后续替换为 PostgreSQL
-适配器时不得修改 Vue、Univer、Yjs 数据模型或协同适配器。
+只作为显式启用的单机兼容模式。生产和默认本地开发使用 PostgreSQL；两者通过
+`CollaborationPersistence` 接口隔离，无需修改 Vue、Univer、Yjs 数据模型或协同适配器。
 
 ### 对象存储
 
@@ -138,14 +138,22 @@ packages/persistence
 
 ### 阶段 C：后端产品化
 
-1. 引入 Fastify，拆分 REST API 和 WebSocket 协作模块。
-2. 引入 PostgreSQL、Drizzle Schema 和迁移。
-3. 实现用户、会话和服务端 WebSocket 鉴权。
-4. 实现文档 CRUD、列表、复制、回收站。
-5. 实现所有者、编辑者、查看者权限。
-6. 实现分享链接、有效期、密码和取消分享。
-7. 实现 XLSX 上传、导入和导出。
-8. 实现访问、编辑和活跃用户统计及审计日志。
+1. 引入 Fastify，拆分 REST API 和 WebSocket 协作服务入口。✓
+2. 配置 PostgreSQL 18 本机开发环境和独立 `weave_office` 数据库。✓
+3. 引入 `pg`、Drizzle Schema、数据库连接和迁移。✓
+4. 实现 PostgreSQL `CollaborationPersistence` 适配器并替换生产环境 LevelDB。✓
+5. 实现用户、会话和服务端 WebSocket 鉴权。✓
+6. 实现文档 CRUD、列表和回收站。✓
+   - 成员文档列表、新建空白表格、所有者/编辑者重命名。✓
+   - 所有者软删除、回收站、恢复和永久删除。✓
+   - 产品不提供文档复制功能。
+7. 实现所有者、编辑者、查看者权限。✓
+   - 成员列表、按已注册邮箱添加成员、角色修改和移除。✓
+   - 事务化所有权转让，原所有者降为编辑者。✓
+   - 查看者前端只读和 WebSocket 协议级写入拦截。✓
+8. 实现分享链接、有效期、密码和取消分享。
+9. 实现 XLSX 上传、导入和导出。
+10. 实现访问、编辑和活跃用户统计及审计日志。
 
 ### 阶段 D：生产部署与水平扩展
 
@@ -166,6 +174,7 @@ packages/persistence
 
 ## 6. 当前开发焦点
 
-阶段 B 的 LevelDB 单机持久化、故障保护、快照阈值和自动化验收已经完成。下一步进入阶段 C：
-先搭建 Fastify API 骨架和 PostgreSQL 本地开发环境，再设计 Drizzle Schema 与数据库迁移；
-暂不安装 Valkey/Redis、BullMQ 或对象存储。
+阶段 B，以及阶段 C 的鉴权、文档生命周期和成员权限已经完成。Fastify API、PostgreSQL 持久化、
+scrypt 密码、Cookie 会话、成员增删与角色修改、事务化所有权转让和 WebSocket viewer 协议级
+只读已经落地。下一步实现分享链接、有效期、访问密码和取消分享；暂不安装 Valkey/Redis、
+BullMQ 或对象存储。

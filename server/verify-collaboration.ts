@@ -129,13 +129,36 @@ async function verify(): Promise<void> {
     ),
   ]
   let sourceCollaborationAwareness: CollaborationAwareness | null = null
+  let peerCollaborationAwareness: CollaborationAwareness | null = null
   let refreshedDocument: Y.Doc | null = null
   let refreshedProvider: WebsocketProvider | null = null
   let refreshedCollaborationAwareness: CollaborationAwareness | null = null
 
   try {
     await Promise.all(providers.map(waitForSync))
-    sourceCollaborationAwareness = createCollaborationAwareness(providers[0])
+    const sharedUser = {
+      id: 'shared-account-user',
+      name: 'Shared Account User',
+    }
+    sourceCollaborationAwareness = createCollaborationAwareness(
+      providers[0],
+      sharedUser,
+    )
+    peerCollaborationAwareness = createCollaborationAwareness(
+      providers[1],
+      sharedUser,
+    )
+    await waitForCondition(
+      () => {
+        const snapshot = sourceCollaborationAwareness?.getSnapshot()
+        return snapshot?.connections.length === 2 && snapshot.users.length === 1
+      },
+      'Awareness did not aggregate two connections from one user.',
+    )
+    assert.equal(
+      sourceCollaborationAwareness.getSnapshot().users[0]?.connectionCount,
+      2,
+    )
 
     const sourceMap = documents[0].getMap<string>('verification')
     const peerMap = documents[1].getMap<string>('verification')
@@ -307,13 +330,14 @@ async function verify(): Promise<void> {
     )
 
     console.log(
-      'Collaboration verification passed: document sync, awareness, controlled disconnect, offline merge convergence, refresh re-entry, exit cleanup, stable settling, and room isolation.',
+      'Collaboration verification passed: document sync, user-deduplicated awareness, controlled disconnect, offline merge convergence, refresh re-entry, exit cleanup, stable settling, and room isolation.',
     )
   } finally {
     refreshedCollaborationAwareness?.destroy()
     refreshedProvider?.destroy()
     refreshedDocument?.destroy()
     sourceCollaborationAwareness?.destroy()
+    peerCollaborationAwareness?.destroy()
     for (const provider of providers) {
       provider.destroy()
     }

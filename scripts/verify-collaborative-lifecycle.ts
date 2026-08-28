@@ -21,6 +21,7 @@ interface Deferred<T> {
 const container = {} as HTMLElement
 const workbookData = { id: 'lifecycle-workbook' } as IWorkbookData
 const awarenessSnapshot: CollaborationAwarenessSnapshot = {
+  connections: [],
   connectionStatus: 'connected',
   users: [],
 }

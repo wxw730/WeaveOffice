@@ -39,6 +39,7 @@ export type {
   CollaborativeRowData,
   CollaborationSelection,
   CollaborationUser,
+  CollaborationUserIdentity,
   CollaborativeWorkbookMeta,
   CollaborativeWorksheetConfig,
   CollaborativeWorksheetMeta,

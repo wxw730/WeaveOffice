@@ -13,6 +13,7 @@ import {
 import {
   createCollaborationAwareness,
   type CollaborationAwareness,
+  type CollaborationUserIdentity,
 } from './collaboration-awareness'
 
 const INITIAL_SYNC_TIMEOUT_MS = 10_000
@@ -31,6 +32,7 @@ export interface WebsocketCollaborationSession {
 export interface CreateWebsocketCollaborationSessionOptions {
   documentId: string
   initialWorkbookData: IWorkbookData
+  user?: CollaborationUserIdentity
   serverUrl?: string
   signal?: AbortSignal
 }
@@ -105,7 +107,7 @@ export async function createWebsocketCollaborationSession(
     roomName,
     document,
   )
-  const awareness = createCollaborationAwareness(provider)
+  const awareness = createCollaborationAwareness(provider, options.user)
 
   try {
     await waitForInitialSync(provider, options.signal)

@@ -1,0 +1,281 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+
+import {
+  AuthEmailAlreadyRegisteredError,
+  createExpiredSessionCookie,
+  createSessionCookie,
+  readSessionToken,
+  type AuthenticatedUser,
+  type AuthenticationService,
+} from '../auth/index.js'
+
+interface LoginBody {
+  email: string
+  password: string
+}
+
+interface RegisterBody extends LoginBody {
+  displayName: string
+}
+
+interface DocumentAccessParams {
+  collaborationKey: string
+}
+
+const userSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'email', 'displayName'],
+  properties: {
+    id: { type: 'string', format: 'uuid' },
+    email: { type: 'string' },
+    displayName: { type: 'string' },
+  },
+} as const
+
+const authResponseSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['user'],
+  properties: { user: userSchema },
+} as const
+
+const documentAccessResponseSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['role', 'user'],
+  properties: {
+    role: { type: 'string', enum: ['owner', 'editor', 'viewer'] },
+    user: userSchema,
+  },
+} as const
+
+const errorResponseSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['error'],
+  properties: {
+    error: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['code', 'message'],
+      properties: {
+        code: { type: 'string' },
+        message: { type: 'string' },
+      },
+    },
+  },
+} as const
+
+const loginBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['email', 'password'],
+  properties: {
+    email: { type: 'string', format: 'email', maxLength: 320 },
+    password: { type: 'string', minLength: 8, maxLength: 128 },
+  },
+} as const
+
+const registerBodySchema = {
+  ...loginBodySchema,
+  required: ['email', 'password', 'displayName'],
+  properties: {
+    ...loginBodySchema.properties,
+    displayName: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 120,
+      pattern: '.*\\S.*',
+    },
+  },
+} as const
+
+function sendAuthenticationRequired(reply: FastifyReply) {
+  return reply.code(401).send({
+    error: {
+      code: 'AUTHENTICATION_REQUIRED',
+      message: '请先登录后再继续操作。',
+    },
+  })
+}
+
+function setSessionCookie(
+  reply: FastifyReply,
+  grant: { expiresAt: Date; token: string },
+  secureCookies: boolean,
+): void {
+  reply.header(
+    'set-cookie',
+    createSessionCookie(grant.token, grant.expiresAt, secureCookies),
+  )
+}
+
+async function authenticateRequest(
+  request: FastifyRequest,
+  authentication: AuthenticationService,
+): Promise<AuthenticatedUser | null> {
+  const token = readSessionToken(request.headers.cookie)
+
+  return token ? authentication.authenticate(token) : null
+}
+
+export interface RegisterAuthRoutesOptions {
+  authentication: AuthenticationService
+  secureCookies: boolean
+}
+
+export function registerAuthRoutes(
+  server: FastifyInstance,
+  options: RegisterAuthRoutesOptions,
+): void {
+  const { authentication, secureCookies } = options
+
+  server.post<{ Body: RegisterBody }>(
+    '/api/v1/auth/register',
+    {
+      schema: {
+        body: registerBodySchema,
+        response: {
+          201: authResponseSchema,
+          409: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      try {
+        const grant = await authentication.register(request.body)
+        setSessionCookie(reply, grant, secureCookies)
+        return reply.code(201).send({ user: grant.user })
+      } catch (error) {
+        if (error instanceof AuthEmailAlreadyRegisteredError) {
+          return reply.code(409).send({
+            error: {
+              code: 'EMAIL_ALREADY_REGISTERED',
+              message: '该邮箱已注册，请直接登录或更换邮箱。',
+            },
+          })
+        }
+
+        throw error
+      }
+    },
+  )
+
+  server.post<{ Body: LoginBody }>(
+    '/api/v1/auth/login',
+    {
+      schema: {
+        body: loginBodySchema,
+        response: {
+          200: authResponseSchema,
+          401: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const grant = await authentication.login(
+        request.body.email,
+        request.body.password,
+      )
+
+      if (!grant) {
+        return reply.code(401).send({
+          error: {
+            code: 'INVALID_CREDENTIALS',
+            message: '邮箱或密码不正确，请重新输入。',
+          },
+        })
+      }
+
+      setSessionCookie(reply, grant, secureCookies)
+      return { user: grant.user }
+    },
+  )
+
+  server.get(
+    '/api/v1/auth/me',
+    {
+      schema: {
+        response: {
+          200: authResponseSchema,
+          401: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const user = await authenticateRequest(request, authentication)
+
+      return user ? { user } : sendAuthenticationRequired(reply)
+    },
+  )
+
+  server.get<{ Params: DocumentAccessParams }>(
+    '/api/v1/documents/:collaborationKey/access',
+    {
+      schema: {
+        params: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['collaborationKey'],
+          properties: {
+            collaborationKey: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 128,
+            },
+          },
+        },
+        response: {
+          200: documentAccessResponseSchema,
+          401: errorResponseSchema,
+          403: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const token = readSessionToken(request.headers.cookie)
+
+      if (!token || !(await authentication.authenticate(token))) {
+        return sendAuthenticationRequired(reply)
+      }
+
+      const access = await authentication.authorizeDocument(
+        token,
+        request.params.collaborationKey,
+      )
+
+      if (!access) {
+        return reply.code(403).send({
+          error: {
+            code: 'DOCUMENT_ACCESS_DENIED',
+            message: '文档已被删除、移入回收站，或你没有访问权限。',
+          },
+        })
+      }
+
+      return access
+    },
+  )
+
+  server.post(
+    '/api/v1/auth/logout',
+    {
+      schema: {
+        response: {
+          204: { type: 'null' },
+        },
+      },
+    },
+    async (request, reply) => {
+      const token = readSessionToken(request.headers.cookie)
+
+      if (token) {
+        await authentication.logout(token)
+      }
+
+      reply.header('set-cookie', createExpiredSessionCookie(secureCookies))
+      return reply.code(204).send()
+    },
+  )
+}

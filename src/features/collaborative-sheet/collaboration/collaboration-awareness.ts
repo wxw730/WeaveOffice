@@ -28,6 +28,11 @@ export interface CollaborationUser {
   color: string
 }
 
+export interface CollaborationUserIdentity {
+  id: string
+  name: string
+}
+
 export interface CollaborationSelection {
   startRow: number
   startColumn: number
@@ -37,6 +42,7 @@ export interface CollaborationSelection {
 
 export interface CollaborationPresence {
   clientId: number
+  connectionCount: number
   isLocal: boolean
   user: CollaborationUser
   selectedSheetId: string | null
@@ -44,6 +50,7 @@ export interface CollaborationPresence {
 }
 
 export interface CollaborationAwarenessSnapshot {
+  connections: CollaborationPresence[]
   connectionStatus: CollaborationConnectionStatus
   users: CollaborationPresence[]
 }
@@ -142,6 +149,7 @@ function parsePresence(
 
   return {
     clientId,
+    connectionCount: 1,
     isLocal: clientId === localClientId,
     user,
     selectedSheetId,
@@ -171,14 +179,55 @@ export function toCollaborationSelection(
   }
 }
 
-function createLocalUser(clientId: number): CollaborationUser {
+function colorForIdentity(identity: string): string {
+  let hash = 0
+
+  for (const character of identity) {
+    hash = (hash * 31 + character.charCodeAt(0)) >>> 0
+  }
+
+  return USER_COLORS[hash % USER_COLORS.length]
+}
+
+function createLocalUser(
+  clientId: number,
+  identity?: CollaborationUserIdentity,
+): CollaborationUser {
   const shortId = clientId.toString(36).slice(-4).toUpperCase()
+  const id = identity?.id || crypto.randomUUID()
+  const authenticatedName = identity?.name.trim().slice(0, 40)
 
   return {
-    id: crypto.randomUUID(),
-    name: `协作者 ${shortId}`,
-    color: USER_COLORS[clientId % USER_COLORS.length],
+    id,
+    name: authenticatedName || `协作者 ${shortId}`,
+    color: colorForIdentity(id),
   }
+}
+
+function aggregateUsers(
+  connections: readonly CollaborationPresence[],
+): CollaborationPresence[] {
+  const groupedUsers = new Map<string, CollaborationPresence>()
+
+  for (const connection of connections) {
+    const existing = groupedUsers.get(connection.user.id)
+
+    if (!existing) {
+      groupedUsers.set(connection.user.id, { ...connection })
+      continue
+    }
+
+    existing.connectionCount += 1
+
+    if (connection.isLocal && !existing.isLocal) {
+      groupedUsers.set(connection.user.id, {
+        ...connection,
+        connectionCount: existing.connectionCount,
+      })
+    }
+  }
+
+  return [...groupedUsers.values()]
 }
 
 export class CollaborationAwareness {
@@ -225,7 +274,10 @@ export class CollaborationAwareness {
     this.notifyListeners()
   }
 
-  constructor(private readonly provider: WebsocketProvider) {
+  constructor(
+    private readonly provider: WebsocketProvider,
+    localIdentity?: CollaborationUserIdentity,
+  ) {
     this.awareness = provider.awareness
     this.hasConnected = provider.wsconnected
     this.connectionStatus = provider.wsconnected
@@ -233,7 +285,7 @@ export class CollaborationAwareness {
       : provider.wsconnecting
         ? 'connecting'
         : 'disconnected'
-    this.localUser = createLocalUser(this.awareness.clientID)
+    this.localUser = createLocalUser(this.awareness.clientID, localIdentity)
 
     this.awareness.on('change', this.handleAwarenessChange)
     this.provider.on('status', this.handleProviderStatus)
@@ -245,7 +297,7 @@ export class CollaborationAwareness {
   }
 
   getSnapshot(): CollaborationAwarenessSnapshot {
-    const users: CollaborationPresence[] = []
+    const connections: CollaborationPresence[] = []
 
     for (const [clientId, state] of this.awareness.getStates()) {
       const presence = parsePresence(
@@ -255,17 +307,19 @@ export class CollaborationAwareness {
       )
 
       if (presence) {
-        users.push(presence)
+        connections.push(presence)
       }
     }
 
-    users.sort(
+    connections.sort(
       (left, right) =>
         Number(right.isLocal) - Number(left.isLocal) ||
         left.user.name.localeCompare(right.user.name),
     )
+    const users = aggregateUsers(connections)
 
     return {
+      connections,
       connectionStatus: this.connectionStatus,
       users,
     }
@@ -326,6 +380,7 @@ export class CollaborationAwareness {
 
 export function createCollaborationAwareness(
   provider: WebsocketProvider,
+  localIdentity?: CollaborationUserIdentity,
 ): CollaborationAwareness {
-  return new CollaborationAwareness(provider)
+  return new CollaborationAwareness(provider, localIdentity)
 }

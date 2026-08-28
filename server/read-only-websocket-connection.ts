@@ -1,0 +1,144 @@
+import type { IncomingMessage } from 'node:http'
+
+import type { WSSharedDoc } from '@y/websocket-server/utils'
+import * as decoding from 'lib0/decoding'
+import * as encoding from 'lib0/encoding'
+import { WebSocket as WebSocketClass, type RawData, type WebSocket } from 'ws'
+import * as awarenessProtocol from 'y-protocols/awareness'
+import * as syncProtocol from 'y-protocols/sync'
+
+const MESSAGE_SYNC = 0
+const MESSAGE_AWARENESS = 1
+const PING_TIMEOUT_MS = 30_000
+
+function toUint8Array(message: RawData): Uint8Array {
+  if (Array.isArray(message)) {
+    return Buffer.concat(message)
+  }
+
+  return message instanceof ArrayBuffer
+    ? new Uint8Array(message)
+    : new Uint8Array(message.buffer, message.byteOffset, message.byteLength)
+}
+
+function send(document: WSSharedDoc, websocket: WebSocket, message: Uint8Array): void {
+  if (websocket.readyState !== WebSocketClass.OPEN) {
+    closeConnection(document, websocket)
+    return
+  }
+
+  websocket.send(message, (error) => {
+    if (error) {
+      closeConnection(document, websocket)
+    }
+  })
+}
+
+function closeConnection(document: WSSharedDoc, websocket: WebSocket): void {
+  const controlledClientIds = document.conns.get(websocket)
+
+  if (controlledClientIds) {
+    document.conns.delete(websocket)
+    awarenessProtocol.removeAwarenessStates(
+      document.awareness,
+      [...controlledClientIds],
+      null,
+    )
+  }
+
+  if (
+    websocket.readyState === WebSocketClass.OPEN ||
+    websocket.readyState === WebSocketClass.CONNECTING
+  ) {
+    websocket.close()
+  }
+}
+
+function handleReadOnlyMessage(
+  document: WSSharedDoc,
+  websocket: WebSocket,
+  message: RawData,
+): void {
+  try {
+    const decoder = decoding.createDecoder(toUint8Array(message))
+    const messageType = decoding.readVarUint(decoder)
+
+    if (messageType === MESSAGE_SYNC) {
+      const syncMessageType = decoding.readVarUint(decoder)
+
+      if (syncMessageType !== syncProtocol.messageYjsSyncStep1) {
+        return
+      }
+
+      const encoder = encoding.createEncoder()
+      encoding.writeVarUint(encoder, MESSAGE_SYNC)
+      syncProtocol.readSyncStep1(decoder, encoder, document)
+      send(document, websocket, encoding.toUint8Array(encoder))
+      return
+    }
+
+    if (messageType === MESSAGE_AWARENESS) {
+      awarenessProtocol.applyAwarenessUpdate(
+        document.awareness,
+        decoding.readVarUint8Array(decoder),
+        websocket,
+      )
+    }
+  } catch (error) {
+    console.error('Failed to process a read-only WebSocket message.', error)
+  }
+}
+
+export function setupReadOnlyWebSocketConnection(
+  websocket: WebSocket,
+  _request: IncomingMessage,
+  document: WSSharedDoc,
+): void {
+  websocket.binaryType = 'arraybuffer'
+  document.conns.set(websocket, new Set())
+  websocket.on('message', (message) => {
+    handleReadOnlyMessage(document, websocket, message)
+  })
+
+  let pongReceived = true
+  const pingInterval = setInterval(() => {
+    if (!pongReceived) {
+      closeConnection(document, websocket)
+      clearInterval(pingInterval)
+      return
+    }
+
+    if (document.conns.has(websocket)) {
+      pongReceived = false
+      websocket.ping()
+    }
+  }, PING_TIMEOUT_MS)
+
+  websocket.once('close', () => {
+    closeConnection(document, websocket)
+    clearInterval(pingInterval)
+  })
+  websocket.on('pong', () => {
+    pongReceived = true
+  })
+
+  const encoder = encoding.createEncoder()
+  encoding.writeVarUint(encoder, MESSAGE_SYNC)
+  syncProtocol.writeSyncStep1(encoder, document)
+  send(document, websocket, encoding.toUint8Array(encoder))
+
+  const awarenessStates = document.awareness.getStates()
+
+  if (awarenessStates.size > 0) {
+    const awarenessEncoder = encoding.createEncoder()
+    encoding.writeVarUint(awarenessEncoder, MESSAGE_AWARENESS)
+    encoding.writeVarUint8Array(
+      awarenessEncoder,
+      awarenessProtocol.encodeAwarenessUpdate(
+        document.awareness,
+        [...awarenessStates.keys()],
+      ),
+    )
+    send(document, websocket, encoding.toUint8Array(awarenessEncoder))
+  }
+}

@@ -28,20 +28,23 @@ export default defineConfig({
       env: {
         ...process.env,
         HOST: '127.0.0.1',
-        PORT: '1234',
+        PORT: '1236',
       },
-      reuseExistingServer: !isContinuousIntegration,
+      reuseExistingServer: false,
       timeout: 120_000,
-      url: 'http://127.0.0.1:1234/health',
+      url: 'http://127.0.0.1:1236/health',
     },
     {
       command:
         'node_modules/.bin/vite --host 127.0.0.1 --port 4173 --mode test',
       env: {
         ...process.env,
+        VITE_DISABLE_AUTH: 'true',
         VITE_ENABLE_E2E_DRIVER: 'true',
+        VITE_COLLABORATION_WS_URL:
+          'ws://127.0.0.1:1236/collaboration',
       },
-      reuseExistingServer: !isContinuousIntegration,
+      reuseExistingServer: false,
       timeout: 120_000,
       url: 'http://127.0.0.1:4173',
     },

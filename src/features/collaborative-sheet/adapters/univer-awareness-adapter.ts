@@ -148,7 +148,7 @@ export class UniverAwarenessAdapter {
     const activeSheetId = activeSheet.getSheetId()
     const remoteUsers = this.options.awareness
       .getSnapshot()
-      .users.filter(
+      .connections.filter(
         (presence) =>
           !presence.isLocal &&
           presence.selectedSheetId === activeSheetId &&

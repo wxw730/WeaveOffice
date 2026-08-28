@@ -12,6 +12,7 @@ import { createCollaborationServer } from './collaboration-server.js'
 import {
   parseCollaborationCompactionThreshold,
   parseCollaborationDataDirectory,
+  parseCollaborationPersistenceMode,
   prepareCollaborationDataDirectory,
 } from './config/collaboration-server-config.js'
 import type { CollaborationPersistence } from './persistence/index.js'
@@ -120,6 +121,16 @@ async function verifyDirectoryConfiguration(): Promise<void> {
   const rootDirectory = await mkdtemp(join(tmpdir(), 'weave-office-config-'))
 
   try {
+    assert.equal(parseCollaborationPersistenceMode(undefined, false), 'memory')
+    assert.equal(parseCollaborationPersistenceMode(undefined, true), 'leveldb')
+    assert.equal(
+      parseCollaborationPersistenceMode(' POSTGRES ', false),
+      'postgres',
+    )
+    assert.throws(
+      () => parseCollaborationPersistenceMode('unknown', false),
+      /memory, leveldb, or postgres/,
+    )
     assert.equal(parseCollaborationCompactionThreshold(undefined), 500)
     assert.equal(parseCollaborationCompactionThreshold(' 25 '), 25)
     assert.equal(parseCollaborationCompactionThreshold('0'), 0)

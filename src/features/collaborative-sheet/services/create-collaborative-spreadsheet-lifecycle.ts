@@ -2,6 +2,7 @@ import type { IWorkbookData } from '@univerjs/core'
 
 import type {
   CollaborationAwarenessSnapshot,
+  CollaborationUserIdentity,
   CreateWebsocketCollaborationSessionOptions,
   WebsocketCollaborationSession,
 } from '../collaboration'
@@ -28,6 +29,7 @@ export interface CreateCollaborativeSpreadsheetLifecycleOptions {
   initialWorkbookData: IWorkbookData
   factories: CollaborativeSpreadsheetLifecycleFactories
   onAwarenessChange(snapshot: CollaborationAwarenessSnapshot): void
+  user?: CollaborationUserIdentity
   signal?: AbortSignal
 }
 
@@ -78,6 +80,7 @@ export async function createCollaborativeSpreadsheetLifecycle(
         documentId: options.documentId,
         initialWorkbookData: options.initialWorkbookData,
         signal: options.signal,
+        user: options.user,
       })
     options.signal?.throwIfAborted()
 
