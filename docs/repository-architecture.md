@@ -26,18 +26,20 @@
 | `packages/documents` | 文档、回收站、成员角色和所有权转让 |
 | `packages/sharing` | 分享令牌、角色、有效期和 PostgreSQL 分享领域服务 |
 | `packages/collaboration-core` | 持久化接口、LevelDB/PostgreSQL 适配器和房间生命周期 |
+| `packages/spreadsheet-import` | XLSX 解析、Univer 工作簿转换和初始 Yjs 更新编码 |
 | `packages/shared` | 房间名称等必须在浏览器和服务端一致的稳定协议 |
 
 ## 依赖规则
 
 ```text
 apps/web ───────────────> packages/shared
-apps/api ───────────────> auth + database + documents + sharing
+apps/api ───────────────> auth + database + documents + sharing + spreadsheet-import
 apps/collaboration ─────> auth + database + collaboration-core + shared
 documents ──────────────> auth + database
 auth ───────────────────> database + sharing（分享令牌授权）
 sharing ────────────────> database
 collaboration-core ─────> database + shared
+spreadsheet-import ─────> shared + Univer 类型 + Yjs
 ```
 
 - 前端不得导入 `auth`、`database`、`documents` 等服务端包。

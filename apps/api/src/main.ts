@@ -7,6 +7,7 @@ import {
 } from '@weaveoffice/database'
 import { createPostgresDocumentService } from '@weaveoffice/documents'
 import { createPostgresDocumentShareService } from '@weaveoffice/sharing'
+import { createSpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
 
 import { readApiServerRuntimeConfig } from './config.js'
 import { createApiServer } from './routes/index.js'
@@ -17,11 +18,13 @@ async function startFromCommandLine(): Promise<void> {
   const authentication = createPostgresAuthenticationService(database)
   const documents = createPostgresDocumentService(database)
   const shares = createPostgresDocumentShareService(database)
+  const spreadsheetImporter = createSpreadsheetImporter()
   const server = createApiServer({
     authentication,
     database,
     documents,
     shares,
+    spreadsheetImporter,
     logger: true,
     secureCookies: process.env.NODE_ENV === 'production',
   })

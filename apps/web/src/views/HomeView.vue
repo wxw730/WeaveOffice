@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { MAX_XLSX_FILE_SIZE_BYTES } from '@weaveoffice/shared'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -8,6 +9,7 @@ import DocumentMembersDialog from '../features/documents/components/DocumentMemb
 import DocumentSharesDialog from '../features/documents/components/DocumentSharesDialog.vue'
 import {
   createDocument,
+  importXlsxDocument,
   listDocuments,
   permanentlyDeleteDocument,
   renameDocument,
@@ -26,6 +28,8 @@ const documents = ref<DocumentSummary[]>([])
 const currentStatus = ref<DocumentStatus>('active')
 const loading = ref(true)
 const creating = ref(false)
+const importing = ref(false)
+const importInput = ref<HTMLInputElement | null>(null)
 const newDocumentTitle = ref('未命名表格')
 const editingDocumentId = ref<string | null>(null)
 const renameTitle = ref('')
@@ -130,6 +134,61 @@ async function handleCreateDocument(): Promise<void> {
     errorPresentation.value = presentDocumentError(error)
   } finally {
     creating.value = false
+  }
+}
+
+function selectXlsxFile(): void {
+  if (!importing.value) {
+    importInput.value?.click()
+  }
+}
+
+async function handleImportFile(event: Event): Promise<void> {
+  const input = event.currentTarget as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+
+  if (!file || importing.value) {
+    return
+  }
+
+  if (!file.name.toLowerCase().endsWith('.xlsx')) {
+    errorPresentation.value = {
+      title: '文件格式不支持',
+      message: '当前仅支持导入 .xlsx 格式的 Excel 工作簿。',
+    }
+    return
+  }
+
+  if (file.size > MAX_XLSX_FILE_SIZE_BYTES) {
+    errorPresentation.value = {
+      title: '文件过大',
+      message: '请选择不超过 20 MB 的 .xlsx 文件。',
+    }
+    return
+  }
+
+  importing.value = true
+  errorPresentation.value = null
+
+  try {
+    const result = await importXlsxDocument(file)
+    documents.value.unshift(result.document)
+
+    if (result.import.warnings.length > 0) {
+      window.alert(`表格已导入。\n${result.import.warnings.join('\n')}`)
+    }
+
+    await router.push(
+      `/collaborative-sheet/${result.document.collaborationKey}`,
+    )
+  } catch (error) {
+    errorPresentation.value = toErrorPresentation(error, {
+      title: '导入失败',
+      message: '暂时无法导入该表格，请稍后重试。',
+    })
+  } finally {
+    importing.value = false
   }
 }
 
@@ -296,6 +355,27 @@ onMounted(() => void loadDocuments())
           </button>
         </div>
       </form>
+
+      <section
+        v-if="currentUser && currentStatus === 'active'"
+        class="import-card"
+        aria-labelledby="import-spreadsheet-title"
+      >
+        <div>
+          <h2 id="import-spreadsheet-title">导入 Excel 表格</h2>
+          <p>上传 .xlsx 文件并创建为新的在线协作表格。</p>
+        </div>
+        <input
+          ref="importInput"
+          class="visually-hidden"
+          type="file"
+          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          @change="handleImportFile"
+        />
+        <button type="button" :disabled="importing" @click="selectXlsxFile">
+          {{ importing ? '导入中…' : '选择 XLSX 文件' }}
+        </button>
+      </section>
 
       <AppErrorAlert
         v-if="errorPresentation"
@@ -529,6 +609,61 @@ onMounted(() => void loadDocuments())
   background: #fff;
 }
 
+.import-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 1rem;
+  padding: 1.25rem;
+  border: 1px solid #dbe5ef;
+  border-radius: 1rem;
+  background: #fff;
+}
+
+.import-card h2,
+.import-card p {
+  margin: 0;
+}
+
+.import-card h2 {
+  color: #334155;
+  font-size: 0.92rem;
+}
+
+.import-card p {
+  margin-top: 0.35rem;
+  color: #64748b;
+  font-size: 0.84rem;
+}
+
+.import-card button {
+  min-height: 2.65rem;
+  flex: 0 0 auto;
+  padding: 0 1rem;
+  border: 1px solid #17735b;
+  border-radius: 0.65rem;
+  color: #17735b;
+  background: #fff;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.import-card button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .create-card label,
 .rename-form label {
   color: #334155;
@@ -690,6 +825,11 @@ onMounted(() => void loadDocuments())
   }
 
   .create-card__controls {
+    flex-direction: column;
+  }
+
+  .import-card {
+    align-items: stretch;
     flex-direction: column;
   }
 }

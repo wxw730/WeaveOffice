@@ -1,0 +1,14 @@
+{
+  "name": "@weaveoffice/spreadsheet-import",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@univerjs/core": "0.25.1",
+    "exceljs": "4.4.0",
+    "yjs": "13.6.32"
+  }
+}

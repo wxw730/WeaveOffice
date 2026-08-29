@@ -91,6 +91,22 @@ const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
     title: '登录失败',
     message: '邮箱或密码不正确，请重新输入。',
   },
+  XLSX_FILE_INVALID: {
+    title: '无法导入表格',
+    message: '请选择未损坏、未加密的 .xlsx 文件后重试。',
+  },
+  XLSX_FILE_TOO_LARGE: {
+    title: '文件过大',
+    message: '请选择不超过 20 MB 的 .xlsx 文件。',
+  },
+  XLSX_WORKBOOK_EMPTY: {
+    title: '表格内容为空',
+    message: '该文件中没有可导入的工作表。',
+  },
+  XLSX_WORKBOOK_TOO_LARGE: {
+    title: '表格规模过大',
+    message: '该工作簿超过当前导入规模限制，请精简后重试。',
+  },
 }
 
 function fallbackPresentation(status: number): ErrorPresentation {
@@ -119,6 +135,12 @@ function fallbackPresentation(status: number): ErrorPresentation {
     return {
       title: '操作发生冲突',
       message: '数据可能已经发生变化，请刷新页面后重试。',
+    }
+  }
+  if (status === 413) {
+    return {
+      title: '上传内容过大',
+      message: '请选择更小的文件后重试。',
     }
   }
 

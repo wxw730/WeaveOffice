@@ -41,6 +41,7 @@ packages/
 ├── documents/              文档、成员和权限领域服务
 ├── sharing/                分享令牌、角色、有效期和授权扩展
 ├── collaboration-core/     Yjs 持久化和房间生命周期
+├── spreadsheet-import/     XLSX 转换和初始 Yjs 更新编码
 └── shared/                 前后端共享的稳定协议
 ```
 
@@ -114,6 +115,11 @@ PostgreSQL 正常时 `/ready` 返回 `database: connected`；未配置或不可�
 完整令牌只在创建时显示，数据库只保存摘要。当前版本不提供分享密码和取消分享入口，对应的
 `password_hash`、`revoked_at` 字段和失效查询条件已经预留。
 
+首页支持上传不超过 20 MB 的 `.xlsx` 文件并创建新的协作表格。首版导入工作表、值、公式、基础
+样式、数字格式、边框、合并区域、隐藏状态、冻结区域、行高和列宽；文档元数据、所有者成员关系
+和首个 Yjs 更新会在 PostgreSQL 同一个事务中保存。当前暂不导入 Excel 浮动图片，包含图片时会
+给出明确提示。上传接口为 `POST /api/v1/imports/xlsx?fileName=...`，请求体使用 XLSX 原始二进制。
+
 终端三启动前端：
 
 ```bash
@@ -185,10 +191,12 @@ npm run verify:api
 npm run verify:authentication
 npm run verify:database
 npm run verify:documents
+npm run verify:imports
 npm run verify:shares
 npm run verify:postgres-persistence
 npm run inventory:univer:verify
 npm run verify:model
+npm run verify:spreadsheet-import
 npm run verify:lifecycle
 npm run verify:collaboration
 npm run verify:persistence
@@ -209,6 +217,9 @@ PostgreSQL 连接、迁移、外键、枚举和 Yjs `BYTEA` 读写；测试数�
 重命名权限、所有者删除恢复、永久级联删除、REST API 和输入校验，测试完成后清理临时数据。
 `verify:shares` 使用真实 PostgreSQL 验证所有者创建和查看分享链接、令牌摘要、只读/编辑角色、
 正式成员权限优先、有效期失效、REST 解析和分享感知的文档授权。
+`verify:spreadsheet-import` 会生成真实 XLSX，验证值、公式、样式、合并、行列尺寸、冻结区域和
+当前 Yjs Schema 的兼容性；`verify:imports` 使用真实 PostgreSQL 验证鉴权、文件校验，以及文档、
+所有者成员关系和首个 Yjs 更新的原子持久化。
 `verify:browser:auth` 会启动完整产品栈，验证登录跳转、Cookie、同账号多窗口、数据库文档列表、
 新建、重命名、成员添加与角色修改、查看者只读、成员移除、分享链接只读/编辑访问、回收站完整
 生命周期、WebSocket 连接、退出和会话失效。
@@ -271,5 +282,6 @@ Step 7  断线重连 / 生命周期 / 批量操作强化         ✓
 后端    文档成员 / 角色修改 / 移除 / 所有权转让           ✓
 后端    分享链接 / 只读与编辑权限 / 有效期 / WebSocket 鉴权 ✓
 暂缓    分享访问密码 / 取消分享（扩展字段已预留）
-下一步  XLSX 上传 / 导入 / 导出
+后端    XLSX 上传 / 导入 / 首个 Yjs 更新原子持久化  ✓
+下一步  XLSX 导出 / 图片等高级导入能力
 ```

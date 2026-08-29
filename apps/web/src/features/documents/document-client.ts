@@ -1,3 +1,5 @@
+import { XLSX_MIME_TYPE } from '@weaveoffice/shared'
+
 import { readApiError, requestApi } from '../../lib/api-client'
 import type { DocumentMemberRole } from '../auth'
 
@@ -28,6 +30,18 @@ export interface DocumentMember {
 
 interface DocumentResponse {
   document: DocumentSummary
+}
+
+export interface SpreadsheetImportSummary {
+  sheetCount: number
+  populatedCellCount: number
+  warningCount: number
+  warnings: string[]
+}
+
+export interface SpreadsheetImportResponse {
+  document: DocumentSummary
+  import: SpreadsheetImportSummary
 }
 
 interface DocumentListResponse {
@@ -152,6 +166,27 @@ export async function createDocument(title: string): Promise<DocumentSummary> {
   }
 
   return ((await response.json()) as DocumentResponse).document
+}
+
+export async function importXlsxDocument(
+  file: File,
+): Promise<SpreadsheetImportResponse> {
+  const response = await requestApi(
+    `/api/v1/imports/xlsx?fileName=${encodeURIComponent(file.name)}`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': XLSX_MIME_TYPE,
+      },
+      body: file,
+    },
+  )
+
+  if (!response.ok) {
+    throw await readApiError(response)
+  }
+
+  return (await response.json()) as SpreadsheetImportResponse
 }
 
 export async function renameDocument(

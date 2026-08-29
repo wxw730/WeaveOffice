@@ -64,7 +64,11 @@ export interface DocumentService {
     email: string,
     role: AssignableDocumentMemberRole,
   ): Promise<DocumentMember>
-  create(ownerId: string, input: CreateDocumentInput): Promise<DocumentSummary>
+  create(
+    ownerId: string,
+    input: CreateDocumentInput,
+    initialCollaborationUpdate?: Uint8Array,
+  ): Promise<DocumentSummary>
   listMembers(userId: string, documentId: string): Promise<DocumentMember[]>
   list(
     userId: string,

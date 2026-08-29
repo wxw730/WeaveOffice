@@ -8,6 +8,10 @@ export {
   type RegisterDocumentRoutesOptions,
 } from './document-routes.js'
 export {
+  registerImportRoutes,
+  type RegisterImportRoutesOptions,
+} from './import-routes.js'
+export {
   registerShareRoutes,
   type RegisterShareRoutesOptions,
 } from './share-routes.js'

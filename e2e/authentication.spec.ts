@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { loadEnvFile } from 'node:process'
+import ExcelJS from 'exceljs'
 
 import {
   createPostgresAuthenticationService,
@@ -15,6 +16,16 @@ test.skip(
   process.env.WEAVE_AUTH_E2E !== 'true',
   'Product authentication stack is verified by verify:browser:auth.',
 )
+
+async function createBrowserImportFile(): Promise<Buffer> {
+  const workbook = new ExcelJS.Workbook()
+  const worksheet = workbook.addWorksheet('导入数据')
+  worksheet.addRow(['项目', '单价', '数量', '金额'])
+  worksheet.addRow(['浏览器测试', 9, 3, { formula: 'B2*C2', result: 27 }])
+  worksheet.getCell('D2').numFmt = '¥#,##0.00'
+  const data = await workbook.xlsx.writeBuffer()
+  return Buffer.from(data as unknown as ArrayBuffer)
+}
 
 test('login cookie protects the document route and authenticates WebSocket access', async ({
   context,
@@ -96,6 +107,63 @@ test('login cookie protects the document route and authenticates WebSocket acces
   await expect(
     stableDemoDocument.getByRole('link', { name: 'WeaveOffice Demo' }),
   ).toBeVisible()
+
+  const importTitle = `浏览器导入-${randomUUID()}`
+  await page.locator('input[type="file"][accept*=".xlsx"]').setInputFiles({
+    name: `${importTitle}.xlsx`,
+    mimeType:
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: await createBrowserImportFile(),
+  })
+  await expect(page).toHaveURL(/\/collaborative-sheet\/[0-9a-f-]{36}$/)
+  await expect(page.getByTestId('collaboration-connection')).toHaveAttribute(
+    'data-status',
+    'connected',
+  )
+  await expect(page.locator('.sheet-page__document')).toHaveText(
+    `文档：${importTitle}`,
+  )
+  const importedSheetId = await page.evaluate(
+    () => window.__COLLABORATIVE_SHEET_E2E__?.getActiveSheetId() ?? '',
+  )
+  expect(importedSheetId).toBeTruthy()
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (sheetId) =>
+          window.__COLLABORATIVE_SHEET_E2E__?.getCellValue(sheetId, 1, 1),
+        importedSheetId,
+      ),
+    )
+    .toBe(9)
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (sheetId) =>
+          window.__COLLABORATIVE_SHEET_E2E__?.getCellFormula(sheetId, 1, 3),
+        importedSheetId,
+      ),
+    )
+    .toBe('=B2*C2')
+
+  await page.getByRole('link', { name: '首页' }).click()
+  const importedDocument = page
+    .locator('.document-card')
+    .filter({ has: page.getByRole('link', { name: importTitle, exact: true }) })
+  await expect(importedDocument).toBeVisible()
+  page.once('dialog', (dialog) => dialog.accept())
+  await importedDocument.getByRole('button', { name: '移到回收站' }).click()
+  await page.getByRole('button', { name: '回收站', exact: true }).click()
+  const trashedImportedDocument = page
+    .locator('.document-card')
+    .filter({ hasText: importTitle })
+  await expect(trashedImportedDocument).toBeVisible()
+  page.once('dialog', (dialog) => dialog.accept())
+  await trashedImportedDocument
+    .getByRole('button', { name: '永久删除' })
+    .click()
+  await expect(trashedImportedDocument).toHaveCount(0)
+  await page.getByRole('button', { name: '我的文档', exact: true }).click()
 
   const lifecycleTitle = `Browser Lifecycle ${randomUUID()}`
   await page.getByLabel('新建协作表格').fill(lifecycleTitle)

@@ -182,17 +182,23 @@ export function createPostgresDocumentService(
       }
     },
 
-    async create(ownerId, input: CreateDocumentInput) {
+    async create(
+      ownerId,
+      input: CreateDocumentInput,
+      initialCollaborationUpdate,
+    ) {
       const client = await database.pool.connect()
       const documentId = randomUUID()
+      const initialSequence = initialCollaborationUpdate ? 1 : 0
 
       try {
         await client.query('begin')
         const result = await client.query<DocumentRow>(
           `with created_document as (
              insert into documents
-               (id, owner_id, collaboration_key, title, type)
-             values ($1, $2, $3, $4, $5)
+               (id, owner_id, collaboration_key, title, type,
+                collaboration_sequence)
+             values ($1, $2, $3, $4, $5, $6)
              returning id, collaboration_key, title, type, status,
                        created_at, updated_at, trashed_at
            ), created_membership as (
@@ -210,12 +216,25 @@ export function createPostgresDocumentService(
             documentId,
             normalizeTitle(input.title),
             input.type,
+            initialSequence,
           ],
         )
         const row = result.rows[0]
 
         if (!row) {
           throw new Error('Failed to create the document and owner membership.')
+        }
+
+        if (initialCollaborationUpdate) {
+          await client.query(
+            `insert into yjs_document_updates (document_id, sequence, update)
+             values ($1, $2, $3)`,
+            [
+              documentId,
+              initialSequence,
+              Buffer.from(initialCollaborationUpdate),
+            ],
+          )
         }
 
         await client.query('commit')

@@ -7,6 +7,8 @@ import type {
 } from '@univerjs/core'
 import * as Y from 'yjs'
 
+import { CURRENT_COLLABORATION_SCHEMA_VERSION } from '@weaveoffice/shared'
+
 import {
   createCellIdentityKey,
   parseCellIdentityKey,
@@ -44,7 +46,7 @@ const MERGES_KEY = 'merges'
 const SHEET_CONFIG_KEY = 'config'
 const SHEET_FREEZE_KEY = 'freeze'
 
-export const CURRENT_COLLABORATION_SCHEMA_VERSION = 5
+export { CURRENT_COLLABORATION_SCHEMA_VERSION } from '@weaveoffice/shared'
 const BOOLEAN_FALSE: BooleanNumber = 0
 const BOOLEAN_TRUE: BooleanNumber = 1
 

@@ -31,6 +31,7 @@
     "verify:authentication": "node --env-file=.env --import tsx apps/collaboration/test/verify-authentication.ts",
     "verify:database": "node --env-file=.env --import tsx apps/api/test/verify-database.ts",
     "verify:documents": "node --env-file=.env --import tsx apps/api/test/verify-documents.ts",
+    "verify:imports": "node --env-file=.env --import tsx apps/api/test/verify-imports.ts",
     "verify:shares": "node --env-file=.env --import tsx apps/api/test/verify-shares.ts",
     "verify:postgres-persistence": "node --env-file=.env --import tsx apps/collaboration/test/verify-postgres-persistence.ts",
     "verify:browser": "playwright test",
@@ -38,6 +39,7 @@
     "verify:browser:headed": "playwright test --headed",
     "verify:lifecycle": "tsx apps/web/test/verify-collaborative-lifecycle.ts",
     "verify:model": "tsx apps/web/test/verify-collaborative-model.ts",
+    "verify:spreadsheet-import": "tsx apps/web/test/verify-spreadsheet-import.ts",
     "verify:persistence": "tsx apps/collaboration/test/verify-persistence.ts && tsx apps/collaboration/test/verify-persistence-resilience.ts",
     "verify:worksheet": "tsx apps/web/test/verify-worksheet-adapter.ts",
     "build": "npm run typecheck && npm run typecheck:server && vite build --config apps/web/vite.config.ts",
@@ -88,6 +90,7 @@
   "overrides": {
     "@univerjs/core@0.25.1": {
       "nanoid": "5.1.16"
-    }
+    },
+    "uuid": "11.1.1"
   }
 }

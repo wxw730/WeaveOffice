@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+
+import ExcelJS from 'exceljs'
+import * as Y from 'yjs'
+
+import {
+  createPostgresAuthenticationService,
+  SESSION_COOKIE_NAME,
+} from '@weaveoffice/auth'
+import {
+  createPostgresDatabase,
+  readDatabaseConfig,
+} from '@weaveoffice/database'
+import { createPostgresDocumentService } from '@weaveoffice/documents'
+import {
+  createSpreadsheetImporter,
+  XLSX_MIME_TYPE,
+} from '@weaveoffice/spreadsheet-import'
+import { createApiServer } from '../src/routes/index.js'
+
+interface UpdateRow {
+  sequence: string
+  update: Buffer
+}
+
+async function createXlsx(): Promise<Buffer> {
+  const workbook = new ExcelJS.Workbook()
+  const worksheet = workbook.addWorksheet('报价')
+  worksheet.addRow(['项目', '单价', '数量', '金额'])
+  worksheet.addRow(['设计', 9, 3, { formula: 'B2*C2', result: 27 }])
+  worksheet.getCell('D2').numFmt = '¥#,##0.00'
+
+  const data = await workbook.xlsx.writeBuffer()
+  return Buffer.from(data as unknown as ArrayBuffer)
+}
+
+async function verify(): Promise<void> {
+  const database = createPostgresDatabase(readDatabaseConfig())
+  const authentication = createPostgresAuthenticationService(database)
+  const documents = createPostgresDocumentService(database)
+  const server = createApiServer({
+    authentication,
+    documents,
+    spreadsheetImporter: createSpreadsheetImporter(),
+  })
+  const suffix = randomUUID()
+  let userId: string | undefined
+
+  try {
+    const owner = await authentication.register({
+      displayName: 'Import Owner',
+      email: `import-owner-${suffix}@example.test`,
+      password: 'verification-password',
+    })
+    userId = owner.user.id
+    const cookie = `${SESSION_COOKIE_NAME}=${owner.token}`
+    const xlsx = await createXlsx()
+
+    const unauthenticated = await server.inject({
+      method: 'POST',
+      url: '/api/v1/imports/xlsx?fileName=unauthenticated.xlsx',
+      headers: { 'content-type': XLSX_MIME_TYPE },
+      payload: xlsx,
+    })
+    assert.equal(unauthenticated.statusCode, 401)
+
+    const invalid = await server.inject({
+      method: 'POST',
+      url: '/api/v1/imports/xlsx?fileName=invalid.xlsx',
+      headers: { cookie, 'content-type': XLSX_MIME_TYPE },
+      payload: Buffer.from([1, 2, 3]),
+    })
+    assert.equal(invalid.statusCode, 400)
+    assert.equal(invalid.json().error.code, 'XLSX_FILE_INVALID')
+
+    const imported = await server.inject({
+      method: 'POST',
+      url: '/api/v1/imports/xlsx?fileName=%E6%B5%8B%E8%AF%95%E6%8A%A5%E4%BB%B7.xlsx',
+      headers: { cookie, 'content-type': XLSX_MIME_TYPE },
+      payload: xlsx,
+    })
+    assert.equal(imported.statusCode, 201, imported.body)
+    assert.equal(imported.json().document.title, '测试报价')
+    assert.equal(imported.json().document.role, 'owner')
+    assert.equal(imported.json().import.sheetCount, 1)
+    assert.equal(imported.json().import.populatedCellCount, 8)
+    assert.deepEqual(imported.json().import.warnings, [])
+
+    const documentId = imported.json().document.id as string
+    const persisted = await database.pool.query<UpdateRow>(
+      `select sequence::text as sequence, update
+       from yjs_document_updates
+       where document_id = $1`,
+      [documentId],
+    )
+    assert.equal(persisted.rows.length, 1)
+    assert.equal(persisted.rows[0]?.sequence, '1')
+
+    const documentRow = await database.pool.query<{
+      collaboration_sequence: string
+    }>(
+      `select collaboration_sequence::text
+       from documents
+       where id = $1`,
+      [documentId],
+    )
+    assert.equal(documentRow.rows[0]?.collaboration_sequence, '1')
+
+    const update = persisted.rows[0]?.update
+    assert(update)
+    const yDocument = new Y.Doc()
+    Y.applyUpdate(yDocument, update)
+    assert.equal(yDocument.getMap('workbookMeta').get('name'), '测试报价')
+
+    const sheetId = yDocument.getArray<string>('sheetOrder').get(0)
+    assert(sheetId)
+    const sheet = yDocument.getMap<Y.Map<unknown>>('sheets').get(sheetId)
+    assert(sheet)
+    assert.equal((sheet.get('meta') as Y.Map<unknown>).get('name'), '报价')
+
+    const rowOrder = sheet.get('rowOrder') as Y.Array<string>
+    const columnOrder = sheet.get('columnOrder') as Y.Array<string>
+    const cells = sheet.get('cells') as Y.Map<{ f?: string; v?: unknown }>
+    const b2Key = `${rowOrder.get(1)}:${columnOrder.get(1)}`
+    const d2Key = `${rowOrder.get(1)}:${columnOrder.get(3)}`
+    assert.equal(cells.get(b2Key)?.v, 9)
+    assert.equal(cells.get(d2Key)?.f, '=B2*C2')
+    assert.equal(cells.get(d2Key)?.v, undefined)
+    yDocument.destroy()
+
+    console.log(
+      'Spreadsheet import API verification passed: authentication, validation, atomic document membership/Yjs persistence, and imported content.',
+    )
+  } finally {
+    await server.close()
+    if (userId) {
+      await database.pool.query('delete from documents where owner_id = $1', [
+        userId,
+      ])
+      await database.pool.query('delete from users where id = $1', [userId])
+    }
+    await database.close()
+  }
+}
+
+await verify()
