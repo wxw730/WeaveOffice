@@ -39,6 +39,7 @@ packages/
 ├── auth/                   账号、Cookie 会话和文档鉴权
 ├── database/               PostgreSQL、Drizzle Schema 和迁移
 ├── documents/              文档、成员和权限领域服务
+├── sharing/                分享令牌、角色、有效期和授权扩展
 ├── collaboration-core/     Yjs 持久化和房间生命周期
 └── shared/                 前后端共享的稳定协议
 ```
@@ -107,6 +108,11 @@ PostgreSQL 正常时 `/ready` 返回 `database: connected`；未配置或不可�
 `POST`、`PATCH`、`DELETE` 成员接口添加、修改和移除成员，并通过
 `POST /api/v1/documents/:documentId/transfer-ownership` 转让所有权。当前添加成员要求对方已经
 注册，邮件邀请链接归入下一阶段的分享功能。
+
+文档所有者可以创建只读或可编辑的分享链接，并设置 7 天、30 天或长期有效。访问者需要登录，
+但不会被自动加入 `document_members`；分享令牌会同时参与文档访问 API 和 WebSocket 握手鉴权。
+完整令牌只在创建时显示，数据库只保存摘要。当前版本不提供分享密码和取消分享入口，对应的
+`password_hash`、`revoked_at` 字段和失效查询条件已经预留。
 
 终端三启动前端：
 
@@ -179,6 +185,7 @@ npm run verify:api
 npm run verify:authentication
 npm run verify:database
 npm run verify:documents
+npm run verify:shares
 npm run verify:postgres-persistence
 npm run inventory:univer:verify
 npm run verify:model
@@ -200,9 +207,11 @@ PostgreSQL 连接、迁移、外键、枚举和 Yjs `BYTEA` 读写；测试数�
 登录、会话、成员权限、未登录/非成员 403，以及 viewer 写入无法进入服务端 Y.Doc。
 `verify:documents` 使用真实 PostgreSQL 验证文档事务新建、UUID 协作键、有效与回收站列表、
 重命名权限、所有者删除恢复、永久级联删除、REST API 和输入校验，测试完成后清理临时数据。
+`verify:shares` 使用真实 PostgreSQL 验证所有者创建和查看分享链接、令牌摘要、只读/编辑角色、
+正式成员权限优先、有效期失效、REST 解析和分享感知的文档授权。
 `verify:browser:auth` 会启动完整产品栈，验证登录跳转、Cookie、同账号多窗口、数据库文档列表、
-新建、重命名、成员添加与角色修改、查看者只读、成员移除、回收站完整生命周期、WebSocket 连接、
-退出和会话失效。
+新建、重命名、成员添加与角色修改、查看者只读、成员移除、分享链接只读/编辑访问、回收站完整
+生命周期、WebSocket 连接、退出和会话失效。
 `verify:collaboration` 会临时启动随机端口服务和两个真实 WebSocket 客户端，验证同房间同步、
 跨房间隔离、主动断线、离线与在线并发修改、重连收敛、Awareness 离开与返回，以及收敛后
 不再产生循环写入；同时验证页面退出后重新进入同一房间能够恢复服务器中的文档状态。
@@ -260,5 +269,7 @@ Step 7  断线重连 / 生命周期 / 批量操作强化         ✓
 后端    文档列表 / 新建空白表格 / 重命名                 ✓
 后端    文档软删除 / 回收站 / 恢复 / 永久删除            ✓
 后端    文档成员 / 角色修改 / 移除 / 所有权转让           ✓
-下一步  分享链接 / 有效期 / 访问密码 / 取消分享
+后端    分享链接 / 只读与编辑权限 / 有效期 / WebSocket 鉴权 ✓
+暂缓    分享访问密码 / 取消分享（扩展字段已预留）
+下一步  XLSX 上传 / 导入 / 导出
 ```

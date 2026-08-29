@@ -2,6 +2,7 @@ import { BooleanNumber, ICommandService, type IDisposable, type IRange } from '@
 import type { FUniver } from '@univerjs/core/facade'
 import {
   SetWorksheetColWidthMutation,
+  SetWorksheetRowAutoHeightMutation,
   SetWorksheetRowHeightMutation,
   SetWorksheetRowIsAutoHeightMutation,
 } from '@univerjs/sheets'
@@ -25,6 +26,21 @@ interface DimensionRun {
   start: number
   count: number
   value: number
+}
+
+interface RowAutoHeightMutationParams {
+  unitId: string
+  subUnitId: string
+  rowsAutoHeightInfo: Array<{
+    row: number
+    autoHeight?: number
+  }>
+}
+
+interface RowDimensionChange {
+  row: number
+  previous: CollaborativeRowData | undefined
+  current: CollaborativeRowData | undefined
 }
 
 interface SheetDimensionObservers {
@@ -83,6 +99,49 @@ function toDimensionMutationParams(
   }
 }
 
+function toRowAutoHeightMutationParams(
+  value: unknown,
+): RowAutoHeightMutationParams | undefined {
+  if (
+    !isRecord(value) ||
+    typeof value.unitId !== 'string' ||
+    typeof value.subUnitId !== 'string' ||
+    !Array.isArray(value.rowsAutoHeightInfo)
+  ) {
+    return undefined
+  }
+
+  const rowsAutoHeightInfo: RowAutoHeightMutationParams['rowsAutoHeightInfo'] = []
+
+  for (const item of value.rowsAutoHeightInfo) {
+    if (!isRecord(item) || !isDimensionIndex(item.row)) {
+      return undefined
+    }
+
+    if (
+      item.autoHeight !== undefined &&
+      (typeof item.autoHeight !== 'number' ||
+        !Number.isFinite(item.autoHeight) ||
+        item.autoHeight < 0)
+    ) {
+      return undefined
+    }
+
+    rowsAutoHeightInfo.push({
+      row: item.row,
+      ...(item.autoHeight === undefined
+        ? {}
+        : { autoHeight: item.autoHeight }),
+    })
+  }
+
+  return {
+    unitId: value.unitId,
+    subUnitId: value.subUnitId,
+    rowsAutoHeightInfo,
+  }
+}
+
 function readDimensionValue(value: unknown, index: number): number | undefined {
   const candidate =
     typeof value === 'number'
@@ -94,6 +153,28 @@ function readDimensionValue(value: unknown, index: number): number | undefined {
   return typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0
     ? candidate
     : undefined
+}
+
+function readAutoHeightState(
+  value: unknown,
+  index: number,
+): { found: boolean; value: BooleanNumber | undefined } {
+  const hasIndexedValue = isRecord(value) && String(index) in value
+  const candidate =
+    typeof value === 'number'
+      ? value
+      : hasIndexedValue
+        ? value[index]
+        : undefined
+
+  if (candidate === BooleanNumber.FALSE || candidate === BooleanNumber.TRUE) {
+    return { found: true, value: candidate }
+  }
+
+  return {
+    found: hasIndexedValue,
+    value: undefined,
+  }
 }
 
 function createDimensionRuns(
@@ -126,7 +207,7 @@ export interface UniverYjsDimensionAdapterOptions {
   workbookId: string
 }
 
-/** Synchronizes explicit row heights and column widths without workbook snapshots. */
+/** Synchronizes fixed/automatic row heights and column widths without snapshots. */
 export class UniverYjsDimensionAdapter {
   private readonly localOrigin = Symbol('univer-local-dimensions')
   private readonly sheetObservers = new Map<string, SheetDimensionObservers>()
@@ -179,9 +260,23 @@ export class UniverYjsDimensionAdapter {
     }
 
     const isRowHeight = commandId === SetWorksheetRowHeightMutation.id
+    const isRowAutoHeight =
+      commandId === SetWorksheetRowAutoHeightMutation.id
+    const isRowIsAutoHeight =
+      commandId === SetWorksheetRowIsAutoHeightMutation.id
     const isColumnWidth = commandId === SetWorksheetColWidthMutation.id
 
-    if (!isRowHeight && !isColumnWidth) {
+    if (
+      !isRowHeight &&
+      !isRowAutoHeight &&
+      !isRowIsAutoHeight &&
+      !isColumnWidth
+    ) {
+      return
+    }
+
+    if (isRowAutoHeight) {
+      this.handleUniverRowAutoHeight(rawParams)
       return
     }
 
@@ -201,25 +296,59 @@ export class UniverYjsDimensionAdapter {
     const rawParamsRecord = isRecord(rawParams) ? rawParams : undefined
     const dimensionValue = isRowHeight
       ? rawParamsRecord?.rowHeight
-      : rawParamsRecord?.colWidth
+      : isRowIsAutoHeight
+        ? rawParamsRecord?.autoHeightInfo
+        : rawParamsRecord?.colWidth
 
     this.options.collaborativeWorkbook.document.transact(() => {
       for (const range of params.ranges) {
-        const start = isRowHeight ? range.startRow : range.startColumn
-        const end = isRowHeight ? range.endRow : range.endColumn
+        const isRowDimension = isRowHeight || isRowIsAutoHeight
+        const start = isRowDimension ? range.startRow : range.startColumn
+        const end = isRowDimension ? range.endRow : range.endColumn
 
         for (let index = start; index <= end; index += 1) {
-          const value = readDimensionValue(dimensionValue, index)
-
-          if (value === undefined) {
-            continue
-          }
-
           if (isRowHeight) {
+            const value = readDimensionValue(dimensionValue, index)
+            if (value === undefined) {
+              continue
+            }
             collaborativeSheet.setRowHeight(index, value)
+          } else if (isRowIsAutoHeight) {
+            const state = readAutoHeightState(dimensionValue, index)
+            if (!state.found) {
+              continue
+            }
+            collaborativeSheet.setRowIsAutoHeight(index, state.value)
           } else {
+            const value = readDimensionValue(dimensionValue, index)
+            if (value === undefined) {
+              continue
+            }
             collaborativeSheet.setColumnWidth(index, value)
           }
+        }
+      }
+    }, this.localOrigin)
+  }
+
+  private handleUniverRowAutoHeight(rawParams: unknown): void {
+    const params = toRowAutoHeightMutationParams(rawParams)
+
+    if (!params || params.unitId !== this.options.workbookId) {
+      return
+    }
+
+    const collaborativeSheet =
+      this.options.collaborativeWorkbook.getSheet(params.subUnitId)
+
+    if (!collaborativeSheet) {
+      return
+    }
+
+    this.options.collaborativeWorkbook.document.transact(() => {
+      for (const { row, autoHeight } of params.rowsAutoHeightInfo) {
+        if (autoHeight !== undefined) {
+          collaborativeSheet.setRowAutoHeight(row, autoHeight)
         }
       }
     }, this.localOrigin)
@@ -290,31 +419,105 @@ export class UniverYjsDimensionAdapter {
     sheet: LocalCollaborativeSheet,
     event: Y.YMapEvent<CollaborativeRowData>,
   ): void {
-    const changes = new Map<number, number>()
+    const changes: RowDimensionChange[] = []
     const rowIndexes = new Map(
       sheet.rowOrder.toArray().map((rowId, index) => [rowId, index]),
     )
 
     for (const key of event.keysChanged) {
       const row = rowIndexes.get(key)
-      const previousHeight = event.changes.keys.get(key)?.oldValue?.h
-      const currentHeight = sheet.rows.get(key)?.h
-
-      if (previousHeight === currentHeight) {
-        continue
-      }
-
-      const height = readDimensionValue(
-        currentHeight,
-        row ?? 0,
-      )
-
-      if (row !== undefined && height !== undefined) {
-        changes.set(row, height)
+      if (row !== undefined) {
+        changes.push({
+          row,
+          previous: event.changes.keys.get(key)?.oldValue,
+          current: sheet.rows.get(key),
+        })
       }
     }
 
-    this.applyDimensionRuns(sheetId, createDimensionRuns(changes), true)
+    this.applyRowDimensionChanges(sheetId, changes)
+  }
+
+  private applyRowDimensionChanges(
+    sheetId: string,
+    changes: readonly RowDimensionChange[],
+  ): void {
+    if (changes.length === 0) {
+      return
+    }
+
+    const workbook = this.options.univerAPI.getWorkbook(this.options.workbookId)
+    const worksheet = workbook?.getSheetBySheetId(sheetId)
+
+    if (!worksheet) {
+      return
+    }
+
+    const commandService = worksheet.getInject().get(ICommandService)
+    const unitId = this.options.workbookId
+    const subUnitId = worksheet.getSheetId()
+    const columnCount = worksheet.getSheet().getColumnCount()
+    const defaultRowHeight = worksheet.getSheet().getConfig().defaultRowHeight
+    const heightChanges = new Map<number, number>()
+    const autoHeightChanges: Array<{ row: number; autoHeight?: number }> = []
+    const autoStateChanges: RowDimensionChange[] = []
+
+    for (const change of changes) {
+      if (change.previous?.h !== change.current?.h) {
+        heightChanges.set(change.row, change.current?.h ?? defaultRowHeight)
+      }
+      if (change.previous?.ah !== change.current?.ah) {
+        autoHeightChanges.push({
+          row: change.row,
+          ...(change.current?.ah === undefined
+            ? {}
+            : { autoHeight: change.current.ah }),
+        })
+      }
+      if (change.previous?.ia !== change.current?.ia) {
+        autoStateChanges.push(change)
+      }
+    }
+
+    this.applyingYjsChanges += 1
+
+    try {
+      this.applyRunsToWorksheet(
+        worksheet,
+        createDimensionRuns(heightChanges),
+        true,
+        false,
+      )
+
+      if (autoHeightChanges.length > 0) {
+        commandService.syncExecuteCommand(
+          SetWorksheetRowAutoHeightMutation.id,
+          { unitId, subUnitId, rowsAutoHeightInfo: autoHeightChanges },
+          { onlyLocal: true },
+        )
+      }
+
+      for (const change of autoStateChanges) {
+        const ranges: IRange[] = [{
+          startRow: change.row,
+          endRow: change.row,
+          startColumn: 0,
+          endColumn: columnCount - 1,
+        }]
+        commandService.syncExecuteCommand(
+          SetWorksheetRowIsAutoHeightMutation.id,
+          {
+            unitId,
+            subUnitId,
+            ranges,
+            autoHeightInfo: { [change.row]: change.current?.ia },
+          },
+          { onlyLocal: true },
+        )
+      }
+    } finally {
+      this.applyingYjsChanges -= 1
+    }
   }
 
   private applyYjsColumnChanges(
@@ -370,7 +573,7 @@ export class UniverYjsDimensionAdapter {
     this.applyingYjsChanges += 1
 
     try {
-      this.applyRunsToWorksheet(worksheet, runs, isRowHeight)
+      this.applyRunsToWorksheet(worksheet, runs, isRowHeight, true)
     } finally {
       this.applyingYjsChanges -= 1
     }
@@ -380,6 +583,7 @@ export class UniverYjsDimensionAdapter {
     worksheet: FWorksheet,
     runs: readonly DimensionRun[],
     isRowHeight: boolean,
+    forceFixedRowHeight: boolean,
   ): void {
     const commandService = worksheet.getInject().get(ICommandService)
     const unitId = this.options.workbookId
@@ -398,16 +602,18 @@ export class UniverYjsDimensionAdapter {
           { unitId, subUnitId, ranges, rowHeight: run.value },
           { onlyLocal: true },
         )
-        commandService.syncExecuteCommand(
-          SetWorksheetRowIsAutoHeightMutation.id,
-          {
-            unitId,
-            subUnitId,
-            ranges,
-            autoHeightInfo: BooleanNumber.FALSE,
-          },
-          { onlyLocal: true },
-        )
+        if (forceFixedRowHeight) {
+          commandService.syncExecuteCommand(
+            SetWorksheetRowIsAutoHeightMutation.id,
+            {
+              unitId,
+              subUnitId,
+              ranges,
+              autoHeightInfo: BooleanNumber.FALSE,
+            },
+            { onlyLocal: true },
+          )
+        }
       } else {
         commandService.syncExecuteCommand(
           SetWorksheetColWidthMutation.id,

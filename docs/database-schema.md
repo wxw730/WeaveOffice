@@ -1,6 +1,6 @@
 # WeaveOffice 数据库结构与迁移
 
-最后更新：2026-08-28
+最后更新：2026-08-29
 
 ## 当前边界
 
@@ -17,6 +17,7 @@ Fastify API 和协作 WebSocket 服务均已连接 PostgreSQL，Drizzle 负责 S
 | `sessions` | 登录会话的令牌摘要、到期时间和最后访问时间；不保存原始令牌 |
 | `documents` | 文档元数据、公开协作键、文档内序号、类型、所有者、回收站状态和模型版本 |
 | `document_members` | 文档成员及 `owner`、`editor`、`viewer` 角色 |
+| `document_shares` | 分享权限、有效期、令牌摘要及后续密码/取消分享扩展字段 |
 | `yjs_document_snapshots` | Yjs 压缩快照、状态向量和文档内序号 |
 | `yjs_document_updates` | 快照之后的 Yjs 二进制增量和文档内序号 |
 
@@ -44,6 +45,11 @@ UUID 作为主键和公开 `collaboration_key`，因此首页创建成功后可�
 和 `viewer` 之间调整角色以及移除非所有者。所有权转让在单个数据库事务中锁定文档行，同时更新
 `documents.owner_id`、新所有者成员角色和原所有者成员角色；原所有者固定降为 `editor`，从而
 保证文档始终只有一个所有者。成员变化不修改 Yjs 文档数据，也不需要数据库迁移。
+
+分享链接使用 32 字节随机令牌，完整令牌只在创建时返回，数据库仅保存 SHA-256 摘要和末尾提示字符。
+`role` 只允许 `editor`、`viewer`，`expires_at` 为空表示长期有效。`password_hash` 和
+`revoked_at` 已作为可空字段预留；当前产品不开放访问密码和取消分享入口。分享访问不会写入
+`document_members`，正式成员权限优先于分享权限。API 和 WebSocket 使用同一套分享有效性条件。
 
 ## 本地配置
 
@@ -75,7 +81,7 @@ npm run verify:postgres-persistence
 ```
 
 禁止在生产流程中使用 `drizzle-kit push` 绕过迁移历史。已有迁移只能追加，不能在部署后重写。
-数据库验证使用事务插入用户、文档、成员、快照和增量，验证结束后回滚，不留下测试业务数据。
+数据库验证使用事务插入用户、文档、成员、分享、快照和增量，验证结束后回滚，不留下测试业务数据。
 
 `drizzle-kit` 只属于开发依赖，不能安装进生产运行镜像。当前完整依赖审计中的 4 个中危项来自
 它的旧版 esbuild 工具链，迁移生成不会启动 esbuild 开发服务器；`npm audit --omit=dev` 的生产

@@ -32,6 +32,7 @@ export interface AuthenticationService {
   authorizeDocument(
     token: string,
     collaborationKey: string,
+    shareToken?: string,
   ): Promise<DocumentAccess | null>
   login(email: string, password: string): Promise<AuthenticationGrant | null>
   logout(token: string): Promise<void>

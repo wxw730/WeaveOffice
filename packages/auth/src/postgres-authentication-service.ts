@@ -4,6 +4,10 @@ import type { PoolClient, QueryResult, QueryResultRow } from 'pg'
 
 import type { AppDatabase } from '@weaveoffice/database'
 import {
+  hashDocumentShareToken,
+  isValidDocumentShareToken,
+} from '@weaveoffice/sharing'
+import {
   AuthEmailAlreadyRegisteredError,
   type AuthenticatedUser,
   type AuthenticationGrant,
@@ -184,8 +188,8 @@ export function createPostgresAuthenticationService(
       return row ? toAuthenticatedUser(row) : null
     },
 
-    async authorizeDocument(token, collaborationKey) {
-      const result = await database.pool.query<AccessRow>(
+    async authorizeDocument(token, collaborationKey, shareToken) {
+      const memberResult = await database.pool.query<AccessRow>(
         `select u.id, u.email, u.display_name, u.password_hash, m.role,
                 d.id as document_id, d.title
          from sessions s
@@ -198,13 +202,47 @@ export function createPostgresAuthenticationService(
            and d.status = 'active'`,
         [hashSessionToken(token), collaborationKey],
       )
-      const row = result.rows[0]
+      const memberRow = memberResult.rows[0]
 
-      return row
+      if (memberRow) {
+        return {
+          document: { id: memberRow.document_id, title: memberRow.title },
+          role: memberRow.role,
+          user: toAuthenticatedUser(memberRow),
+        }
+      }
+
+      if (!shareToken || !isValidDocumentShareToken(shareToken)) {
+        return null
+      }
+
+      const shareResult = await database.pool.query<AccessRow>(
+        `select u.id, u.email, u.display_name, u.password_hash, s.role,
+                d.id as document_id, d.title
+         from sessions session
+         join users u on u.id = session.user_id
+         join documents d on d.collaboration_key = $2
+         join document_shares s on s.document_id = d.id
+         where session.token_hash = $1
+           and session.expires_at > now()
+           and s.token_hash = $3
+           and s.revoked_at is null
+           and s.password_hash is null
+           and (s.expires_at is null or s.expires_at > now())
+           and d.status = 'active'`,
+        [
+          hashSessionToken(token),
+          collaborationKey,
+          hashDocumentShareToken(shareToken),
+        ],
+      )
+      const shareRow = shareResult.rows[0]
+
+      return shareRow
         ? {
-            document: { id: row.document_id, title: row.title },
-            role: row.role,
-            user: toAuthenticatedUser(row),
+            document: { id: shareRow.document_id, title: shareRow.title },
+            role: shareRow.role,
+            user: toAuthenticatedUser(shareRow),
           }
         : null
     },

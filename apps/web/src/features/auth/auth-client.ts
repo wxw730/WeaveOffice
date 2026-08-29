@@ -123,9 +123,13 @@ export async function logout(): Promise<void> {
 
 export async function getDocumentAccess(
   collaborationKey: string,
+  shareToken?: string,
 ): Promise<DocumentAccess> {
+  const query = shareToken
+    ? `?shareToken=${encodeURIComponent(shareToken)}`
+    : ''
   const response = await requestApi(
-    `/api/v1/documents/${encodeURIComponent(collaborationKey)}/access`,
+    `/api/v1/documents/${encodeURIComponent(collaborationKey)}/access${query}`,
   )
 
   if (!response.ok) {

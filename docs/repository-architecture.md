@@ -1,6 +1,6 @@
 # WeaveOffice 仓库架构
 
-最后更新：2026-08-28
+最后更新：2026-08-29
 
 ## 目标
 
@@ -24,6 +24,7 @@
 | `packages/auth` | 密码、会话、用户和文档授权 |
 | `packages/database` | PostgreSQL 连接、Drizzle Schema 和迁移 |
 | `packages/documents` | 文档、回收站、成员角色和所有权转让 |
+| `packages/sharing` | 分享令牌、角色、有效期和 PostgreSQL 分享领域服务 |
 | `packages/collaboration-core` | 持久化接口、LevelDB/PostgreSQL 适配器和房间生命周期 |
 | `packages/shared` | 房间名称等必须在浏览器和服务端一致的稳定协议 |
 
@@ -31,10 +32,11 @@
 
 ```text
 apps/web ───────────────> packages/shared
-apps/api ───────────────> auth + database + documents
+apps/api ───────────────> auth + database + documents + sharing
 apps/collaboration ─────> auth + database + collaboration-core + shared
 documents ──────────────> auth + database
-auth ───────────────────> database
+auth ───────────────────> database + sharing（分享令牌授权）
+sharing ────────────────> database
 collaboration-core ─────> database + shared
 ```
 

@@ -36,6 +36,10 @@ export const documentMemberRoleEnum = pgEnum('document_member_role', [
   'editor',
   'viewer',
 ])
+export const documentShareRoleEnum = pgEnum('document_share_role', [
+  'editor',
+  'viewer',
+])
 
 export const users = pgTable(
   'users',
@@ -121,6 +125,35 @@ export const documentMembers = pgTable(
       columns: [table.documentId, table.userId],
     }),
     index('document_members_user_idx').on(table.userId),
+  ],
+)
+
+export const documentShares = pgTable(
+  'document_shares',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    documentId: uuid('document_id')
+      .notNull()
+      .references(() => documents.id, { onDelete: 'cascade' }),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    tokenHash: varchar('token_hash', { length: 64 }).notNull(),
+    tokenHint: varchar('token_hint', { length: 12 }).notNull(),
+    role: documentShareRoleEnum('role').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    passwordHash: text('password_hash'),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    uniqueIndex('document_shares_token_hash_unique').on(table.tokenHash),
+    index('document_shares_document_created_idx').on(
+      table.documentId,
+      table.createdAt,
+    ),
+    index('document_shares_expires_at_idx').on(table.expiresAt),
   ],
 )
 

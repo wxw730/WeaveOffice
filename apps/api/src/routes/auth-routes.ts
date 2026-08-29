@@ -22,6 +22,10 @@ interface DocumentAccessParams {
   collaborationKey: string
 }
 
+interface DocumentAccessQuery {
+  shareToken?: string
+}
+
 const userSchema = {
   type: 'object',
   additionalProperties: false,
@@ -219,7 +223,7 @@ export function registerAuthRoutes(
     },
   )
 
-  server.get<{ Params: DocumentAccessParams }>(
+  server.get<{ Params: DocumentAccessParams; Querystring: DocumentAccessQuery }>(
     '/api/v1/documents/:collaborationKey/access',
     {
       schema: {
@@ -231,6 +235,17 @@ export function registerAuthRoutes(
             collaborationKey: {
               type: 'string',
               minLength: 1,
+              maxLength: 128,
+            },
+          },
+        },
+        querystring: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            shareToken: {
+              type: 'string',
+              minLength: 32,
               maxLength: 128,
             },
           },
@@ -252,6 +267,7 @@ export function registerAuthRoutes(
       const access = await authentication.authorizeDocument(
         token,
         request.params.collaborationKey,
+        request.query.shareToken,
       )
 
       if (!access) {

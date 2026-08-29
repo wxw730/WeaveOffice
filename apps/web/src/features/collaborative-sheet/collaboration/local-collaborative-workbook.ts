@@ -490,6 +490,46 @@ export class LocalCollaborativeSheet {
     })
   }
 
+  setRowAutoHeight(row: number, autoHeight: number): void {
+    const rowId = this.getRequiredRowId(row)
+    const currentData = this.rows.get(rowId)
+
+    if (currentData?.ah === autoHeight) {
+      return
+    }
+
+    this.rows.set(rowId, {
+      ...cloneValue(currentData ?? {}),
+      ah: autoHeight,
+    })
+  }
+
+  setRowIsAutoHeight(
+    row: number,
+    isAutoHeight: BooleanNumber | undefined,
+  ): void {
+    const rowId = this.getRequiredRowId(row)
+    const currentData = this.rows.get(rowId)
+
+    if (currentData?.ia === isAutoHeight) {
+      return
+    }
+
+    const nextData = cloneValue(currentData ?? {})
+
+    if (isAutoHeight === undefined) {
+      delete nextData.ia
+    } else {
+      nextData.ia = isAutoHeight
+    }
+
+    if (Object.keys(nextData).length === 0) {
+      this.rows.delete(rowId)
+    } else {
+      this.rows.set(rowId, nextData)
+    }
+  }
+
   setRowHidden(row: number, hidden: boolean): void {
     const rowId = this.getRequiredRowId(row)
     const currentData = this.rows.get(rowId)

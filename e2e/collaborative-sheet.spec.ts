@@ -924,6 +924,87 @@ test('merged ranges, dimensions, visibility, and freeze survive structure change
   }
 })
 
+test('wrapped content auto height synchronizes and survives refresh', async ({
+  browser,
+}) => {
+  const roomId = `auto-height-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+  const row = 10
+  const column = 4
+  const longText =
+    '这是用于验证自动换行行高持久化的长文本。刷新浏览器以后，文字仍应完整换行，所在行也不能恢复成默认短行高。'
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await firstPage.evaluate(
+      ({ sheetId, row, column, value }) => {
+        const driver = window.__COLLABORATIVE_SHEET_E2E__
+        driver?.setColumnWidth(sheetId, column, 90)
+        driver?.setCellValue(sheetId, row, column, value)
+        driver?.setCellWrap(sheetId, row, column, true)
+      },
+      { sheetId: INITIAL_SHEET_ID, row, column, value: longText },
+    )
+
+    await expect
+      .poll(async () => (await getLayoutSnapshot(firstPage, row, column))?.rowHeight)
+      .toBeGreaterThan(40)
+    const automaticHeight =
+      (await getLayoutSnapshot(firstPage, row, column))?.rowHeight
+
+    expect(automaticHeight).toBeDefined()
+    await expect
+      .poll(async () => (await getLayoutSnapshot(secondPage, row, column))?.rowHeight)
+      .toBe(automaticHeight)
+    await expect
+      .poll(() =>
+        secondPage.evaluate(
+          ({ sheetId, row, column }) =>
+            window.__COLLABORATIVE_SHEET_E2E__?.getCellWrap(
+              sheetId,
+              row,
+              column,
+            ),
+          { sheetId: INITIAL_SHEET_ID, row, column },
+        ),
+      )
+      .toBe(true)
+
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    await expect
+      .poll(async () => (await getLayoutSnapshot(secondPage, row, column))?.rowHeight)
+      .toBe(automaticHeight)
+    await expect
+      .poll(() => getCellValue(secondPage, INITIAL_SHEET_ID, row, column))
+      .toBe(longText)
+    await expect
+      .poll(() =>
+        secondPage.evaluate(
+          ({ sheetId, row, column }) =>
+            window.__COLLABORATIVE_SHEET_E2E__?.getCellWrap(
+              sheetId,
+              row,
+              column,
+            ),
+          { sheetId: INITIAL_SHEET_ID, row, column },
+        ),
+      )
+      .toBe(true)
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
 test('worksheet rename, reorder, and deletion preserve each client focus', async ({
   browser,
 }) => {

@@ -84,6 +84,7 @@ export interface StandaloneSpreadsheetTestDriver {
   ): string
   getCollaborationStateVector(): string
   getCellDisplayValue(sheetId: string, row: number, column: number): string
+  getCellWrap(sheetId: string, row: number, column: number): boolean
   getCellValue(
     sheetId: string,
     row: number,
@@ -125,6 +126,12 @@ export interface StandaloneSpreadsheetTestDriver {
     row: number,
     column: number,
     value: string | number | boolean,
+  ): void
+  setCellWrap(
+    sheetId: string,
+    row: number,
+    column: number,
+    enabled: boolean,
   ): void
   showColumns(sheetId: string, column: number, count: number): void
   showRows(sheetId: string, row: number, count: number): void
@@ -417,6 +424,9 @@ export async function createStandaloneSpreadsheet(
     getCellDisplayValue(sheetId, row, column) {
       return getSheet(sheetId).getRange(row, column).getDisplayValue()
     },
+    getCellWrap(sheetId, row, column) {
+      return getSheet(sheetId).getRange(row, column).getWrap()
+    },
     getCellValue(sheetId, row, column) {
       const value = getSheet(sheetId).getRange(row, column).getValue()
       return typeof value === 'string' ||
@@ -528,6 +538,9 @@ export async function createStandaloneSpreadsheet(
     },
     setCellValue(sheetId, row, column, value) {
       getSheet(sheetId).getRange(row, column).setValue(value)
+    },
+    setCellWrap(sheetId, row, column, enabled) {
+      getSheet(sheetId).getRange(row, column).setWrap(enabled)
     },
     showColumns(sheetId, column, count) {
       getSheet(sheetId).showColumns(column, count)

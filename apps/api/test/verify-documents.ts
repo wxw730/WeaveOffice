@@ -367,6 +367,17 @@ async function verify(): Promise<void> {
          values ($1, 1, $2)`,
         [apiDocument.id, Buffer.from([1])],
       )
+      await database.pool.query(
+        `insert into document_shares
+           (document_id, created_by, token_hash, token_hint, role)
+         values ($1, $2, $3, $4, 'viewer')`,
+        [
+          apiDocument.id,
+          owner.user.id,
+          randomUUID().replaceAll('-', '').padEnd(64, '0'),
+          'cascade1',
+        ],
+      )
 
       const permanentDeleteResponse = await apiServer.inject({
         method: 'DELETE',
@@ -377,6 +388,7 @@ async function verify(): Promise<void> {
       const cascadeResult = await database.pool.query<{ count: string }>(
         `select (
            (select count(*) from document_members where document_id = $1) +
+           (select count(*) from document_shares where document_id = $1) +
            (select count(*) from yjs_document_snapshots where document_id = $1) +
            (select count(*) from yjs_document_updates where document_id = $1) +
            (select count(*) from documents where id = $1)

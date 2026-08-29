@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import AppErrorAlert from '../components/AppErrorAlert.vue'
 import { currentUser, ensureCurrentUser, logout } from '../features/auth'
 import DocumentMembersDialog from '../features/documents/components/DocumentMembersDialog.vue'
+import DocumentSharesDialog from '../features/documents/components/DocumentSharesDialog.vue'
 import {
   createDocument,
   listDocuments,
@@ -31,6 +32,7 @@ const renameTitle = ref('')
 const savingDocumentId = ref<string | null>(null)
 const operatingDocumentId = ref<string | null>(null)
 const memberDocument = ref<DocumentSummary | null>(null)
+const shareDocument = ref<DocumentSummary | null>(null)
 const errorPresentation = ref<ErrorPresentation | null>(null)
 const hasDocuments = computed(() => documents.value.length > 0)
 const pageTitle = computed(() =>
@@ -78,12 +80,18 @@ async function switchStatus(status: DocumentStatus): Promise<void> {
 
   currentStatus.value = status
   memberDocument.value = null
+  shareDocument.value = null
   cancelRename()
   await loadDocuments()
 }
 
 function openMembers(document: DocumentSummary): void {
   memberDocument.value = document
+  errorPresentation.value = null
+}
+
+function openShares(document: DocumentSummary): void {
+  shareDocument.value = document
   errorPresentation.value = null
 }
 
@@ -351,6 +359,13 @@ onMounted(() => void loadDocuments())
                   成员
                 </button>
                 <button
+                  v-if="currentStatus === 'active' && document.role === 'owner'"
+                  type="button"
+                  @click="openShares(document)"
+                >
+                  分享
+                </button>
+                <button
                   v-if="currentStatus === 'active' && document.role !== 'viewer'"
                   type="button"
                   @click="startRename(document)"
@@ -402,6 +417,11 @@ onMounted(() => void loadDocuments())
       :document="memberDocument"
       @close="memberDocument = null"
       @ownership-transferred="handleOwnershipTransferred"
+    />
+    <DocumentSharesDialog
+      v-if="shareDocument"
+      :document="shareDocument"
+      @close="shareDocument = null"
     />
   </main>
 </template>

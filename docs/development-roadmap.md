@@ -107,6 +107,7 @@ apps/collaboration          Yjs WebSocket 协作服务
 packages/auth               账号、会话和文档鉴权
 packages/database           PostgreSQL / Drizzle
 packages/documents          文档及成员领域服务
+packages/sharing            分享令牌、角色、有效期和分享领域服务
 packages/collaboration-core 协作持久化与房间生命周期
 packages/shared             跨端稳定协议与工具
 ```
@@ -154,7 +155,10 @@ packages/shared             跨端稳定协议与工具
    - 成员列表、按已注册邮箱添加成员、角色修改和移除。✓
    - 事务化所有权转让，原所有者降为编辑者。✓
    - 查看者前端只读和 WebSocket 协议级写入拦截。✓
-8. 实现分享链接、有效期、密码和取消分享。
+8. 实现分享链接。◐
+   - 所有者创建和查看分享链接、只读/可编辑角色、有效期、登录用户访问。✓
+   - 分享权限贯通 REST API 与 WebSocket，分享访问者不成为正式成员。✓
+   - 访问密码和取消分享按当前产品范围暂缓；数据字段与授权条件已预留。
 9. 实现 XLSX 上传、导入和导出。
 10. 实现访问、编辑和活跃用户统计及审计日志。
 
@@ -177,7 +181,7 @@ packages/shared             跨端稳定协议与工具
 
 ## 6. 当前开发焦点
 
-阶段 B，以及阶段 C 的鉴权、文档生命周期和成员权限已经完成。Fastify API、PostgreSQL 持久化、
-scrypt 密码、Cookie 会话、成员增删与角色修改、事务化所有权转让和 WebSocket viewer 协议级
-只读已经落地。下一步实现分享链接、有效期、访问密码和取消分享；暂不安装 Valkey/Redis、
-BullMQ 或对象存储。
+阶段 B，以及阶段 C 的鉴权、文档生命周期、成员权限和首版分享已经完成。Fastify API、PostgreSQL
+持久化、Cookie 会话、成员管理、分享链接角色与有效期，以及成员/分享 viewer 的 WebSocket
+协议级只读已经落地。按照当前产品范围，分享密码和取消分享暂缓；下一步进入 XLSX 上传、导入和
+导出，暂不安装 Valkey/Redis 或 BullMQ。

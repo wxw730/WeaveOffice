@@ -381,6 +381,49 @@ test('login cookie protects the document route and authenticates WebSocket acces
       .getByRole('button', { name: '关闭成员管理' })
       .click()
     await expect(memberDialog).toHaveCount(0)
+
+    await stableLifecycleDocument.getByRole('button', { name: '分享' }).click()
+    const shareDialog = page.getByRole('dialog', {
+      name: `分享${lifecycleTitle}`,
+    })
+    await expect(shareDialog).toBeVisible()
+    await expect(shareDialog.getByLabel('链接权限')).toHaveValue('viewer')
+    await expect(shareDialog.getByLabel('有效期')).toHaveValue('7d')
+    await expect(shareDialog.getByText('访问密码')).toHaveCount(0)
+    await expect(shareDialog.getByRole('button', { name: '取消分享' })).toHaveCount(0)
+    await shareDialog.getByRole('button', { name: '创建分享链接' }).click()
+    const viewerShareLink = await shareDialog
+      .getByLabel('新分享链接')
+      .inputValue()
+    expect(viewerShareLink).toContain('/share/')
+
+    await memberPage.goto(viewerShareLink)
+    await expect(memberPage).toHaveURL(/\/collaborative-sheet\/[0-9a-f-]{36}\?share=/)
+    await expect(
+      memberPage.getByTestId('collaboration-connection'),
+    ).toHaveAttribute('data-status', 'connected')
+    await expect(
+      memberPage.getByTestId('collaboration-readonly'),
+    ).toBeVisible()
+
+    await shareDialog.getByLabel('链接权限').selectOption('editor')
+    await shareDialog.getByLabel('有效期').selectOption('30d')
+    await shareDialog.getByRole('button', { name: '创建分享链接' }).click()
+    await expect
+      .poll(() => shareDialog.getByLabel('新分享链接').inputValue())
+      .not.toBe(viewerShareLink)
+    const editorShareLink = await shareDialog
+      .getByLabel('新分享链接')
+      .inputValue()
+
+    await memberPage.goto(editorShareLink)
+    await expect(
+      memberPage.getByTestId('collaboration-connection'),
+    ).toHaveAttribute('data-status', 'connected')
+    await expect(
+      memberPage.getByTestId('collaboration-readonly'),
+    ).toHaveCount(0)
+    await shareDialog.getByRole('button', { name: '关闭分享窗口' }).click()
   } finally {
     await memberContext.close()
     await memberDatabase.pool.query('delete from users where id = $1', [

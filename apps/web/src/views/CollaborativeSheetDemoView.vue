@@ -13,6 +13,10 @@ const documentId = computed(() => {
   const value = route.params.documentId
   return typeof value === 'string' ? value : ''
 })
+const shareToken = computed(() => {
+  const value = route.query.share
+  return typeof value === 'string' ? value : undefined
+})
 
 watch(documentId, () => {
   documentTitle.value = ''
@@ -39,9 +43,10 @@ const handleLogout = async (): Promise<void> => {
     </header>
 
     <StandaloneSpreadsheet
-      :key="documentId"
+      :key="`${documentId}:${shareToken ?? ''}`"
       class="sheet-page__spreadsheet"
       :document-id="documentId"
+      :share-token="shareToken"
       @document-title-change="documentTitle = $event"
     />
   </main>

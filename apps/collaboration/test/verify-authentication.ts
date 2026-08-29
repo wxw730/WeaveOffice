@@ -17,6 +17,7 @@ import {
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createCollaborationRoomName } from '@weaveoffice/shared'
+import { createPostgresDocumentShareService } from '@weaveoffice/sharing'
 
 import { createCollaborationServer } from '../src/main.js'
 import { createSessionDocumentAuthorizer } from '../src/session-document-authorizer.js'
@@ -46,6 +47,7 @@ function createClient(
   serverUrl: string,
   collaborationKey: string,
   token: string,
+  shareToken?: string,
 ): TestClient {
   const document = new Y.Doc()
   const provider = new WebsocketProvider(
@@ -55,6 +57,7 @@ function createClient(
     {
       WebSocketPolyfill: createAuthenticatedWebSocketPolyfill(token),
       disableBc: true,
+      params: shareToken ? { shareToken } : {},
     },
   )
 
@@ -174,6 +177,7 @@ async function registerTestUser(
 async function verify(): Promise<void> {
   const database = createPostgresDatabase(readDatabaseConfig())
   const authentication = createPostgresAuthenticationService(database)
+  const shares = createPostgresDocumentShareService(database)
   const suffix = randomUUID()
   const collaborationKey = `auth-${suffix}`
   let server: ReturnType<typeof createCollaborationServer> | null = null
@@ -218,6 +222,14 @@ async function verify(): Promise<void> {
        values ($1, $2, 'owner'), ($1, $3, 'viewer')`,
       [documentId, owner.user.id, viewer.user.id],
     )
+    const viewerShare = await shares.create(owner.user.id, documentId, {
+      role: 'viewer',
+      expiresAt: new Date(Date.now() + 60_000),
+    })
+    const editorShare = await shares.create(owner.user.id, documentId, {
+      role: 'editor',
+      expiresAt: new Date(Date.now() + 60_000),
+    })
     assert.equal(
       (await authentication.authorizeDocument(ownerLogin.token, collaborationKey))
         ?.role,
@@ -275,11 +287,42 @@ async function verify(): Promise<void> {
       'owner update',
     )
 
+    const sharedViewerClient = createClient(
+      serverUrl,
+      collaborationKey,
+      outsider.token,
+      viewerShare.token,
+    )
+    clients.add(sharedViewerClient)
+    await waitForSync(sharedViewerClient.provider)
+    await waitForValue(sharedViewerClient.document, 'owner update')
+    sharedViewerClient.document
+      .getMap<string>('authentication')
+      .set('value', 'blocked shared viewer update')
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    assert.equal(
+      ownerClient.document.getMap('authentication').get('value'),
+      'owner update',
+    )
+
+    const sharedEditorClient = createClient(
+      serverUrl,
+      collaborationKey,
+      outsider.token,
+      editorShare.token,
+    )
+    clients.add(sharedEditorClient)
+    await waitForSync(sharedEditorClient.provider)
+    sharedEditorClient.document
+      .getMap<string>('authentication')
+      .set('value', 'shared editor update')
+    await waitForValue(ownerClient.document, 'shared editor update')
+
     await authentication.logout(ownerLogin.token)
     assert.equal(await authentication.authenticate(ownerLogin.token), null)
 
     console.log(
-      'Authentication verification passed: registration, normalized email uniqueness, scrypt login, cookie-token sessions, membership authorization, rejected upgrades, and protocol-enforced viewer read-only access.',
+      'Authentication verification passed: registration, sessions, member/share authorization, rejected upgrades, and protocol-enforced member/share viewer read-only access.',
     )
   } finally {
     for (const client of clients) {

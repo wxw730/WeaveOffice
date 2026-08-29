@@ -19,9 +19,13 @@ export function createSessionDocumentAuthorizer(
       return false
     }
 
+    const requestUrl = new URL(context.request.url ?? '/', 'http://localhost')
+    const shareToken = requestUrl.searchParams.get('shareToken') ?? undefined
+
     const access = await authentication.authorizeDocument(
       token,
       context.documentId,
+      shareToken,
     )
 
     return access ? { canWrite: access.role !== 'viewer' } : false

@@ -30,6 +30,7 @@ export interface CreateCollaborativeSpreadsheetLifecycleOptions {
   factories: CollaborativeSpreadsheetLifecycleFactories
   onAwarenessChange(snapshot: CollaborationAwarenessSnapshot): void
   readOnly?: boolean
+  shareToken?: string
   user?: CollaborationUserIdentity
   signal?: AbortSignal
 }
@@ -81,6 +82,7 @@ export async function createCollaborativeSpreadsheetLifecycle(
         documentId: options.documentId,
         initialWorkbookData: options.initialWorkbookData,
         signal: options.signal,
+        shareToken: options.shareToken,
         user: options.user,
       })
     options.signal?.throwIfAborted()

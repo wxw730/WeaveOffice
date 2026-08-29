@@ -31,6 +31,7 @@
     "verify:authentication": "node --env-file=.env --import tsx apps/collaboration/test/verify-authentication.ts",
     "verify:database": "node --env-file=.env --import tsx apps/api/test/verify-database.ts",
     "verify:documents": "node --env-file=.env --import tsx apps/api/test/verify-documents.ts",
+    "verify:shares": "node --env-file=.env --import tsx apps/api/test/verify-shares.ts",
     "verify:postgres-persistence": "node --env-file=.env --import tsx apps/collaboration/test/verify-postgres-persistence.ts",
     "verify:browser": "playwright test",
     "verify:browser:auth": "WEAVE_AUTH_E2E=true playwright test --config playwright.auth.config.ts",

@@ -34,6 +34,7 @@ export interface CreateWebsocketCollaborationSessionOptions {
   initialWorkbookData: IWorkbookData
   user?: CollaborationUserIdentity
   serverUrl?: string
+  shareToken?: string
   signal?: AbortSignal
 }
 
@@ -106,6 +107,9 @@ export async function createWebsocketCollaborationSession(
     options.serverUrl ?? getDefaultServerUrl(),
     roomName,
     document,
+    options.shareToken
+      ? { params: { shareToken: options.shareToken }, disableBc: true }
+      : undefined,
   )
   const awareness = createCollaborationAwareness(provider, options.user)
 

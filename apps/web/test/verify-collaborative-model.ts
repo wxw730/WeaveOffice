@@ -368,6 +368,64 @@ function verifyVersionFourExplicitHeightMigration(): void {
   migratedWorkbook.destroy()
 }
 
+function verifyAutomaticRowHeightOperations(): void {
+  const sourceDocument = new Y.Doc()
+  const sourceWorkbook = createLocalCollaborativeWorkbook(
+    initialWorkbook,
+    sourceDocument,
+  )
+  const sourceSheet = sourceWorkbook.getSheet('sheet-1')
+
+  assert(sourceSheet)
+  sourceDocument.transact(() => {
+    sourceSheet.setRowAutoHeight(2, 86)
+  }, 'verify-automatic-row-height')
+
+  assert.deepEqual(sourceSheet.getRow(2), { ah: 86 })
+  assert.deepEqual(
+    sourceWorkbook.toWorkbookData().sheets['sheet-1']?.rowData?.[2],
+    { ah: 86 },
+  )
+
+  const peerDocument = new Y.Doc()
+  Y.applyUpdate(peerDocument, Y.encodeStateAsUpdate(sourceDocument))
+  const peerWorkbook = createLocalCollaborativeWorkbook(undefined, peerDocument)
+  const peerSheet = peerWorkbook.getSheet('sheet-1')
+
+  assert(peerSheet)
+  assert.deepEqual(peerSheet.getRow(2), { ah: 86 })
+
+  const peerStateBeforeFixedHeight = Y.encodeStateVector(peerDocument)
+  sourceDocument.transact(() => {
+    sourceSheet.setRowHeight(2, 42)
+  }, 'verify-fixed-row-height')
+  Y.applyUpdate(
+    peerDocument,
+    Y.encodeStateAsUpdate(sourceDocument, peerStateBeforeFixedHeight),
+  )
+
+  assert.deepEqual(peerSheet.getRow(2), { ah: 86, h: 42, ia: 0 })
+
+  const peerStateBeforeAutoHeight = Y.encodeStateVector(peerDocument)
+  sourceDocument.transact(() => {
+    sourceSheet.setRowIsAutoHeight(2, 1)
+    sourceSheet.setRowAutoHeight(2, 94)
+  }, 'verify-restore-automatic-row-height')
+  Y.applyUpdate(
+    peerDocument,
+    Y.encodeStateAsUpdate(sourceDocument, peerStateBeforeAutoHeight),
+  )
+
+  assert.deepEqual(peerSheet.getRow(2), { ah: 94, h: 42, ia: 1 })
+  assert.deepEqual(
+    peerWorkbook.toWorkbookData().sheets['sheet-1']?.rowData?.[2],
+    { ah: 94, h: 42, ia: 1 },
+  )
+
+  sourceWorkbook.destroy()
+  peerWorkbook.destroy()
+}
+
 function verifyFreezeOperations(): void {
   const sourceDocument = new Y.Doc()
   const sourceWorkbook = createLocalCollaborativeWorkbook(
@@ -866,6 +924,7 @@ verifyNewSchema()
 verifyLegacyMigration()
 verifyVersionTwoMergeMigration()
 verifyVersionFourExplicitHeightMigration()
+verifyAutomaticRowHeightOperations()
 verifyFreezeOperations()
 verifyStructuralOperationsAndConvergence()
 verifyVisibilityOperations()
@@ -874,5 +933,5 @@ verifyConcurrentWorksheetOrderConvergence()
 verifyCollaborativeUndoRedoIsolation()
 verifyRemoteOnlyChangesCannotBeUndone()
 console.log(
-  'Collaborative model verification passed: stable IDs, complete cell styles, formula normalization, merge and freeze migration, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
+  'Collaborative model verification passed: stable IDs, complete cell styles, fixed and automatic row dimensions, formula normalization, merge and freeze migration, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
 )

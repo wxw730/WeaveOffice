@@ -1,0 +1,172 @@
+import type { AppDatabase } from '@weaveoffice/database'
+
+import {
+  type CreateDocumentShareInput,
+  type DocumentShare,
+  DocumentShareError,
+  type DocumentShareService,
+  type ResolvedDocumentShare,
+} from './document-share-service.js'
+import {
+  createDocumentShareToken,
+  createDocumentShareTokenHint,
+  hashDocumentShareToken,
+  isValidDocumentShareToken,
+} from './share-token.js'
+
+interface DocumentShareRow {
+  id: string
+  document_id: string
+  created_by: string
+  token_hint: string
+  role: DocumentShare['role']
+  expires_at: Date | null
+  created_at: Date
+  updated_at: Date
+}
+
+interface ResolvedDocumentShareRow extends DocumentShareRow {
+  collaboration_key: string
+  document_title: string
+  document_type: ResolvedDocumentShare['document']['type']
+}
+
+function toDocumentShare(row: DocumentShareRow): DocumentShare {
+  return {
+    id: row.id,
+    documentId: row.document_id,
+    createdBy: row.created_by,
+    tokenHint: row.token_hint,
+    role: row.role,
+    expiresAt: row.expires_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function normalizeExpiresAt(value: Date | null | undefined): Date | null {
+  if (value === undefined || value === null) {
+    return null
+  }
+
+  if (!Number.isFinite(value.getTime()) || value.getTime() <= Date.now()) {
+    throw new DocumentShareError(
+      'DOCUMENT_SHARE_EXPIRES_AT_INVALID',
+      '分享链接的有效期必须晚于当前时间。',
+    )
+  }
+
+  return value
+}
+
+export function createPostgresDocumentShareService(
+  database: AppDatabase,
+): DocumentShareService {
+  return {
+    async create(ownerId, documentId, input: CreateDocumentShareInput) {
+      const token = createDocumentShareToken()
+      const expiresAt = normalizeExpiresAt(input.expiresAt)
+      const result = await database.pool.query<DocumentShareRow>(
+        `insert into document_shares
+           (document_id, created_by, token_hash, token_hint, role, expires_at)
+         select d.id, $2, $3, $4, $5, $6
+         from documents d
+         join document_members m
+           on m.document_id = d.id
+          and m.user_id = $2
+          and m.role = 'owner'
+         where d.id = $1
+           and d.owner_id = $2
+           and d.status = 'active'
+         returning id, document_id, created_by, token_hint, role,
+                   expires_at, created_at, updated_at`,
+        [
+          documentId,
+          ownerId,
+          hashDocumentShareToken(token),
+          createDocumentShareTokenHint(token),
+          input.role,
+          expiresAt,
+        ],
+      )
+      const row = result.rows[0]
+
+      if (!row) {
+        throw new DocumentShareError(
+          'DOCUMENT_SHARE_CREATE_DENIED',
+          '只有文档所有者可以创建分享链接。',
+        )
+      }
+
+      return { share: toDocumentShare(row), token }
+    },
+
+    async list(ownerId, documentId) {
+      const owner = await database.pool.query<{ id: string }>(
+        `select d.id
+         from documents d
+         join document_members m
+           on m.document_id = d.id
+          and m.user_id = $2
+          and m.role = 'owner'
+         where d.id = $1
+           and d.owner_id = $2
+           and d.status = 'active'`,
+        [documentId, ownerId],
+      )
+
+      if (!owner.rows[0]) {
+        throw new DocumentShareError(
+          'DOCUMENT_SHARE_LIST_DENIED',
+          '只有文档所有者可以查看分享链接。',
+        )
+      }
+
+      const result = await database.pool.query<DocumentShareRow>(
+        `select id, document_id, created_by, token_hint, role,
+                expires_at, created_at, updated_at
+         from document_shares
+         where document_id = $1
+           and revoked_at is null
+         order by created_at desc, id`,
+        [documentId],
+      )
+
+      return result.rows.map(toDocumentShare)
+    },
+
+    async resolve(token) {
+      if (!isValidDocumentShareToken(token)) {
+        return null
+      }
+
+      const result = await database.pool.query<ResolvedDocumentShareRow>(
+        `select s.id, s.document_id, s.created_by, s.token_hint, s.role,
+                s.expires_at, s.created_at, s.updated_at,
+                d.collaboration_key, d.title as document_title,
+                d.type as document_type
+         from document_shares s
+         join documents d on d.id = s.document_id
+         where s.token_hash = $1
+           and s.revoked_at is null
+           and s.password_hash is null
+           and (s.expires_at is null or s.expires_at > now())
+           and d.status = 'active'`,
+        [hashDocumentShareToken(token)],
+      )
+      const row = result.rows[0]
+
+      return row
+        ? {
+            document: {
+              id: row.document_id,
+              collaborationKey: row.collaboration_key,
+              title: row.document_title,
+              type: row.document_type,
+            },
+            share: toDocumentShare(row),
+          }
+        : null
+    },
+  }
+}

@@ -23,6 +23,7 @@ import '../styles/univer.css'
 
 const props = defineProps<{
   documentId: string
+  shareToken?: string
 }>()
 const emit = defineEmits<{
   (event: 'document-title-change', title: string): void
@@ -137,7 +138,7 @@ onMounted(async () => {
     if (import.meta.env.VITE_DISABLE_AUTH === 'true') {
       documentRole.value = 'owner'
     } else {
-      const access = await getDocumentAccess(props.documentId)
+      const access = await getDocumentAccess(props.documentId, props.shareToken)
       documentRole.value = access.role
       emit('document-title-change', access.document.title)
       collaborationUser = {
@@ -162,6 +163,7 @@ onMounted(async () => {
         awarenessSnapshot.value = snapshot
       },
       readOnly: isReadOnly.value,
+      shareToken: props.shareToken,
       signal: initializationController.signal,
       user: collaborationUser,
     })

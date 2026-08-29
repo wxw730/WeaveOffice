@@ -64,7 +64,7 @@
 | 自动填充、上下左右复制、移动范围 | fill/copy/move/reorder commands | 最终 `sheet.cells` | 部分支持 | 对每种命令验证最终变更范围 |
 | 插入、删除行列 | `InsertRowMutation`、`RemoveRowMutation`、`InsertColMutation`、`RemoveColMutation` | `rowOrder`、`columnOrder` | 已支持 | 已覆盖双客户端离线同位置行列插入、删除、重连收敛及公式引用浏览器回归 |
 | 移动行列 | `MoveRowsMutation`、`MoveColsMutation` | 稳定 ID 顺序 | 未支持 | 设计无重复的 CRDT move 语义 |
-| 行高、列宽 | row-height / col-width mutations | `rows`、`columns` | 已支持 | schema v5 将显式行高标记为固定高度；已覆盖鼠标缩放列宽及结构变化、刷新后的双客户端浏览器回归；继续增加自动列宽回归 |
+| 行高、列宽 | row-height / row-auto-height / col-width mutations | `rows`、`columns` | 已支持 | `h + ia=0` 保存固定行高，`ah + ia` 保存文字换行、富文本和单元格图片产生的自动行高；已覆盖自动换行双客户端同步与刷新恢复，以及鼠标缩放列宽不改变固定行高的回归；继续增加自动列宽回归 |
 | 隐藏、取消隐藏行列 | hidden / visible mutations | `rows[rowId].hd`、`columns[columnId].hd` | 已支持 | 已覆盖隐藏、显示及结构变化后的双客户端浏览器回归 |
 | 合并、取消合并 | merge mutations | `sheet.merges` | 已支持 | 已覆盖结构变化后的合并、取消合并双客户端浏览器回归；继续增加并发交叉合并策略测试 |
 | 新增、删除、重命名、排序工作表 | sheet mutations | `sheets`、`sheetOrder`、`sheet.meta` | 已支持 | 已覆盖双客户端新增、删除、重命名、排序、独立当前表焦点及刷新恢复浏览器回归 |
@@ -97,7 +97,7 @@
 | 适配器 | 负责范围 |
 |---|---|
 | `UniverYjsAdapter` | 单元格值、公式、清空、批量范围和内联样式 |
-| `UniverYjsDimensionAdapter` | 显式行高和列宽 |
+| `UniverYjsDimensionAdapter` | 固定行高、内容/图片自动撑高状态和列宽 |
 | `UniverYjsStructureAdapter` | 插入和删除行列 |
 | `UniverYjsVisibilityAdapter` | 隐藏和取消隐藏行列 |
 | `UniverYjsFreezeAdapter` | 冻结和取消冻结行列；结构变化后按稳定 ID 还原坐标 |

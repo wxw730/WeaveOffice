@@ -55,6 +55,22 @@ const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
     title: '恢复失败',
     message: '只有文档所有者可以恢复该文档。',
   },
+  DOCUMENT_SHARE_CREATE_DENIED: {
+    title: '无法创建分享链接',
+    message: '只有文档所有者可以创建分享链接。',
+  },
+  DOCUMENT_SHARE_EXPIRES_AT_INVALID: {
+    title: '有效期设置有误',
+    message: '分享链接的有效期必须晚于当前时间。',
+  },
+  DOCUMENT_SHARE_LIST_DENIED: {
+    title: '无法查看分享链接',
+    message: '只有文档所有者可以查看分享链接。',
+  },
+  DOCUMENT_SHARE_NOT_FOUND: {
+    title: '分享链接不可用',
+    message: '分享链接不存在或已经过期，请联系文档所有者。',
+  },
   DOCUMENT_TRASH_DENIED: {
     title: '删除失败',
     message: '只有文档所有者可以将文档移入回收站。',
