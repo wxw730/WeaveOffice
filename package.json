@@ -40,6 +40,7 @@
     "verify:lifecycle": "tsx apps/web/test/verify-collaborative-lifecycle.ts",
     "verify:model": "tsx apps/web/test/verify-collaborative-model.ts",
     "verify:spreadsheet-import": "tsx apps/web/test/verify-spreadsheet-import.ts",
+    "verify:spreadsheet-export": "tsx apps/web/test/verify-spreadsheet-export.ts",
     "verify:persistence": "tsx apps/collaboration/test/verify-persistence.ts && tsx apps/collaboration/test/verify-persistence-resilience.ts",
     "verify:worksheet": "tsx apps/web/test/verify-worksheet-adapter.ts",
     "build": "npm run typecheck && npm run typecheck:server && vite build --config apps/web/vite.config.ts",

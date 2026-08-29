@@ -1,12 +1,14 @@
 import { pathToFileURL } from 'node:url'
 
 import { createPostgresAuthenticationService } from '@weaveoffice/auth'
+import { createPostgresCollaborationPersistence } from '@weaveoffice/collaboration-core'
 import {
   createPostgresDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createPostgresDocumentService } from '@weaveoffice/documents'
 import { createPostgresDocumentShareService } from '@weaveoffice/sharing'
+import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import { createSpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
 
 import { readApiServerRuntimeConfig } from './config.js'
@@ -19,12 +21,18 @@ async function startFromCommandLine(): Promise<void> {
   const documents = createPostgresDocumentService(database)
   const shares = createPostgresDocumentShareService(database)
   const spreadsheetImporter = createSpreadsheetImporter()
+  const spreadsheetExporter = createSpreadsheetExporter(
+    createPostgresCollaborationPersistence(database, {
+      closeDatabaseOnClose: false,
+    }),
+  )
   const server = createApiServer({
     authentication,
     database,
     documents,
     shares,
     spreadsheetImporter,
+    spreadsheetExporter,
     logger: true,
     secureCookies: process.env.NODE_ENV === 'production',
   })

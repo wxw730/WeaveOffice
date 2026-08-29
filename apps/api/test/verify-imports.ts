@@ -13,6 +13,8 @@ import {
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createPostgresDocumentService } from '@weaveoffice/documents'
+import { createPostgresCollaborationPersistence } from '@weaveoffice/collaboration-core'
+import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import {
   createSpreadsheetImporter,
   XLSX_MIME_TYPE,
@@ -39,10 +41,14 @@ async function verify(): Promise<void> {
   const database = createPostgresDatabase(readDatabaseConfig())
   const authentication = createPostgresAuthenticationService(database)
   const documents = createPostgresDocumentService(database)
+  const exportPersistence = createPostgresCollaborationPersistence(database, {
+    closeDatabaseOnClose: false,
+  })
   const server = createApiServer({
     authentication,
     documents,
     spreadsheetImporter: createSpreadsheetImporter(),
+    spreadsheetExporter: createSpreadsheetExporter(exportPersistence),
   })
   const suffix = randomUUID()
   let userId: string | undefined
@@ -129,8 +135,38 @@ async function verify(): Promise<void> {
     assert.equal(cells.get(d2Key)?.v, undefined)
     yDocument.destroy()
 
+    const unauthenticatedExport = await server.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${documentId}/export/xlsx`,
+    })
+    assert.equal(unauthenticatedExport.statusCode, 401)
+
+    const exportedResponse = await server.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${documentId}/export/xlsx`,
+      headers: { cookie },
+    })
+    assert.equal(exportedResponse.statusCode, 200, exportedResponse.body)
+    assert.equal(exportedResponse.headers['content-type'], XLSX_MIME_TYPE)
+    assert.match(
+      exportedResponse.headers['content-disposition'] ?? '',
+      /filename\*=UTF-8''/u,
+    )
+    const exportedWorkbook = new ExcelJS.Workbook()
+    const exportedBuffer = exportedResponse.rawPayload
+    const exportedArrayBuffer = new ArrayBuffer(exportedBuffer.byteLength)
+    new Uint8Array(exportedArrayBuffer).set(exportedBuffer)
+    await exportedWorkbook.xlsx.load(exportedArrayBuffer)
+    assert.equal(exportedWorkbook.worksheets[0]?.name, '报价')
+    assert.equal(exportedWorkbook.worksheets[0]?.getCell('B2').value, 9)
+    assert.equal(exportedWorkbook.worksheets[0]?.getCell('D2').formula, 'B2*C2')
+    assert.equal(
+      exportedWorkbook.worksheets[0]?.getCell('D2').numFmt,
+      '¥#,##0.00',
+    )
+
     console.log(
-      'Spreadsheet import API verification passed: authentication, validation, atomic document membership/Yjs persistence, and imported content.',
+      'Spreadsheet import/export API verification passed: authentication, validation, atomic Yjs persistence, and downloadable XLSX content.',
     )
   } finally {
     await server.close()

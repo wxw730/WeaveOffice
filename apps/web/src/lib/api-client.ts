@@ -107,6 +107,18 @@ const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
     title: '表格规模过大',
     message: '该工作簿超过当前导入规模限制，请精简后重试。',
   },
+  XLSX_EXPORT_CONTENT_EMPTY: {
+    title: '暂时无法导出',
+    message: '文档尚未初始化，请等待加载完成后重试。',
+  },
+  XLSX_EXPORT_FAILED: {
+    title: '导出失败',
+    message: '暂时无法生成 XLSX 文件，请稍后重试。',
+  },
+  XLSX_EXPORT_SCHEMA_UNSUPPORTED: {
+    title: '暂时无法导出',
+    message: '请重新打开文档完成数据升级后再导出。',
+  },
 }
 
 function fallbackPresentation(status: number): ErrorPresentation {

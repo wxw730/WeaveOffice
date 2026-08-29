@@ -2,13 +2,21 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import AppErrorAlert from '../components/AppErrorAlert.vue'
 import { currentUser, logout } from '../features/auth'
 import { StandaloneSpreadsheet } from '../features/collaborative-sheet'
+import { exportXlsxDocument } from '../features/documents'
+import {
+  toErrorPresentation,
+  type ErrorPresentation,
+} from '../lib/api-client'
 
 const route = useRoute()
 const router = useRouter()
 const authenticationEnabled = import.meta.env.VITE_DISABLE_AUTH !== 'true'
 const documentTitle = ref('')
+const exporting = ref(false)
+const exportError = ref<ErrorPresentation | null>(null)
 const documentId = computed(() => {
   const value = route.params.documentId
   return typeof value === 'string' ? value : ''
@@ -20,11 +28,42 @@ const shareToken = computed(() => {
 
 watch(documentId, () => {
   documentTitle.value = ''
+  exportError.value = null
 })
 
 const handleLogout = async (): Promise<void> => {
   await logout()
   await router.replace('/login')
+}
+
+const handleExport = async (): Promise<void> => {
+  if (exporting.value || !documentId.value || !documentTitle.value) return
+
+  exporting.value = true
+  exportError.value = null
+
+  try {
+    const file = await exportXlsxDocument(
+      documentId.value,
+      documentTitle.value,
+      shareToken.value,
+    )
+    const url = URL.createObjectURL(file.blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = file.fileName
+    document.body.append(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  } catch (error) {
+    exportError.value = toErrorPresentation(error, {
+      title: '导出失败',
+      message: '暂时无法生成 XLSX 文件，请稍后重试。',
+    })
+  } finally {
+    exporting.value = false
+  }
 }
 </script>
 
@@ -39,8 +78,21 @@ const handleLogout = async (): Promise<void> => {
         文档：{{ documentTitle || '加载中…' }}
       </span>
       <span class="sheet-page__user">{{ currentUser?.displayName }}</span>
+      <button
+        type="button"
+        :disabled="exporting || !documentTitle"
+        @click="handleExport"
+      >
+        {{ exporting ? '导出中…' : '导出 XLSX' }}
+      </button>
       <button type="button" @click="handleLogout">退出</button>
     </header>
+
+    <AppErrorAlert
+      v-if="exportError"
+      class="sheet-page__error"
+      :presentation="exportError"
+    />
 
     <StandaloneSpreadsheet
       :key="`${documentId}:${shareToken ?? ''}`"
@@ -104,6 +156,15 @@ const handleLogout = async (): Promise<void> => {
   color: #334155;
   background: #fff;
   cursor: pointer;
+}
+
+.sheet-page__header button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.sheet-page__error {
+  margin: 0 0.5rem 0.5rem;
 }
 
 .sheet-page__spreadsheet {

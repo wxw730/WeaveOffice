@@ -44,6 +44,11 @@ export interface SpreadsheetImportResponse {
   import: SpreadsheetImportSummary
 }
 
+export interface SpreadsheetExportFile {
+  blob: Blob
+  fileName: string
+}
+
 interface DocumentListResponse {
   documents: DocumentSummary[]
 }
@@ -187,6 +192,46 @@ export async function importXlsxDocument(
   }
 
   return (await response.json()) as SpreadsheetImportResponse
+}
+
+function readDownloadFileName(
+  response: Response,
+  fallbackTitle: string,
+): string {
+  const disposition = response.headers.get('content-disposition') ?? ''
+  const encodedName = /filename\*=UTF-8''([^;]+)/iu.exec(disposition)?.[1]
+
+  if (encodedName) {
+    try {
+      return decodeURIComponent(encodedName)
+    } catch {
+      // Fall back to the current document title.
+    }
+  }
+
+  return `${fallbackTitle || 'WeaveOffice'}.xlsx`
+}
+
+export async function exportXlsxDocument(
+  collaborationKey: string,
+  title: string,
+  shareToken?: string,
+): Promise<SpreadsheetExportFile> {
+  const query = shareToken
+    ? `?shareToken=${encodeURIComponent(shareToken)}`
+    : ''
+  const response = await requestApi(
+    `/api/v1/documents/${encodeURIComponent(collaborationKey)}/export/xlsx${query}`,
+  )
+
+  if (!response.ok) {
+    throw await readApiError(response)
+  }
+
+  return {
+    blob: await response.blob(),
+    fileName: readDownloadFileName(response, title),
+  }
 }
 
 export async function renameDocument(

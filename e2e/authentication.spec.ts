@@ -146,6 +146,29 @@ test('login cookie protects the document route and authenticates WebSocket acces
     )
     .toBe('=B2*C2')
 
+  const downloadPromise = page.waitForEvent('download')
+  await page.getByRole('button', { name: '导出 XLSX' }).click()
+  const download = await downloadPromise
+  expect(download.suggestedFilename()).toBe(`${importTitle}.xlsx`)
+  const downloadStream = await download.createReadStream()
+  if (!downloadStream) {
+    throw new Error('The exported XLSX download stream is unavailable.')
+  }
+  const chunks: Buffer[] = []
+  for await (const chunk of downloadStream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+  }
+  const downloadedWorkbook = new ExcelJS.Workbook()
+  const downloadedBuffer = Buffer.concat(chunks)
+  const downloadedArrayBuffer = new ArrayBuffer(downloadedBuffer.byteLength)
+  new Uint8Array(downloadedArrayBuffer).set(downloadedBuffer)
+  await downloadedWorkbook.xlsx.load(downloadedArrayBuffer)
+  expect(downloadedWorkbook.worksheets[0]?.name).toBe('导入数据')
+  expect(downloadedWorkbook.worksheets[0]?.getCell('B2').value).toBe(9)
+  expect(downloadedWorkbook.worksheets[0]?.getCell('D2').formula).toBe(
+    'B2*C2',
+  )
+
   await page.getByRole('link', { name: '首页' }).click()
   const importedDocument = page
     .locator('.document-card')
