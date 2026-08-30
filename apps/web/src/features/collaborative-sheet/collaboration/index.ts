@@ -35,6 +35,9 @@ export {
 } from './local-collaborative-workbook'
 export {
   createWebsocketCollaborationSession,
+  INITIAL_CONNECTION_TIMEOUT_MS,
+  INITIAL_SYNC_TIMEOUT_MS,
+  type CollaborationInitialSyncStatus,
   type CreateWebsocketCollaborationSessionOptions,
   type WebsocketCollaborationSession,
 } from './websocket-collaboration-session'

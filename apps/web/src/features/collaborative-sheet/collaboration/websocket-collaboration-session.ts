@@ -16,7 +16,10 @@ import {
   type CollaborationUserIdentity,
 } from './collaboration-awareness'
 
-const INITIAL_SYNC_TIMEOUT_MS = 10_000
+export const INITIAL_CONNECTION_TIMEOUT_MS = 10_000
+export const INITIAL_SYNC_TIMEOUT_MS = 60_000
+
+export type CollaborationInitialSyncStatus = 'connecting' | 'syncing'
 
 export interface WebsocketCollaborationSession {
   readonly documentId: string
@@ -36,6 +39,7 @@ export interface CreateWebsocketCollaborationSessionOptions {
   serverUrl?: string
   shareToken?: string
   signal?: AbortSignal
+  onInitialSyncStatus?(status: CollaborationInitialSyncStatus): void
 }
 
 function getDefaultServerUrl(): string {
@@ -52,20 +56,45 @@ function getDefaultServerUrl(): string {
 function waitForInitialSync(
   provider: WebsocketProvider,
   signal?: AbortSignal,
+  onStatusChange?: (status: CollaborationInitialSyncStatus) => void,
 ): Promise<void> {
   if (provider.synced) {
     return Promise.resolve()
   }
 
   return new Promise((resolve, reject) => {
-    const timeoutId = window.setTimeout(() => {
-      cleanup()
-      reject(
-        new Error(
-          `连接协作服务器超时（${INITIAL_SYNC_TIMEOUT_MS / 1000} 秒）。请确认协作服务器已启动。`,
-        ),
-      )
-    }, INITIAL_SYNC_TIMEOUT_MS)
+    let connectionTimeoutId: number | undefined
+    let syncTimeoutId: number | undefined
+
+    const startSyncTimeout = (): void => {
+      if (connectionTimeoutId !== undefined) {
+        window.clearTimeout(connectionTimeoutId)
+        connectionTimeoutId = undefined
+      }
+
+      onStatusChange?.('syncing')
+
+      if (syncTimeoutId !== undefined) {
+        return
+      }
+
+      syncTimeoutId = window.setTimeout(() => {
+        cleanup()
+        reject(
+          new Error(
+            `协作服务已连接，但文档数据同步超时（${INITIAL_SYNC_TIMEOUT_MS / 1000} 秒）。文档数据较大或网络较慢，请稍后重试。`,
+          ),
+        )
+      }, INITIAL_SYNC_TIMEOUT_MS)
+    }
+
+    const handleStatus = (event: {
+      status: 'connecting' | 'connected' | 'disconnected'
+    }): void => {
+      if (event.status === 'connected') {
+        startSyncTimeout()
+      }
+    }
 
     const handleSync = (synced: boolean): void => {
       if (!synced) {
@@ -82,16 +111,37 @@ function waitForInitialSync(
     }
 
     const cleanup = (): void => {
-      window.clearTimeout(timeoutId)
+      if (connectionTimeoutId !== undefined) {
+        window.clearTimeout(connectionTimeoutId)
+      }
+      if (syncTimeoutId !== undefined) {
+        window.clearTimeout(syncTimeoutId)
+      }
       provider.off('sync', handleSync)
+      provider.off('status', handleStatus)
       signal?.removeEventListener('abort', handleAbort)
     }
 
     provider.on('sync', handleSync)
+    provider.on('status', handleStatus)
     signal?.addEventListener('abort', handleAbort, { once: true })
 
     if (signal?.aborted) {
       handleAbort()
+    } else if (provider.synced) {
+      handleSync(true)
+    } else if (provider.wsconnected) {
+      startSyncTimeout()
+    } else {
+      onStatusChange?.('connecting')
+      connectionTimeoutId = window.setTimeout(() => {
+        cleanup()
+        reject(
+          new Error(
+            `连接协作服务器超时（${INITIAL_CONNECTION_TIMEOUT_MS / 1000} 秒）。请检查网络和协作服务状态。`,
+          ),
+        )
+      }, INITIAL_CONNECTION_TIMEOUT_MS)
     }
   })
 }
@@ -114,7 +164,11 @@ export async function createWebsocketCollaborationSession(
   const awareness = createCollaborationAwareness(provider, options.user)
 
   try {
-    await waitForInitialSync(provider, options.signal)
+    await waitForInitialSync(
+      provider,
+      options.signal,
+      options.onInitialSyncStatus,
+    )
 
     const workbook = createLocalCollaborativeWorkbook(undefined, document)
 
@@ -148,7 +202,11 @@ export async function createWebsocketCollaborationSession(
           )
         }
 
-        return waitForInitialSync(provider, options.signal)
+        return waitForInitialSync(
+          provider,
+          options.signal,
+          options.onInitialSyncStatus,
+        )
       },
       destroy() {
         if (destroyed) {

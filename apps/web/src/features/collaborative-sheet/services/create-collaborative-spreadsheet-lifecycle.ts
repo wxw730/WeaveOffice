@@ -2,6 +2,7 @@ import type { IWorkbookData } from '@univerjs/core'
 
 import type {
   CollaborationAwarenessSnapshot,
+  CollaborationInitialSyncStatus,
   CollaborationUserIdentity,
   CreateWebsocketCollaborationSessionOptions,
   WebsocketCollaborationSession,
@@ -29,11 +30,18 @@ export interface CreateCollaborativeSpreadsheetLifecycleOptions {
   initialWorkbookData: IWorkbookData
   factories: CollaborativeSpreadsheetLifecycleFactories
   onAwarenessChange(snapshot: CollaborationAwarenessSnapshot): void
+  onInitializationStatus?(
+    status: CollaborativeSpreadsheetInitializationStatus,
+  ): void
   readOnly?: boolean
   shareToken?: string
   user?: CollaborationUserIdentity
   signal?: AbortSignal
 }
+
+export type CollaborativeSpreadsheetInitializationStatus =
+  | CollaborationInitialSyncStatus
+  | 'preparing-editor'
 
 export interface CollaborativeSpreadsheetLifecycle {
   readonly documentId: string
@@ -77,15 +85,18 @@ export async function createCollaborativeSpreadsheetLifecycle(
 
   try {
     options.signal?.throwIfAborted()
+    options.onInitializationStatus?.('connecting')
     collaborationSession =
       await options.factories.createCollaborationSession({
         documentId: options.documentId,
         initialWorkbookData: options.initialWorkbookData,
+        onInitialSyncStatus: options.onInitializationStatus,
         signal: options.signal,
         shareToken: options.shareToken,
         user: options.user,
       })
     options.signal?.throwIfAborted()
+    options.onInitializationStatus?.('preparing-editor')
 
     unsubscribeAwareness = collaborationSession.awareness.subscribe(
       options.onAwarenessChange,

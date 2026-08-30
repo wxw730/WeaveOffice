@@ -203,6 +203,29 @@ async function verifyReadonlyOptionForwarding(): Promise<void> {
   lifecycle.dispose()
 }
 
+async function verifyInitializationStatusForwarding(): Promise<void> {
+  const events: string[] = []
+  const statuses: string[] = []
+  const factories: CollaborativeSpreadsheetLifecycleFactories = {
+    async createCollaborationSession(options) {
+      options.onInitialSyncStatus?.('syncing')
+      return createFakeCollaborationSession(events)
+    },
+    async createSpreadsheetSession() {
+      return createFakeSpreadsheetSession(events)
+    },
+  }
+  const lifecycle = await createCollaborativeSpreadsheetLifecycle({
+    ...createOptions(factories, events),
+    onInitializationStatus(status) {
+      statuses.push(status)
+    },
+  })
+
+  assert.deepEqual(statuses, ['connecting', 'syncing', 'preparing-editor'])
+  lifecycle.dispose()
+}
+
 async function verifyFailedSpreadsheetInitialization(): Promise<void> {
   const events: string[] = []
   const initializationError = new Error('spreadsheet initialization failed')
@@ -297,6 +320,7 @@ async function verifyAbortDuringSpreadsheetInitialization(): Promise<void> {
 
 await verifySuccessfulLifecycle()
 await verifyReadonlyOptionForwarding()
+await verifyInitializationStatusForwarding()
 await verifyFailedSpreadsheetInitialization()
 await verifyAbortDuringCollaborationInitialization()
 await verifyAbortDuringSpreadsheetInitialization()

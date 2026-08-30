@@ -21,6 +21,7 @@ import { createDemoWorkbook } from '../data/demo-workbook'
 import {
   createCollaborativeSpreadsheetLifecycle,
   type CollaborativeSpreadsheetLifecycle,
+  type CollaborativeSpreadsheetInitializationStatus,
 } from '../services/create-collaborative-spreadsheet-lifecycle'
 import { createStandaloneSpreadsheet } from '../services/create-standalone-spreadsheet'
 import '../styles/univer.css'
@@ -37,8 +38,31 @@ const emit = defineEmits<{
 
 const container = ref<HTMLDivElement | null>(null)
 const initializationError = ref<ErrorPresentation | null>(null)
+const initializationStatus = ref<CollaborativeSpreadsheetInitializationStatus>(
+  'connecting',
+)
+const initialized = ref(false)
 const documentRole = ref<DocumentMemberRole | null>(null)
 const isReadOnly = computed(() => documentRole.value === 'viewer')
+const initializationMessage = computed(() => {
+  switch (initializationStatus.value) {
+    case 'syncing':
+      return {
+        detail: '较大的文档可能需要更长时间，请保持页面打开。',
+        title: '协作服务已连接，正在同步文档数据…',
+      }
+    case 'preparing-editor':
+      return {
+        detail: '文档数据已就绪，正在创建表格视图。',
+        title: '正在初始化表格编辑器…',
+      }
+    default:
+      return {
+        detail: '正在建立实时协作连接。',
+        title: '正在连接协作服务…',
+      }
+  }
+})
 
 let lifecycle: CollaborativeSpreadsheetLifecycle | null = null
 let stopped = false
@@ -164,6 +188,9 @@ onMounted(async () => {
       onAwarenessChange(snapshot) {
         emit('awareness-change', snapshot)
       },
+      onInitializationStatus(status) {
+        initializationStatus.value = status
+      },
       readOnly: isReadOnly.value,
       shareToken: props.shareToken,
       signal: initializationController.signal,
@@ -176,6 +203,7 @@ onMounted(async () => {
     }
 
     lifecycle = createdLifecycle
+    initialized.value = true
     if (import.meta.env.VITE_ENABLE_E2E_DRIVER === 'true') {
       window.__COLLABORATIVE_SHEET_E2E__ = createdLifecycle.testDriver
     }
@@ -191,14 +219,20 @@ onMounted(async () => {
       return
     }
 
-    const isCollaborationTimeout =
+    const isConnectionTimeout =
       error instanceof Error && error.message.includes('连接协作服务器超时')
+    const isSynchronizationTimeout =
+      error instanceof Error && error.message.includes('文档数据同步超时')
     const collaborationMessage =
-      isCollaborationTimeout
+      isConnectionTimeout || isSynchronizationTimeout
         ? error.message
         : '加载文档时发生错误，请稍后重试。'
     initializationError.value = toErrorPresentation(error, {
-      title: isCollaborationTimeout ? '协作服务连接失败' : '文档加载失败',
+      title: isConnectionTimeout
+        ? '协作服务连接失败'
+        : isSynchronizationTimeout
+          ? '文档同步超时'
+          : '文档加载失败',
       message: collaborationMessage,
     })
   }
@@ -226,6 +260,16 @@ onBeforeUnmount(() => {
       @paste.capture="stopReadOnlyInteraction"
       @pointerdown.capture="handleReadOnlyPointerDown"
     />
+    <div
+      v-if="!initialized && !initializationError"
+      class="standalone-spreadsheet__loading"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="standalone-spreadsheet__loading-spinner" aria-hidden="true" />
+      <strong>{{ initializationMessage.title }}</strong>
+      <span>{{ initializationMessage.detail }}</span>
+    </div>
     <div
       v-if="initializationError"
       class="standalone-spreadsheet__error"
@@ -269,6 +313,49 @@ onBeforeUnmount(() => {
 
 .standalone-spreadsheet__host :deep(.univer-bg-gray-50[role='tablist']) {
   background-color: #fff;
+}
+
+.standalone-spreadsheet__loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 0.55rem;
+  background: #fff;
+  color: var(--el-text-color-regular);
+  text-align: center;
+}
+
+.standalone-spreadsheet__loading strong {
+  font-size: 0.95rem;
+}
+
+.standalone-spreadsheet__loading > span:last-child {
+  color: var(--el-text-color-secondary);
+  font-size: 0.8rem;
+}
+
+.standalone-spreadsheet__loading-spinner {
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 2px solid var(--el-border-color-light);
+  border-top-color: var(--el-color-primary);
+  border-radius: 50%;
+  animation: standalone-spreadsheet-loading 0.8s linear infinite;
+}
+
+@keyframes standalone-spreadsheet-loading {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .standalone-spreadsheet__loading-spinner {
+    animation: none;
+  }
 }
 
 .standalone-spreadsheet__error {
