@@ -35,6 +35,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
   await expect(page).toHaveURL(/\/login\?redirect=/)
   await expect(page.getByRole('heading', { name: '登录' })).toBeVisible()
 
+  await page.getByLabel('邮箱').fill('local@weaveoffice.dev')
   await page.getByLabel('密码').fill('wrong-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('登录失败')

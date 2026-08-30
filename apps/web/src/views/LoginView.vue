@@ -13,7 +13,7 @@ const route = useRoute()
 const router = useRouter()
 const mode = ref<'login' | 'register'>('login')
 const displayName = ref('')
-const email = ref('local@weaveoffice.dev')
+const email = ref('')
 const password = ref('')
 const submitting = ref(false)
 const errorPresentation = ref<ErrorPresentation | null>(null)
@@ -57,9 +57,6 @@ const submit = async (): Promise<void> => {
     <form class="login-card" @submit.prevent="submit">
       <p class="login-card__eyebrow">WeaveOffice</p>
       <h1>{{ title }}</h1>
-      <p class="login-card__summary">
-        登录后才能进入受保护的实时协作文档。
-      </p>
 
       <label v-if="mode === 'register'">
         显示名称
@@ -91,10 +88,6 @@ const submit = async (): Promise<void> => {
       <button class="login-card__switch" type="button" @click="switchMode">
         {{ mode === 'login' ? '没有账号？创建一个' : '已有账号？返回登录' }}
       </button>
-
-      <p class="login-card__hint">
-        本地开发账号：local@weaveoffice.dev
-      </p>
     </form>
   </main>
 </template>
@@ -122,8 +115,6 @@ const submit = async (): Promise<void> => {
 }
 
 .login-card__eyebrow,
-.login-card__summary,
-.login-card__hint,
 .login-card h1 {
   margin: 0;
 }
@@ -134,12 +125,6 @@ const submit = async (): Promise<void> => {
   font-weight: 800;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-}
-
-.login-card__summary,
-.login-card__hint {
-  color: #64748b;
-  line-height: 1.6;
 }
 
 .login-card label {
@@ -189,8 +174,4 @@ const submit = async (): Promise<void> => {
   background: transparent;
 }
 
-.login-card__hint {
-  font-size: 0.8rem;
-  text-align: center;
-}
 </style>
