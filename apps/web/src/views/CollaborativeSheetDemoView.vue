@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElButton } from 'element-plus'
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import 'element-plus/es/components/base/style/css'
@@ -8,9 +8,9 @@ import 'element-plus/es/components/button/style/css'
 
 import AppErrorAlert from '../components/AppErrorAlert.vue'
 import { currentUser, logout } from '../features/auth'
-import { StandaloneSpreadsheet } from '../features/collaborative-sheet'
 import type { CollaborationAwarenessSnapshot } from '../features/collaborative-sheet/collaboration'
 import CollaborationPresenceBar from '../features/collaborative-sheet/components/CollaborationPresenceBar.vue'
+import SpreadsheetLoadingState from '../features/collaborative-sheet/components/SpreadsheetLoadingState.vue'
 import { exportXlsxDocument } from '../features/documents'
 import {
   toErrorPresentation,
@@ -19,6 +19,14 @@ import {
 
 const route = useRoute()
 const router = useRouter()
+const StandaloneSpreadsheet = defineAsyncComponent({
+  loader: () =>
+    import(
+      '../features/collaborative-sheet/components/StandaloneSpreadsheet.vue'
+    ),
+  loadingComponent: SpreadsheetLoadingState,
+  delay: 0,
+})
 const authenticationEnabled = import.meta.env.VITE_DISABLE_AUTH !== 'true'
 const documentTitle = ref('')
 const exporting = ref(false)
