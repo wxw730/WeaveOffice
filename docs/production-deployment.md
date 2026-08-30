@@ -143,6 +143,17 @@ sudo nginx -t
 sudo systemctl reload nginx
 ```
 
+配置模板会为 JavaScript、CSS、JSON、SVG 等文本资源启用 gzip。部署后可选择一个实际构建出的
+带哈希静态文件，确认响应包含 `Content-Encoding: gzip`：
+
+```bash
+curl --head \
+  --header 'Accept-Encoding: gzip' \
+  https://office.example.com/assets/StandaloneSpreadsheet-构建哈希.js
+```
+
+该 gzip 配置只作用于普通 HTTP 响应，不压缩 Yjs WebSocket 同步消息。
+
 签发证书并启用 HTTPS 重定向：
 
 ```bash
