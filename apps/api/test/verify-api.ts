@@ -10,6 +10,7 @@ import { readDatabaseConfig } from '@weaveoffice/database'
 
 import {
   parseApiServerPort,
+  parseSecureCookies,
   readApiServerRuntimeConfig,
 } from '../src/config.js'
 import { createApiServer } from '../src/routes/index.js'
@@ -26,10 +27,21 @@ async function verify(): Promise<void> {
   assert.deepEqual(readApiServerRuntimeConfig({}), {
     host: '0.0.0.0',
     port: 3000,
+    secureCookies: false,
   })
   assert.deepEqual(
-    readApiServerRuntimeConfig({ API_HOST: ' 127.0.0.1 ', API_PORT: '0' }),
-    { host: '127.0.0.1', port: 0 },
+    readApiServerRuntimeConfig({
+      API_HOST: ' 127.0.0.1 ',
+      API_PORT: '0',
+      NODE_ENV: 'production',
+    }),
+    { host: '127.0.0.1', port: 0, secureCookies: true },
+  )
+  assert.equal(parseSecureCookies(' false ', 'production'), false)
+  assert.equal(parseSecureCookies('TRUE', 'development'), true)
+  assert.throws(
+    () => parseSecureCookies('yes', 'production'),
+    /SESSION_COOKIE_SECURE/,
   )
   assert.throws(() => parseApiServerPort('-1'), /between 0 and 65535/)
   assert.throws(() => parseApiServerPort('65536'), /between 0 and 65535/)

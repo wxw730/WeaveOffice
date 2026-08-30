@@ -4,6 +4,28 @@ export const DEFAULT_API_PORT = 3000
 export interface ApiServerRuntimeConfig {
   host: string
   port: number
+  secureCookies: boolean
+}
+
+export function parseSecureCookies(
+  configuredValue: string | undefined,
+  nodeEnvironment: string | undefined,
+): boolean {
+  if (configuredValue === undefined || configuredValue.trim() === '') {
+    return nodeEnvironment === 'production'
+  }
+
+  const normalizedValue = configuredValue.trim().toLowerCase()
+
+  if (normalizedValue === 'true') {
+    return true
+  }
+
+  if (normalizedValue === 'false') {
+    return false
+  }
+
+  throw new TypeError('SESSION_COOKIE_SECURE must be either true or false.')
 }
 
 export function parseApiServerPort(configuredPort: string | undefined): number {
@@ -24,5 +46,9 @@ export function readApiServerRuntimeConfig(
   return {
     host,
     port: parseApiServerPort(environment.API_PORT),
+    secureCookies: parseSecureCookies(
+      environment.SESSION_COOKIE_SECURE,
+      environment.NODE_ENV,
+    ),
   }
 }

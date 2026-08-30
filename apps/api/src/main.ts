@@ -34,7 +34,7 @@ async function startFromCommandLine(): Promise<void> {
     spreadsheetImporter,
     spreadsheetExporter,
     logger: true,
-    secureCookies: process.env.NODE_ENV === 'production',
+    secureCookies: config.secureCookies,
   })
 
   try {

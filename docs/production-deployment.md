@@ -29,6 +29,11 @@ Fastify API + Collaboration Service
 生产环境必须使用域名和 HTTPS。API 在 `NODE_ENV=production` 时签发带 `Secure` 属性的会话
 Cookie；通过公网 IP 的 HTTP 页面测试时，浏览器不会发送该 Cookie。
 
+如果暂时只有公网 IP，可以先部署 HTTP 测试环境：将 `SESSION_COOKIE_SECURE` 设为 `false`，
+前端构建变量改成 `ws://公网IP/collaboration`，Nginx 的 `server_name` 改成公网 IP。HTTP 会明文
+传输登录凭据和文档数据，只适合临时验收；取得域名后必须切换 HTTPS/WSS，并把该变量恢复为
+`true`。
+
 ## 2. 创建系统用户和目录
 
 ```bash
