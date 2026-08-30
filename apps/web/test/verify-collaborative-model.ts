@@ -9,6 +9,7 @@ import {
 } from '../src/features/collaborative-sheet/collaboration/local-collaborative-workbook'
 import { createCollaborativeUndoManager } from '../src/features/collaborative-sheet/collaboration/collaborative-undo-manager'
 import { toCollaborativeCellData } from '../src/features/collaborative-sheet/collaboration/collaborative-cell-data'
+import { createUuidV4 } from '../src/features/collaborative-sheet/collaboration/random-uuid.js'
 
 const initialWorkbook: IWorkbookData = {
   id: 'model-verification',
@@ -48,6 +49,42 @@ const completeCellStyle: IStyleData = {
     l: { s: 1, cl: { rgb: '#4472C4' } },
   },
   n: { pattern: '¥#,##0.00' },
+}
+
+function verifyHttpCompatibleUuidGeneration(): void {
+  const uuid = createUuidV4((bytes) => {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = index
+    }
+  })
+
+  assert.equal(uuid, '00010203-0405-4607-8809-0a0b0c0d0e0f')
+}
+
+function verifyMetadataOnlyInitializationRecovery(): void {
+  const document = new Y.Doc()
+  const collaborationMeta = document.getMap<unknown>('collaborationMeta')
+  const workbookMeta = document.getMap<unknown>('workbookMeta')
+
+  document.transact(() => {
+    collaborationMeta.set(
+      'schemaVersion',
+      CURRENT_COLLABORATION_SCHEMA_VERSION,
+    )
+    workbookMeta.set('id', initialWorkbook.id)
+    workbookMeta.set('name', initialWorkbook.name)
+  }, 'simulate-incomplete-http-initialization')
+
+  const workbook = createLocalCollaborativeWorkbook(undefined, document)
+  assert.equal(workbook.isInitialized(), false)
+
+  workbook.initialize(initialWorkbook)
+
+  assert.equal(workbook.isInitialized(), true)
+  assert.equal(workbook.getSheet('sheet-1')?.rowOrder.length, 3)
+  assert.equal(workbook.getSheet('sheet-1')?.columnOrder.length, 3)
+  assert.equal(workbook.getSheet('sheet-1')?.getCell(1, 1)?.v, 6)
+  workbook.destroy()
 }
 
 function verifyStyleIdMaterialization(): void {
@@ -918,6 +955,8 @@ function verifyRemoteOnlyChangesCannotBeUndone(): void {
   peerWorkbook.destroy()
 }
 
+verifyHttpCompatibleUuidGeneration()
+verifyMetadataOnlyInitializationRecovery()
 verifyStyleIdMaterialization()
 verifyCompleteCellStyleConvergence()
 verifyNewSchema()
@@ -933,5 +972,5 @@ verifyConcurrentWorksheetOrderConvergence()
 verifyCollaborativeUndoRedoIsolation()
 verifyRemoteOnlyChangesCannotBeUndone()
 console.log(
-  'Collaborative model verification passed: stable IDs, complete cell styles, fixed and automatic row dimensions, formula normalization, merge and freeze migration, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
+  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, complete cell styles, fixed and automatic row dimensions, formula normalization, merge and freeze migration, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
 )

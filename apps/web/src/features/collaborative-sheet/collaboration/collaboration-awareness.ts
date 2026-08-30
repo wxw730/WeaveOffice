@@ -1,6 +1,8 @@
 import type { IRange } from '@univerjs/core'
 import type { WebsocketProvider } from 'y-websocket'
 
+import { createUuidV4 } from './random-uuid.js'
+
 const USER_COLORS = [
   '#2563EB',
   '#DC2626',
@@ -194,7 +196,7 @@ function createLocalUser(
   identity?: CollaborationUserIdentity,
 ): CollaborationUser {
   const shortId = clientId.toString(36).slice(-4).toUpperCase()
-  const id = identity?.id || crypto.randomUUID()
+  const id = identity?.id || createUuidV4()
   const authenticatedName = identity?.name.trim().slice(0, 40)
 
   return {

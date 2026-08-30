@@ -18,6 +18,7 @@ import {
   isCollaborativeCellDataEqual,
   toCollaborativeCellData,
 } from './collaborative-cell-data'
+import { createUuidV4 } from './random-uuid.js'
 import type {
   CollaborativeCellData,
   CollaborativeCellUpdate,
@@ -230,7 +231,7 @@ function assertDimensionRemoval(
 function createDimensionIds(kind: 'row' | 'column', count: number): string[] {
   return Array.from(
     { length: count },
-    () => `${kind}-${globalThis.crypto.randomUUID()}`,
+    () => `${kind}-${createUuidV4()}`,
   )
 }
 
@@ -822,15 +823,23 @@ export class LocalCollaborativeWorkbook {
   }
 
   initialize(workbookData: IWorkbookData): void {
-    if (
-      this.workbookMeta.size > 0 ||
-      this.sheets.size > 0 ||
-      this.sheetOrder.length > 0
-    ) {
+    if (this.isInitialized()) {
       throw new Error('Collaborative workbook has already been initialized.')
     }
 
+    if (this.sheets.size > 0 || this.sheetOrder.length > 0) {
+      throw new Error(
+        'Collaborative workbook is incomplete and contains sheet data that cannot be repaired automatically.',
+      )
+    }
+
     this.document.transact(() => {
+      // An HTTP page cannot use crypto.randomUUID(). Older deployments could
+      // therefore persist only these metadata maps before initialization
+      // failed. Clearing metadata-only state is safe because no sheet or cell
+      // data exists yet, and lets the document initialize normally.
+      this.collaborationMeta.clear()
+      this.workbookMeta.clear()
       this.collaborationMeta.set(
         SCHEMA_VERSION_KEY,
         CURRENT_COLLABORATION_SCHEMA_VERSION,
@@ -884,11 +893,7 @@ export class LocalCollaborativeWorkbook {
   }
 
   isInitialized(): boolean {
-    return (
-      this.workbookMeta.size > 0 ||
-      this.sheets.size > 0 ||
-      this.sheetOrder.length > 0
-    )
+    return this.workbookMeta.size > 0 && this.sheets.size > 0
   }
 
   toWorkbookData(): IWorkbookData {
