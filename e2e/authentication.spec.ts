@@ -50,6 +50,14 @@ test('login cookie protects the document route and authenticates WebSocket acces
     'data-status',
     'connected',
   )
+  await expect(
+    page
+      .locator('.sheet-page__header')
+      .getByTestId('collaboration-connection'),
+  ).toBeVisible()
+  await expect(
+    page.locator('.standalone-spreadsheet > .presence-bar'),
+  ).toHaveCount(0)
   await expect(page.locator('.sheet-page__document')).toHaveText(
     '文档：WeaveOffice Demo',
   )
@@ -82,15 +90,29 @@ test('login cookie protects the document route and authenticates WebSocket acces
 
   await page.getByRole('link', { name: '首页' }).click()
   await expect(page.getByRole('heading', { name: '我的文档' })).toBeVisible()
+  await page.route(
+    '**/api/v1/auth/me',
+    async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      await route.continue()
+    },
+    { times: 1 },
+  )
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await expect(page.getByText('登录后使用文档工作台')).toHaveCount(0)
+  await expect(page.locator('.workspace-initializing')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '我的文档' })).toBeVisible()
   const demoDocument = page
     .locator('.document-card')
     .filter({ has: page.getByRole('link', { name: 'WeaveOffice Demo' }) })
   await expect(demoDocument).toBeVisible()
-  const demoDocumentId = await demoDocument.getAttribute('data-document-id')
+  const demoDocumentId = await demoDocument
+    .locator('[data-document-id]')
+    .getAttribute('data-document-id')
   expect(demoDocumentId).toBeTruthy()
-  const stableDemoDocument = page.locator(
-    `[data-document-id="${demoDocumentId}"]`,
-  )
+  const stableDemoDocument = page.locator('.document-card').filter({
+    has: page.locator(`[data-document-id="${demoDocumentId}"]`),
+  })
   await stableDemoDocument.getByRole('button', { name: '重命名' }).click()
   await stableDemoDocument
     .getByLabel('文档名称')
@@ -147,7 +169,9 @@ test('login cookie protects the document route and authenticates WebSocket acces
     .toBe('=B2*C2')
 
   const downloadPromise = page.waitForEvent('download')
-  await page.getByRole('button', { name: '导出 XLSX' }).click()
+  const exportButton = page.getByRole('button', { name: '导出 XLSX' })
+  await expect(exportButton).toHaveClass(/el-button/)
+  await exportButton.click()
   const download = await downloadPromise
   expect(download.suggestedFilename()).toBe(`${importTitle}.xlsx`)
   const downloadStream = await download.createReadStream()
@@ -176,7 +200,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
   await expect(importedDocument).toBeVisible()
   page.once('dialog', (dialog) => dialog.accept())
   await importedDocument.getByRole('button', { name: '移到回收站' }).click()
-  await page.getByRole('button', { name: '回收站', exact: true }).click()
+  await page.getByRole('menuitem', { name: '回收站', exact: true }).click()
   const trashedImportedDocument = page
     .locator('.document-card')
     .filter({ hasText: importTitle })
@@ -186,9 +210,10 @@ test('login cookie protects the document route and authenticates WebSocket acces
     .getByRole('button', { name: '永久删除' })
     .click()
   await expect(trashedImportedDocument).toHaveCount(0)
-  await page.getByRole('button', { name: '我的文档', exact: true }).click()
+  await page.getByRole('menuitem', { name: '我的文档', exact: true }).click()
 
   const lifecycleTitle = `Browser Lifecycle ${randomUUID()}`
+  await page.getByRole('button', { name: '新建表格', exact: true }).click()
   await page.getByLabel('新建协作表格').fill(lifecycleTitle)
   await page.getByRole('button', { name: '新建并打开' }).click()
   await expect(page).toHaveURL(/\/collaborative-sheet\/[0-9a-f-]{36}$/)
@@ -211,13 +236,13 @@ test('login cookie protects the document route and authenticates WebSocket acces
     .locator('.document-card')
     .filter({ has: page.getByRole('link', { name: lifecycleTitle, exact: true }) })
   await expect(lifecycleDocument).toBeVisible()
-  const lifecycleDocumentId = await lifecycleDocument.getAttribute(
-    'data-document-id',
-  )
+  const lifecycleDocumentId = await lifecycleDocument
+    .locator('[data-document-id]')
+    .getAttribute('data-document-id')
   expect(lifecycleDocumentId).toBeTruthy()
-  const stableLifecycleDocument = page.locator(
-    `[data-document-id="${lifecycleDocumentId}"]`,
-  )
+  const stableLifecycleDocument = page.locator('.document-card').filter({
+    has: page.locator(`[data-document-id="${lifecycleDocumentId}"]`),
+  })
 
   loadEnvFile('.env')
   const memberDatabase = createPostgresDatabase(readDatabaseConfig())
@@ -262,8 +287,11 @@ test('login cookie protects the document route and authenticates WebSocket acces
     ])
     const memberPage = await memberContext.newPage()
     await memberPage.goto('/')
-    const memberDocument = memberPage
-      .locator(`[data-document-id="${lifecycleDocumentId}"]`)
+    await memberPage.getByRole('menuitem', { name: '我参与的', exact: true }).click()
+    await expect(memberPage.getByRole('heading', { name: '我参与的' })).toBeVisible()
+    const memberDocument = memberPage.locator('.document-card').filter({
+      has: memberPage.locator(`[data-document-id="${lifecycleDocumentId}"]`),
+    })
     await expect(memberDocument).toContainText(lifecycleTitle)
     await expect(memberDocument).toContainText('只读')
 
@@ -311,6 +339,14 @@ test('login cookie protects the document route and authenticates WebSocket acces
     await expect(readonlyStatus).toBeVisible()
     const startTab = memberPage.getByText('开始', { exact: true })
     await expect(startTab).toBeVisible()
+    await expect
+      .poll(() =>
+        startTab.evaluate((element) => {
+          const tablist = element.closest('[role="tablist"]')
+          return tablist ? getComputedStyle(tablist).backgroundColor : ''
+        }),
+      )
+      .toBe('rgb(255, 255, 255)')
     await expect
       .poll(() =>
         startTab.evaluate(
@@ -531,6 +567,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
 
   await page.goto(lifecyclePath)
   const accessError = page.getByRole('alert')
+  await expect(accessError.locator('.el-result')).toBeVisible()
   await expect(accessError).toContainText('无法打开文档')
   await expect(accessError).toContainText(
     '文档已被删除、移入回收站，或你没有访问权限。',
@@ -539,19 +576,19 @@ test('login cookie protects the document route and authenticates WebSocket acces
     'You do not have access to this document.',
   )
   await accessError.getByRole('link', { name: '返回文档列表' }).click()
-  await page.getByRole('button', { name: '回收站', exact: true }).click()
+  await page.getByRole('menuitem', { name: '回收站', exact: true }).click()
   await expect(page.getByRole('heading', { name: '回收站' })).toBeVisible()
   await expect(stableLifecycleDocument).toContainText(lifecycleTitle)
   await stableLifecycleDocument.getByRole('button', { name: '恢复' }).click()
   await expect(stableLifecycleDocument).toHaveCount(0)
 
-  await page.getByRole('button', { name: '我的文档', exact: true }).click()
+  await page.getByRole('menuitem', { name: '我的文档', exact: true }).click()
   await expect(stableLifecycleDocument).toContainText(lifecycleTitle)
   page.once('dialog', (dialog) => dialog.accept())
   await stableLifecycleDocument
     .getByRole('button', { name: '移到回收站' })
     .click()
-  await page.getByRole('button', { name: '回收站', exact: true }).click()
+  await page.getByRole('menuitem', { name: '回收站', exact: true }).click()
   await expect(stableLifecycleDocument).toContainText(lifecycleTitle)
   page.once('dialog', (dialog) => dialog.accept())
   await stableLifecycleDocument

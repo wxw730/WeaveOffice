@@ -1,10 +1,16 @@
 <script setup lang="ts">
+import { ElButton } from 'element-plus'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+
+import 'element-plus/es/components/base/style/css'
+import 'element-plus/es/components/button/style/css'
 
 import AppErrorAlert from '../components/AppErrorAlert.vue'
 import { currentUser, logout } from '../features/auth'
 import { StandaloneSpreadsheet } from '../features/collaborative-sheet'
+import type { CollaborationAwarenessSnapshot } from '../features/collaborative-sheet/collaboration'
+import CollaborationPresenceBar from '../features/collaborative-sheet/components/CollaborationPresenceBar.vue'
 import { exportXlsxDocument } from '../features/documents'
 import {
   toErrorPresentation,
@@ -17,6 +23,12 @@ const authenticationEnabled = import.meta.env.VITE_DISABLE_AUTH !== 'true'
 const documentTitle = ref('')
 const exporting = ref(false)
 const exportError = ref<ErrorPresentation | null>(null)
+const readOnly = ref(false)
+const awarenessSnapshot = ref<CollaborationAwarenessSnapshot>({
+  connections: [],
+  connectionStatus: 'connecting',
+  users: [],
+})
 const documentId = computed(() => {
   const value = route.params.documentId
   return typeof value === 'string' ? value : ''
@@ -29,6 +41,12 @@ const shareToken = computed(() => {
 watch(documentId, () => {
   documentTitle.value = ''
   exportError.value = null
+  readOnly.value = false
+  awarenessSnapshot.value = {
+    connections: [],
+    connectionStatus: 'connecting',
+    users: [],
+  }
 })
 
 const handleLogout = async (): Promise<void> => {
@@ -75,17 +93,25 @@ const handleExport = async (): Promise<void> => {
     <header v-if="authenticationEnabled" class="sheet-page__header">
       <RouterLink class="sheet-page__back" to="/">← 首页</RouterLink>
       <span class="sheet-page__document">
-        文档：{{ documentTitle || '加载中…' }}
+        {{ documentTitle || '加载中…' }}
       </span>
+      <CollaborationPresenceBar
+        class="sheet-page__presence"
+        compact
+        :read-only="readOnly"
+        :snapshot="awarenessSnapshot"
+      />
       <span class="sheet-page__user">{{ currentUser?.displayName }}</span>
-      <button
-        type="button"
+      <el-button
+        type="primary"
+        size="small"
+        :loading="exporting"
         :disabled="exporting || !documentTitle"
         @click="handleExport"
       >
         {{ exporting ? '导出中…' : '导出 XLSX' }}
-      </button>
-      <button type="button" @click="handleLogout">退出</button>
+      </el-button>
+      <el-button size="small" @click="handleLogout">退出</el-button>
     </header>
 
     <AppErrorAlert
@@ -94,12 +120,20 @@ const handleExport = async (): Promise<void> => {
       :presentation="exportError"
     />
 
+    <CollaborationPresenceBar
+      v-if="!authenticationEnabled"
+      :read-only="readOnly"
+      :snapshot="awarenessSnapshot"
+    />
+
     <StandaloneSpreadsheet
       :key="`${documentId}:${shareToken ?? ''}`"
       class="sheet-page__spreadsheet"
       :document-id="documentId"
       :share-token="shareToken"
+      @awareness-change="awarenessSnapshot = $event"
       @document-title-change="documentTitle = $event"
+      @read-only-change="readOnly = $event"
     />
   </main>
 </template>
@@ -113,7 +147,7 @@ const handleExport = async (): Promise<void> => {
   flex-direction: column;
   overflow: hidden;
   padding: 1rem;
-  background: #f5f7fb;
+  background: #fff;
 }
 
 .sheet-page--authentication {
@@ -126,6 +160,7 @@ const handleExport = async (): Promise<void> => {
   align-items: center;
   gap: 0.8rem;
   padding: 0 0.5rem 0.5rem;
+  background: #fff;
 }
 
 .sheet-page__back {
@@ -138,29 +173,20 @@ const handleExport = async (): Promise<void> => {
 }
 
 .sheet-page__document {
-  color: #64748b;
+  font-weight: 600;
+  color: #333;
   font-size: 0.85rem;
 }
 
-.sheet-page__user {
+.sheet-page__presence {
+  min-width: 0;
   margin-left: auto;
+}
+
+.sheet-page__user {
   color: #334155;
   font-weight: 700;
-}
-
-.sheet-page__header button {
-  min-height: 2rem;
-  padding: 0 0.7rem;
-  border: 1px solid #cbd5e1;
-  border-radius: 0.5rem;
-  color: #334155;
-  background: #fff;
-  cursor: pointer;
-}
-
-.sheet-page__header button:disabled {
-  cursor: wait;
-  opacity: 0.6;
+  white-space: nowrap;
 }
 
 .sheet-page__error {

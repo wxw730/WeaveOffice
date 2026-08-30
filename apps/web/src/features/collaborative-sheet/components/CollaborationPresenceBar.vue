@@ -9,6 +9,7 @@ import type {
 } from '../collaboration'
 
 const props = defineProps<{
+  compact?: boolean
   readOnly?: boolean
   snapshot: CollaborationAwarenessSnapshot
 }>()
@@ -61,7 +62,11 @@ function getUserTitle(presence: CollaborationPresence): string {
 </script>
 
 <template>
-  <aside class="presence-bar" aria-label="协作状态">
+  <aside
+    class="presence-bar"
+    :class="{ 'presence-bar--compact': compact }"
+    aria-label="协作状态"
+  >
     <div class="presence-bar__status">
       <div
         class="presence-bar__connection"
@@ -119,6 +124,14 @@ function getUserTitle(presence: CollaborationPresence): string {
   background: #ffffff;
   color: #475569;
   font-size: 0.8rem;
+}
+
+.presence-bar--compact {
+  min-height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .presence-bar__status,

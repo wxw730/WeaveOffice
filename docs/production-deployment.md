@@ -1,0 +1,186 @@
+# WeaveOffice 腾讯云单机部署
+
+本文档用于当前阶段的首版生产部署。目标结构：
+
+```text
+Internet
+  └── HTTPS / WSS :443
+        └── Nginx
+              ├── /                  -> dist/web 静态文件
+              ├── /api/*             -> 127.0.0.1:3000 Fastify API
+              └── /collaboration/*   -> 127.0.0.1:1234 Yjs WebSocket
+
+Fastify API + Collaboration Service
+  └── PostgreSQL 127.0.0.1:5432
+```
+
+首版不引入 Docker、Redis、对象存储或多实例。API、协作服务和 PostgreSQL 不向公网开放，
+腾讯云安全组只放行 SSH、HTTP 和 HTTPS。
+
+## 1. 前置条件
+
+- Ubuntu Server 24.04 LTS。
+- Node.js 24 LTS、npm 10 或更高版本。
+- PostgreSQL 18（PostgreSQL 官方仓库）或系统可用的受支持版本。
+- Nginx、Git、Certbot。
+- 已解析到服务器公网 IP 的域名，例如 `office.example.com`。
+- 腾讯云安全组入站只开放 `22`、`80`、`443`。
+
+生产环境必须使用域名和 HTTPS。API 在 `NODE_ENV=production` 时签发带 `Secure` 属性的会话
+Cookie；通过公网 IP 的 HTTP 页面测试时，浏览器不会发送该 Cookie。
+
+## 2. 创建系统用户和目录
+
+```bash
+sudo useradd --system --create-home --shell /usr/sbin/nologin weaveoffice
+sudo mkdir -p /opt/weaveoffice /etc/weaveoffice
+sudo chown -R weaveoffice:weaveoffice /opt/weaveoffice
+sudo chown root:weaveoffice /etc/weaveoffice
+sudo chmod 750 /etc/weaveoffice
+```
+
+将仓库克隆到固定目录：
+
+```bash
+sudo -u weaveoffice git clone git@github.com:wxw730/WeaveOffice.git /opt/weaveoffice/app
+cd /opt/weaveoffice/app
+sudo -u weaveoffice npm ci
+```
+
+私有仓库需要为 `weaveoffice` 用户配置只读 Deploy Key；公开仓库可以改用 HTTPS 克隆地址。
+
+## 3. 配置 PostgreSQL
+
+进入 PostgreSQL 管理终端并创建独立账号和数据库：
+
+```bash
+sudo -u postgres psql
+```
+
+```sql
+CREATE ROLE weaveoffice LOGIN PASSWORD '请替换为高强度随机密码';
+CREATE DATABASE weave_office OWNER weaveoffice;
+\q
+```
+
+PostgreSQL 仅监听 `127.0.0.1`，不要在腾讯云安全组开放 `5432`。
+
+## 4. 配置服务端环境变量
+
+复制模板：
+
+```bash
+sudo cp deploy/weaveoffice.env.example /etc/weaveoffice/weaveoffice.env
+sudo chown root:weaveoffice /etc/weaveoffice/weaveoffice.env
+sudo chmod 640 /etc/weaveoffice/weaveoffice.env
+sudo editor /etc/weaveoffice/weaveoffice.env
+```
+
+必须替换 `DATABASE_URL` 中的密码。该文件不能提交到 Git。
+
+执行迁移：
+
+```bash
+cd /opt/weaveoffice/app
+sudo -u weaveoffice /usr/bin/node \
+  --env-file=/etc/weaveoffice/weaveoffice.env \
+  --import tsx \
+  packages/database/src/migrate.ts
+```
+
+`DATABASE_URL` 中的用户名和密码需要按 URL 规则编码。例如密码中的 `@` 应写成 `%40`，避免
+连接字符串被错误拆分。
+
+## 5. 构建前端
+
+`VITE_COLLABORATION_WS_URL` 是构建时变量，必须使用最终 HTTPS 域名：
+
+```bash
+cd /opt/weaveoffice/app
+sudo -u weaveoffice env \
+  VITE_COLLABORATION_WS_URL=wss://office.example.com/collaboration \
+  npm run build
+```
+
+将 `office.example.com` 替换为真实域名。REST API 使用同域相对路径 `/api`，不需要额外配置。
+
+## 6. 安装 systemd 服务
+
+```bash
+sudo cp deploy/systemd/weaveoffice-api.service /etc/systemd/system/
+sudo cp deploy/systemd/weaveoffice-collaboration.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now weaveoffice-api weaveoffice-collaboration
+```
+
+检查状态和本机就绪探针：
+
+```bash
+sudo systemctl status weaveoffice-api weaveoffice-collaboration
+curl --fail http://127.0.0.1:3000/ready
+curl --fail http://127.0.0.1:1234/ready
+```
+
+查看日志：
+
+```bash
+sudo journalctl -u weaveoffice-api -u weaveoffice-collaboration -f
+```
+
+## 7. 配置 Nginx 和 HTTPS
+
+复制配置并替换域名：
+
+```bash
+sudo cp deploy/nginx/weaveoffice.conf.example /etc/nginx/conf.d/weaveoffice.conf
+sudo editor /etc/nginx/conf.d/weaveoffice.conf
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+签发证书并启用 HTTPS 重定向：
+
+```bash
+sudo certbot --nginx -d office.example.com --redirect
+```
+
+确认自动续期：
+
+```bash
+sudo systemctl status certbot.timer
+sudo certbot renew --dry-run
+```
+
+## 8. 上线验收
+
+```bash
+curl --fail https://office.example.com/
+curl --fail https://office.example.com/api/v1/status
+```
+
+浏览器验收：
+
+1. 注册或登录账号。
+2. 新建文档并刷新，内容仍在。
+3. 两个浏览器窗口打开同一文档，双向修改能够实时同步。
+4. 在线人数、只读权限、成员移除和分享链接正常。
+5. 上传 XLSX 后可以打开，导出 XLSX 可以下载。
+6. 暂时断网再恢复，文档最终收敛。
+
+## 9. 后续发布
+
+在服务器拉取明确的提交后执行：
+
+```bash
+cd /opt/weaveoffice/app
+sudo -u weaveoffice git pull --ff-only
+sudo -u weaveoffice npm ci
+sudo -u weaveoffice env \
+  VITE_COLLABORATION_WS_URL=wss://office.example.com/collaboration \
+  npm run build
+sudo systemctl restart weaveoffice-api weaveoffice-collaboration
+sudo systemctl reload nginx
+```
+
+数据库迁移必须在服务重启前执行。正式上线前还需要建立 PostgreSQL 定时备份，并把备份复制到
+服务器之外的位置。

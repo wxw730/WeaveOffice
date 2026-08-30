@@ -5,6 +5,8 @@ Univer OSS、Yjs 和 WebSocket 构建。
 
 后续阶段、技术选型和数据存储边界见
 [开发路线图与技术栈](docs/development-roadmap.md)。
+腾讯云首版单机上线步骤见
+[生产部署文档](docs/production-deployment.md)。
 API 错误格式、中文提示和前端兜底规则见
 [错误码与用户提示约定](docs/api-error-conventions.md)。
 

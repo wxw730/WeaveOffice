@@ -1,7 +1,47 @@
 <script setup lang="ts">
 import { MAX_XLSX_FILE_SIZE_BYTES } from '@weaveoffice/shared'
+import {
+  ElAside,
+  ElAvatar,
+  ElButton,
+  ElContainer,
+  ElDialog,
+  ElEmpty,
+  ElForm,
+  ElFormItem,
+  ElHeader,
+  ElInput,
+  ElMain,
+  ElMenu,
+  ElMenuItem,
+  ElResult,
+  ElSkeleton,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+
+import 'element-plus/es/components/base/style/css'
+import 'element-plus/es/components/aside/style/css'
+import 'element-plus/es/components/avatar/style/css'
+import 'element-plus/es/components/button/style/css'
+import 'element-plus/es/components/container/style/css'
+import 'element-plus/es/components/dialog/style/css'
+import 'element-plus/es/components/empty/style/css'
+import 'element-plus/es/components/form/style/css'
+import 'element-plus/es/components/form-item/style/css'
+import 'element-plus/es/components/header/style/css'
+import 'element-plus/es/components/input/style/css'
+import 'element-plus/es/components/main/style/css'
+import 'element-plus/es/components/menu/style/css'
+import 'element-plus/es/components/menu-item/style/css'
+import 'element-plus/es/components/result/style/css'
+import 'element-plus/es/components/skeleton/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
+import 'element-plus/es/components/tag/style/css'
 
 import AppErrorAlert from '../components/AppErrorAlert.vue'
 import { currentUser, ensureCurrentUser, logout } from '../features/auth'
@@ -23,11 +63,15 @@ import {
   type ErrorPresentation,
 } from '../lib/api-client'
 
+type DocumentView = 'owned' | 'participating' | 'trashed'
+
 const router = useRouter()
 const documents = ref<DocumentSummary[]>([])
-const currentStatus = ref<DocumentStatus>('active')
+const currentView = ref<DocumentView>('owned')
+const loadedStatus = ref<DocumentStatus | null>(null)
 const loading = ref(true)
 const creating = ref(false)
+const createDialogOpen = ref(false)
 const importing = ref(false)
 const importInput = ref<HTMLInputElement | null>(null)
 const newDocumentTitle = ref('未命名表格')
@@ -38,15 +82,73 @@ const operatingDocumentId = ref<string | null>(null)
 const memberDocument = ref<DocumentSummary | null>(null)
 const shareDocument = ref<DocumentSummary | null>(null)
 const errorPresentation = ref<ErrorPresentation | null>(null)
-const hasDocuments = computed(() => documents.value.length > 0)
-const pageTitle = computed(() =>
-  currentStatus.value === 'active' ? '我的文档' : '回收站',
+
+const currentStatus = computed<DocumentStatus>(() =>
+  currentView.value === 'trashed' ? 'trashed' : 'active',
+)
+const visibleDocuments = computed(() => {
+  if (currentView.value === 'owned') {
+    return documents.value.filter((document) => document.role === 'owner')
+  }
+
+  if (currentView.value === 'participating') {
+    return documents.value.filter((document) => document.role !== 'owner')
+  }
+
+  return documents.value
+})
+const pageTitle = computed(() => {
+  const titles: Record<DocumentView, string> = {
+    owned: '我的文档',
+    participating: '我参与的',
+    trashed: '回收站',
+  }
+
+  return titles[currentView.value]
+})
+const pageDescription = computed(() => {
+  const descriptions: Record<DocumentView, string> = {
+    owned: '管理你创建的表格，或开始一份新的协作文档。',
+    participating: '查看其他成员邀请你参与编辑或阅读的文档。',
+    trashed: '已删除的文档可以恢复，也可以永久删除。',
+  }
+
+  return descriptions[currentView.value]
+})
+const emptyState = computed(() => {
+  const messages: Record<DocumentView, { title: string; description: string }> = {
+    owned: {
+      title: '还没有自己创建的文档',
+      description: '新建一张空白表格，或从 XLSX 文件导入。',
+    },
+    participating: {
+      title: '还没有参与的文档',
+      description: '其他用户将你添加为成员后，文档会显示在这里。',
+    },
+    trashed: {
+      title: '回收站为空',
+      description: '你移入回收站的文档会暂时保留在这里。',
+    },
+  }
+
+  return messages[currentView.value]
+})
+const accountInitial = computed(
+  () => currentUser.value?.displayName.trim().charAt(0).toUpperCase() || 'W',
 )
 
 const roleLabels: Record<DocumentSummary['role'], string> = {
   owner: '所有者',
   editor: '可编辑',
   viewer: '只读',
+}
+const roleTagTypes: Record<
+  DocumentSummary['role'],
+  'primary' | 'success' | 'info'
+> = {
+  owner: 'success',
+  editor: 'primary',
+  viewer: 'info',
 }
 
 function formatUpdatedAt(value: string): string {
@@ -63,13 +165,36 @@ function presentDocumentError(error: unknown): ErrorPresentation {
   })
 }
 
-async function loadDocuments(): Promise<void> {
+function documentRowClassName(): string {
+  return 'document-card'
+}
+
+function asDocumentSummary(value: unknown): DocumentSummary {
+  return value as DocumentSummary
+}
+
+function roleLabel(value: unknown): string {
+  return roleLabels[asDocumentSummary(value).role]
+}
+
+function roleTagType(value: unknown): 'primary' | 'success' | 'info' {
+  return roleTagTypes[asDocumentSummary(value).role]
+}
+
+async function loadDocuments(force = false): Promise<void> {
+  const status = currentStatus.value
+
+  if (!force && loadedStatus.value === status) {
+    return
+  }
+
   loading.value = true
   errorPresentation.value = null
 
   try {
     const user = await ensureCurrentUser()
-    documents.value = user ? await listDocuments(currentStatus.value) : []
+    documents.value = user ? await listDocuments(status) : []
+    loadedStatus.value = status
   } catch (error) {
     errorPresentation.value = presentDocumentError(error)
   } finally {
@@ -77,16 +202,32 @@ async function loadDocuments(): Promise<void> {
   }
 }
 
-async function switchStatus(status: DocumentStatus): Promise<void> {
-  if (currentStatus.value === status || loading.value) {
+async function switchView(view: DocumentView): Promise<void> {
+  if (currentView.value === view || loading.value) {
     return
   }
 
-  currentStatus.value = status
+  const previousStatus = currentStatus.value
+  currentView.value = view
   memberDocument.value = null
   shareDocument.value = null
   cancelRename()
-  await loadDocuments()
+
+  if (previousStatus !== currentStatus.value) {
+    await loadDocuments(true)
+  }
+}
+
+function handleMenuSelect(index: string): void {
+  if (index === 'owned' || index === 'participating' || index === 'trashed') {
+    void switchView(index)
+  }
+}
+
+function openCreateDialog(): void {
+  newDocumentTitle.value = '未命名表格'
+  createDialogOpen.value = true
+  errorPresentation.value = null
 }
 
 function openMembers(document: DocumentSummary): void {
@@ -128,6 +269,7 @@ async function handleCreateDocument(): Promise<void> {
   try {
     const document = await createDocument(title)
     documents.value.unshift(document)
+    createDialogOpen.value = false
     newDocumentTitle.value = '未命名表格'
     await router.push(`/collaborative-sheet/${document.collaborationKey}`)
   } catch (error) {
@@ -300,197 +442,314 @@ onMounted(() => void loadDocuments())
 </script>
 
 <template>
-  <main class="home-page">
-    <header class="topbar">
-      <RouterLink class="brand" to="/">WeaveOffice</RouterLink>
+  <el-container class="home-page" direction="vertical">
+    <el-header class="topbar">
+      <RouterLink class="brand" to="/" aria-label="WeaveOffice 首页">
+        <span class="brand__mark" aria-hidden="true">
+          <i></i><i></i><i></i><i></i>
+        </span>
+        <span>WeaveOffice</span>
+      </RouterLink>
       <div v-if="currentUser" class="account-row">
-        <span>{{ currentUser.displayName }} · {{ currentUser.email }}</span>
-        <button type="button" @click="handleLogout">退出登录</button>
+        <el-avatar :size="34">{{ accountInitial }}</el-avatar>
+        <span class="account-row__identity">
+          <strong>{{ currentUser.displayName }}</strong>
+          <small>{{ currentUser.email }}</small>
+        </span>
+        <el-button text @click="handleLogout">退出登录</el-button>
       </div>
-    </header>
+    </el-header>
 
-    <section class="workspace">
-      <div class="workspace__heading">
-        <p class="eyebrow">Collaborative workspace</p>
-        <h1>{{ pageTitle }}</h1>
-        <p v-if="currentStatus === 'active'">
-          创建表格并通过同一个文档地址实时协作。
-        </p>
-        <p v-else>已删除的文档可以恢复，也可以永久删除。</p>
-      </div>
+    <el-container class="workspace-shell">
+      <el-aside v-if="currentUser || loading" class="sidebar" width="220px">
+        <template v-if="currentUser">
+          <p class="sidebar__label">工作空间</p>
+          <el-menu
+            class="sidebar__menu"
+            :default-active="currentView"
+            @select="handleMenuSelect"
+          >
+            <el-menu-item index="owned">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h4l2 2h5A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z" />
+              </svg>
+              <span>我的文档</span>
+            </el-menu-item>
+            <el-menu-item index="participating">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6m6-1a2.5 2.5 0 0 1 0 5m1.5 1a3 3 0 0 1 2.5 3" />
+              </svg>
+              <span>我参与的</span>
+            </el-menu-item>
+            <el-menu-item index="trashed">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" />
+              </svg>
+              <span>回收站</span>
+            </el-menu-item>
+          </el-menu>
+        </template>
+        <el-skeleton v-else class="sidebar-loading" :rows="3" animated />
+      </el-aside>
 
-      <nav v-if="currentUser" class="document-tabs" aria-label="文档视图">
-        <button
-          type="button"
-          :class="{ 'document-tabs__button--active': currentStatus === 'active' }"
-          @click="switchStatus('active')"
+      <el-main class="workspace">
+        <div class="workspace__heading">
+          <div>
+            <h1>{{ pageTitle }}</h1>
+            <p>{{ pageDescription }}</p>
+          </div>
+          <div
+            v-if="currentUser && currentView !== 'trashed'"
+            class="workspace__actions"
+          >
+            <input
+              ref="importInput"
+              class="visually-hidden"
+              type="file"
+              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              @change="handleImportFile"
+            />
+            <el-button :loading="importing" @click="selectXlsxFile">
+              {{ importing ? '导入中…' : '导入 XLSX' }}
+            </el-button>
+            <el-button type="primary" @click="openCreateDialog">
+              新建表格
+            </el-button>
+          </div>
+        </div>
+
+        <AppErrorAlert
+          v-if="errorPresentation"
+          class="workspace__error"
+          :presentation="errorPresentation"
+        />
+
+        <section v-if="currentUser" class="document-panel" aria-live="polite">
+          <div class="document-panel__summary">
+            <strong>{{ pageTitle }}</strong>
+            <span v-if="!loading">共 {{ visibleDocuments.length }} 个文档</span>
+          </div>
+
+          <el-skeleton v-if="loading" class="document-loading" :rows="5" animated />
+
+          <el-table
+            v-else-if="visibleDocuments.length > 0"
+            class="document-grid"
+            data-testid="document-list"
+            :data="visibleDocuments"
+            :row-class-name="documentRowClassName"
+            row-key="id"
+            table-layout="fixed"
+          >
+            <el-table-column label="文档名称" min-width="300">
+              <template #default="{ row: document }">
+                <div
+                  class="document-card__main"
+                  :data-document-id="document.id"
+                >
+                  <div class="document-card__icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                      <path d="M6 3h9l4 4v14H6zM15 3v5h4M9 12h7M9 16h7" />
+                    </svg>
+                  </div>
+                  <el-form
+                    v-if="editingDocumentId === document.id"
+                    class="rename-form"
+                    @submit.prevent="saveRename(asDocumentSummary(document))"
+                  >
+                    <label class="visually-hidden" :for="`rename-${document.id}`">
+                      文档名称
+                    </label>
+                    <el-input
+                      :id="`rename-${document.id}`"
+                      v-model="renameTitle"
+                      maxlength="255"
+                      autocomplete="off"
+                      aria-label="文档名称"
+                    />
+                    <el-button
+                      native-type="submit"
+                      type="primary"
+                      size="small"
+                      :loading="savingDocumentId === document.id"
+                    >
+                      保存
+                    </el-button>
+                    <el-button size="small" @click="cancelRename">取消</el-button>
+                  </el-form>
+                  <div v-else class="document-card__name">
+                    <RouterLink
+                      v-if="currentStatus === 'active'"
+                      class="document-card__title"
+                      :to="`/collaborative-sheet/${document.collaborationKey}`"
+                    >
+                      {{ document.title }}
+                    </RouterLink>
+                    <span v-else class="document-card__title">{{ document.title }}</span>
+                    <small>电子表格</small>
+                  </div>
+                </div>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="权限" width="100">
+              <template #default="{ row: document }">
+                <el-tag :type="roleTagType(document)" effect="light">
+                  {{ roleLabel(document) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+
+            <el-table-column
+              :label="currentView === 'trashed' ? '删除时间' : '最近修改'"
+              width="190"
+            >
+              <template #default="{ row: document }">
+                <time
+                  class="document-card__time"
+                  :datetime="currentView === 'trashed' ? document.trashedAt ?? document.updatedAt : document.updatedAt"
+                >
+                  {{
+                    formatUpdatedAt(
+                      currentView === 'trashed'
+                        ? document.trashedAt ?? document.updatedAt
+                        : document.updatedAt,
+                    )
+                  }}
+                </time>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="操作" width="300" align="right">
+              <template #default="{ row: document }">
+                <div class="document-card__actions">
+                  <el-button
+                    v-if="currentStatus === 'active'"
+                    link
+                    type="primary"
+                    @click="openMembers(asDocumentSummary(document))"
+                  >
+                    成员
+                  </el-button>
+                  <el-button
+                    v-if="currentStatus === 'active' && document.role === 'owner'"
+                    link
+                    type="primary"
+                    @click="openShares(asDocumentSummary(document))"
+                  >
+                    分享
+                  </el-button>
+                  <el-button
+                    v-if="currentStatus === 'active' && document.role !== 'viewer'"
+                    link
+                    type="primary"
+                    @click="startRename(asDocumentSummary(document))"
+                  >
+                    重命名
+                  </el-button>
+                  <el-button
+                    v-if="currentStatus === 'active' && document.role === 'owner'"
+                    link
+                    type="primary"
+                    :loading="operatingDocumentId === document.id"
+                    @click="handleTrash(asDocumentSummary(document))"
+                  >
+                    移到回收站
+                  </el-button>
+                  <template v-if="currentStatus === 'trashed'">
+                    <el-button
+                      link
+                      type="primary"
+                      :loading="operatingDocumentId === document.id"
+                      @click="handleRestore(asDocumentSummary(document))"
+                    >
+                      恢复
+                    </el-button>
+                    <el-button
+                      link
+                      type="danger"
+                      :loading="operatingDocumentId === document.id"
+                      @click="handlePermanentDelete(asDocumentSummary(document))"
+                    >
+                      永久删除
+                    </el-button>
+                  </template>
+                </div>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <el-empty
+            v-else
+            :description="`${emptyState.title}。${emptyState.description}`"
+          >
+            <el-button
+              v-if="currentView === 'owned'"
+              type="primary"
+              @click="openCreateDialog"
+            >
+              新建第一张表格
+            </el-button>
+          </el-empty>
+        </section>
+
+        <el-skeleton
+          v-else-if="loading"
+          class="workspace-initializing"
+          :rows="8"
+          animated
+        />
+
+        <el-result
+          v-else
+          title="登录后使用文档工作台"
+          sub-title="登录后可以查看、创建和协作编辑文档。"
         >
-          我的文档
-        </button>
-        <button
-          type="button"
-          :class="{ 'document-tabs__button--active': currentStatus === 'trashed' }"
-          @click="switchStatus('trashed')"
-        >
-          回收站
-        </button>
-      </nav>
+          <template #extra>
+            <RouterLink to="/login">
+              <el-button type="primary">登录 WeaveOffice</el-button>
+            </RouterLink>
+          </template>
+        </el-result>
+      </el-main>
+    </el-container>
 
-      <form
-        v-if="currentUser && currentStatus === 'active'"
-        class="create-card"
-        @submit.prevent="handleCreateDocument"
-      >
-        <label for="new-document-title">新建协作表格</label>
-        <div class="create-card__controls">
-          <input
-            id="new-document-title"
+    <el-dialog
+      v-model="createDialogOpen"
+      title="创建协作表格"
+      width="440px"
+      :close-on-click-modal="!creating"
+      :close-on-press-escape="!creating"
+      :show-close="!creating"
+      align-center
+    >
+      <el-form label-position="top" @submit.prevent="handleCreateDocument">
+        <el-form-item label="新建协作表格" required>
+          <el-input
             v-model="newDocumentTitle"
-            required
             maxlength="255"
             autocomplete="off"
+            autofocus
+            aria-label="新建协作表格"
           />
-          <button type="submit" :disabled="creating">
-            {{ creating ? '创建中…' : '新建并打开' }}
-          </button>
-        </div>
-      </form>
-
-      <section
-        v-if="currentUser && currentStatus === 'active'"
-        class="import-card"
-        aria-labelledby="import-spreadsheet-title"
-      >
-        <div>
-          <h2 id="import-spreadsheet-title">导入 Excel 表格</h2>
-          <p>上传 .xlsx 文件并创建为新的在线协作表格。</p>
-        </div>
-        <input
-          ref="importInput"
-          class="visually-hidden"
-          type="file"
-          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          @change="handleImportFile"
-        />
-        <button type="button" :disabled="importing" @click="selectXlsxFile">
-          {{ importing ? '导入中…' : '选择 XLSX 文件' }}
-        </button>
-      </section>
-
-      <AppErrorAlert
-        v-if="errorPresentation"
-        class="workspace__error"
-        :presentation="errorPresentation"
-      />
-      <p v-if="loading" class="notice">正在加载文档…</p>
-
-      <template v-else-if="currentUser">
-        <div v-if="hasDocuments" class="document-grid" data-testid="document-list">
-          <article
-            v-for="document in documents"
-            :key="document.id"
-            class="document-card"
-            :data-document-id="document.id"
-          >
-            <div class="document-card__icon" aria-hidden="true">▦</div>
-            <form
-              v-if="editingDocumentId === document.id"
-              class="rename-form"
-              @submit.prevent="saveRename(document)"
-            >
-              <label :for="`rename-${document.id}`">文档名称</label>
-              <input
-                :id="`rename-${document.id}`"
-                v-model="renameTitle"
-                required
-                maxlength="255"
-                autocomplete="off"
-              />
-              <div class="rename-form__actions">
-                <button type="submit" :disabled="savingDocumentId === document.id">
-                  保存
-                </button>
-                <button type="button" @click="cancelRename">取消</button>
-              </div>
-            </form>
-            <template v-else>
-              <RouterLink
-                v-if="currentStatus === 'active'"
-                class="document-card__title"
-                :to="`/collaborative-sheet/${document.collaborationKey}`"
-              >
-                {{ document.title }}
-              </RouterLink>
-              <span v-else class="document-card__title">{{ document.title }}</span>
-              <p class="document-card__meta">
-                <template v-if="currentStatus === 'active'">
-                  {{ roleLabels[document.role] }} · {{ formatUpdatedAt(document.updatedAt) }}
-                </template>
-                <template v-else>
-                  删除于 {{ formatUpdatedAt(document.trashedAt ?? document.updatedAt) }}
-                </template>
-              </p>
-              <div class="document-card__actions">
-                <button
-                  v-if="currentStatus === 'active'"
-                  type="button"
-                  @click="openMembers(document)"
-                >
-                  成员
-                </button>
-                <button
-                  v-if="currentStatus === 'active' && document.role === 'owner'"
-                  type="button"
-                  @click="openShares(document)"
-                >
-                  分享
-                </button>
-                <button
-                  v-if="currentStatus === 'active' && document.role !== 'viewer'"
-                  type="button"
-                  @click="startRename(document)"
-                >
-                  重命名
-                </button>
-                <button
-                  v-if="currentStatus === 'active' && document.role === 'owner'"
-                  type="button"
-                  :disabled="operatingDocumentId === document.id"
-                  @click="handleTrash(document)"
-                >
-                  移到回收站
-                </button>
-                <template v-if="currentStatus === 'trashed'">
-                  <button
-                    type="button"
-                    :disabled="operatingDocumentId === document.id"
-                    @click="handleRestore(document)"
-                  >
-                    恢复
-                  </button>
-                  <button
-                    class="document-card__danger"
-                    type="button"
-                    :disabled="operatingDocumentId === document.id"
-                    @click="handlePermanentDelete(document)"
-                  >
-                    永久删除
-                  </button>
-                </template>
-              </div>
-            </template>
-          </article>
-        </div>
-        <p v-else class="notice">
-          {{ currentStatus === 'active' ? '还没有文档，创建第一张协作表格吧。' : '回收站为空。' }}
+        </el-form-item>
+        <p class="create-dialog__hint">
+          创建后会立即打开，并自动保存到“我的文档”。
         </p>
-      </template>
-
-      <div v-else class="login-callout">
-        <p>登录后查看并创建你的协作文档。</p>
-        <RouterLink to="/login">登录 WeaveOffice</RouterLink>
-      </div>
-    </section>
+        <div class="create-dialog__actions">
+          <el-button :disabled="creating" @click="createDialogOpen = false">
+            取消
+          </el-button>
+          <el-button
+            native-type="submit"
+            type="primary"
+            :loading="creating"
+          >
+            {{ creating ? '创建中…' : '新建并打开' }}
+          </el-button>
+        </div>
+      </el-form>
+    </el-dialog>
 
     <DocumentMembersDialog
       v-if="memberDocument"
@@ -503,334 +762,7 @@ onMounted(() => void loadDocuments())
       :document="shareDocument"
       @close="shareDocument = null"
     />
-  </main>
+  </el-container>
 </template>
 
-<style scoped>
-.home-page {
-  min-height: 100vh;
-  background: #f4f7fb;
-}
-
-.topbar {
-  display: flex;
-  min-height: 4rem;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0 2rem;
-  border-bottom: 1px solid #e2e8f0;
-  background: #fff;
-}
-
-.brand {
-  color: #0f172a;
-  font-size: 1.15rem;
-  font-weight: 900;
-  text-decoration: none;
-}
-
-.account-row {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  color: #64748b;
-  font-size: 0.85rem;
-}
-
-.account-row button,
-.document-card__actions button {
-  border: 0;
-  color: #2563eb;
-  background: transparent;
-  cursor: pointer;
-}
-
-.document-tabs {
-  display: flex;
-  gap: 0.5rem;
-  margin-top: 1.5rem;
-}
-
-.document-tabs button {
-  min-height: 2.4rem;
-  padding: 0 1rem;
-  border: 1px solid #cbd5e1;
-  border-radius: 999px;
-  color: #475569;
-  background: #fff;
-  cursor: pointer;
-}
-
-.document-tabs button.document-tabs__button--active {
-  border-color: #17735b;
-  color: #fff;
-  background: #17735b;
-}
-
-.workspace {
-  width: min(100% - 2rem, 70rem);
-  margin: 0 auto;
-  padding: 3rem 0;
-}
-
-.workspace__heading h1,
-.workspace__heading p,
-.eyebrow {
-  margin: 0;
-}
-
-.workspace__heading h1 {
-  margin-top: 0.35rem;
-  color: #0f172a;
-  font-size: clamp(2rem, 5vw, 3rem);
-}
-
-.workspace__heading p:last-child {
-  margin-top: 0.75rem;
-  color: #64748b;
-}
-
-.eyebrow {
-  color: #17735b;
-  font-size: 0.75rem;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.create-card {
-  display: grid;
-  gap: 0.65rem;
-  margin-top: 2rem;
-  padding: 1.25rem;
-  border: 1px solid #dbe5ef;
-  border-radius: 1rem;
-  background: #fff;
-}
-
-.import-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-top: 1rem;
-  padding: 1.25rem;
-  border: 1px solid #dbe5ef;
-  border-radius: 1rem;
-  background: #fff;
-}
-
-.import-card h2,
-.import-card p {
-  margin: 0;
-}
-
-.import-card h2 {
-  color: #334155;
-  font-size: 0.92rem;
-}
-
-.import-card p {
-  margin-top: 0.35rem;
-  color: #64748b;
-  font-size: 0.84rem;
-}
-
-.import-card button {
-  min-height: 2.65rem;
-  flex: 0 0 auto;
-  padding: 0 1rem;
-  border: 1px solid #17735b;
-  border-radius: 0.65rem;
-  color: #17735b;
-  background: #fff;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.import-card button:disabled {
-  cursor: wait;
-  opacity: 0.65;
-}
-
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-.create-card label,
-.rename-form label {
-  color: #334155;
-  font-size: 0.86rem;
-  font-weight: 800;
-}
-
-.create-card__controls {
-  display: flex;
-  gap: 0.75rem;
-}
-
-.create-card input,
-.rename-form input {
-  min-width: 0;
-  min-height: 2.65rem;
-  flex: 1;
-  padding: 0 0.8rem;
-  border: 1px solid #cbd5e1;
-  border-radius: 0.65rem;
-  outline: none;
-}
-
-.create-card input:focus,
-.rename-form input:focus {
-  border-color: #17735b;
-  box-shadow: 0 0 0 3px rgb(23 115 91 / 12%);
-}
-
-.create-card button,
-.rename-form__actions button {
-  min-height: 2.65rem;
-  padding: 0 1rem;
-  border: 0;
-  border-radius: 0.65rem;
-  color: #fff;
-  background: #17735b;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.create-card button:disabled,
-.rename-form__actions button:disabled {
-  cursor: wait;
-  opacity: 0.65;
-}
-
-.notice,
-.login-callout {
-  margin: 1.5rem 0 0;
-  padding: 1rem;
-  border-radius: 0.75rem;
-  color: #64748b;
-  background: #fff;
-}
-
-.workspace__error {
-  margin-top: 1.5rem;
-}
-
-.document-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
-  gap: 1rem;
-  margin-top: 1.5rem;
-}
-
-.document-card {
-  position: relative;
-  min-height: 10rem;
-  padding: 1.2rem;
-  border: 1px solid #dbe5ef;
-  border-radius: 1rem;
-  background: #fff;
-  box-shadow: 0 0.5rem 1.5rem rgb(34 66 99 / 5%);
-}
-
-.document-card__icon {
-  margin-bottom: 1.25rem;
-  color: #17735b;
-  font-size: 2rem;
-}
-
-.document-card__title {
-  display: block;
-  overflow: hidden;
-  color: #0f172a;
-  font-weight: 850;
-  text-overflow: ellipsis;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.document-card__title:hover {
-  color: #17735b;
-}
-
-.document-card__meta {
-  margin: 0.5rem 0 0;
-  color: #94a3b8;
-  font-size: 0.78rem;
-}
-
-.document-card__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  margin-top: 1rem;
-}
-
-.document-card__actions button {
-  padding: 0;
-}
-
-.document-card__actions button:disabled {
-  cursor: wait;
-  opacity: 0.55;
-}
-
-.document-card__actions .document-card__danger {
-  color: #dc2626;
-}
-
-.rename-form {
-  display: grid;
-  gap: 0.55rem;
-}
-
-.rename-form__actions {
-  display: flex;
-  gap: 0.5rem;
-}
-
-.rename-form__actions button:last-child {
-  color: #475569;
-  background: #e2e8f0;
-}
-
-.login-callout a {
-  color: #17735b;
-  font-weight: 800;
-}
-
-@media (max-width: 640px) {
-  .topbar {
-    align-items: flex-start;
-    padding: 1rem;
-  }
-
-  .account-row {
-    align-items: flex-end;
-    flex-direction: column;
-    gap: 0.35rem;
-    text-align: right;
-  }
-
-  .workspace {
-    padding-top: 2rem;
-  }
-
-  .create-card__controls {
-    flex-direction: column;
-  }
-
-  .import-card {
-    align-items: stretch;
-    flex-direction: column;
-  }
-}
-</style>
+<style scoped src="./HomeView.css"></style>

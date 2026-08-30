@@ -1,5 +1,10 @@
 <script setup lang="ts">
+import { ElButton, ElResult } from 'element-plus'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+
+import 'element-plus/es/components/base/style/css'
+import 'element-plus/es/components/button/style/css'
+import 'element-plus/es/components/result/style/css'
 
 import { getDocumentAccess, type DocumentMemberRole } from '../../auth'
 import {
@@ -18,7 +23,6 @@ import {
   type CollaborativeSpreadsheetLifecycle,
 } from '../services/create-collaborative-spreadsheet-lifecycle'
 import { createStandaloneSpreadsheet } from '../services/create-standalone-spreadsheet'
-import CollaborationPresenceBar from './CollaborationPresenceBar.vue'
 import '../styles/univer.css'
 
 const props = defineProps<{
@@ -26,18 +30,15 @@ const props = defineProps<{
   shareToken?: string
 }>()
 const emit = defineEmits<{
+  (event: 'awareness-change', snapshot: CollaborationAwarenessSnapshot): void
   (event: 'document-title-change', title: string): void
+  (event: 'read-only-change', readOnly: boolean): void
 }>()
 
 const container = ref<HTMLDivElement | null>(null)
 const initializationError = ref<ErrorPresentation | null>(null)
 const documentRole = ref<DocumentMemberRole | null>(null)
 const isReadOnly = computed(() => documentRole.value === 'viewer')
-const awarenessSnapshot = ref<CollaborationAwarenessSnapshot>({
-  connections: [],
-  connectionStatus: 'connecting',
-  users: [],
-})
 
 let lifecycle: CollaborativeSpreadsheetLifecycle | null = null
 let stopped = false
@@ -146,6 +147,7 @@ onMounted(async () => {
         name: access.user.displayName,
       }
     }
+    emit('read-only-change', isReadOnly.value)
 
     const initialWorkbookData =
       import.meta.env.VITE_DISABLE_AUTH === 'true' || props.documentId === 'demo'
@@ -160,7 +162,7 @@ onMounted(async () => {
         createSpreadsheetSession: createStandaloneSpreadsheet,
       },
       onAwarenessChange(snapshot) {
-        awarenessSnapshot.value = snapshot
+        emit('awareness-change', snapshot)
       },
       readOnly: isReadOnly.value,
       shareToken: props.shareToken,
@@ -179,11 +181,11 @@ onMounted(async () => {
     }
   } catch (error) {
     console.error('Collaborative spreadsheet initialization failed.', error)
-    awarenessSnapshot.value = {
+    emit('awareness-change', {
       connections: [],
       connectionStatus: 'disconnected',
       users: [],
-    }
+    })
 
     if (initializationController.signal.aborted) {
       return
@@ -210,10 +212,6 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="standalone-spreadsheet">
-    <CollaborationPresenceBar
-      :read-only="isReadOnly"
-      :snapshot="awarenessSnapshot"
-    />
     <div
       ref="container"
       class="standalone-spreadsheet__host"
@@ -228,14 +226,25 @@ onBeforeUnmount(() => {
       @paste.capture="stopReadOnlyInteraction"
       @pointerdown.capture="handleReadOnlyPointerDown"
     />
-    <div v-if="initializationError" class="standalone-spreadsheet__error" role="alert">
-      <span class="standalone-spreadsheet__error-icon" aria-hidden="true">!</span>
-      <h2>{{ initializationError.title }}</h2>
-      <p>{{ initializationError.message }}</p>
-      <div class="standalone-spreadsheet__error-actions">
-        <RouterLink to="/">返回文档列表</RouterLink>
-        <button type="button" @click="reloadPage">重新加载</button>
-      </div>
+    <div
+      v-if="initializationError"
+      class="standalone-spreadsheet__error"
+      role="alert"
+    >
+      <el-result
+        icon="error"
+        :title="initializationError.title"
+        :sub-title="initializationError.message"
+      >
+        <template #extra>
+          <div class="standalone-spreadsheet__error-actions">
+            <RouterLink to="/">
+              <el-button>返回文档列表</el-button>
+            </RouterLink>
+            <el-button type="primary" @click="reloadPage">重新加载</el-button>
+          </div>
+        </template>
+      </el-result>
     </div>
   </section>
 </template>
@@ -258,67 +267,21 @@ onBeforeUnmount(() => {
   user-select: none;
 }
 
+.standalone-spreadsheet__host :deep(.univer-bg-gray-50[role='tablist']) {
+  background-color: #fff;
+}
+
 .standalone-spreadsheet__error {
   position: absolute;
   inset: 1rem;
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  place-items: center;
-  padding: 1rem;
-  border: 1px solid #fecaca;
-  border-radius: 0.75rem;
-  color: #991b1b;
-  background: rgb(254 242 242 / 92%);
-  text-align: center;
-}
-
-.standalone-spreadsheet__error-icon {
-  display: grid;
-  width: 2.5rem;
-  height: 2.5rem;
-  place-items: center;
-  border-radius: 50%;
-  color: #fff;
-  background: #dc2626;
-  font-size: 1.35rem;
-  font-weight: 900;
-}
-
-.standalone-spreadsheet__error h2,
-.standalone-spreadsheet__error p {
-  margin: 0;
-}
-
-.standalone-spreadsheet__error h2 {
-  margin-top: 0.85rem;
-  color: #7f1d1d;
-  font-size: 1.25rem;
-}
-
-.standalone-spreadsheet__error p {
-  max-width: 34rem;
-  margin-top: 0.45rem;
-  line-height: 1.6;
+  overflow: auto;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: var(--el-border-radius-base);
+  background: rgb(255 255 255 / 96%);
 }
 
 .standalone-spreadsheet__error-actions {
   display: flex;
   gap: 0.75rem;
-  margin-top: 1.1rem;
-}
-
-.standalone-spreadsheet__error-actions a,
-.standalone-spreadsheet__error-actions button {
-  min-height: 2.4rem;
-  padding: 0 1rem;
-  border: 1px solid #fecaca;
-  border-radius: 0.6rem;
-  color: #991b1b;
-  background: #fff;
-  cursor: pointer;
-  font-weight: 750;
-  line-height: 2.4rem;
-  text-decoration: none;
 }
 </style>
