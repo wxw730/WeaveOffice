@@ -4,6 +4,7 @@ import type {
   IFreeze,
   IRange,
   IRowData,
+  IStyleData,
   IWorkbookData,
   IWorksheetData,
   LocaleType,
@@ -16,6 +17,7 @@ const COLLABORATION_META_KEY = 'collaborationMeta'
 const WORKBOOK_META_KEY = 'workbookMeta'
 const SHEETS_KEY = 'sheets'
 const SHEET_ORDER_KEY = 'sheetOrder'
+const STYLE_CATALOG_KEY = 'styleCatalog'
 const SHEET_META_KEY = 'meta'
 const CELLS_KEY = 'cells'
 const ROWS_KEY = 'rows'
@@ -242,6 +244,12 @@ export function decodeCollaborativeWorkbookUpdate(
     const workbookMeta = readObjectMap<Partial<IWorkbookData>>(
       document.getMap<unknown>(WORKBOOK_META_KEY),
     )
+    const styleCatalog = Object.fromEntries(
+      Array.from(
+        document.getMap<IStyleData>(STYLE_CATALOG_KEY).entries(),
+        ([styleId, style]) => [styleId, cloneValue(style)],
+      ),
+    )
     const sheetRoots = document.getMap<Y.Map<unknown>>(SHEETS_KEY)
     const requestedOrder = document.getArray<string>(SHEET_ORDER_KEY).toArray()
     const sheetOrder = [
@@ -278,7 +286,7 @@ export function decodeCollaborativeWorkbookUpdate(
           ? workbookMeta.appVersion
           : '0.1.0',
       locale: workbookMeta.locale ?? DEFAULT_LOCALE,
-      styles: workbookMeta.styles ?? {},
+      styles: { ...(workbookMeta.styles ?? {}), ...styleCatalog },
       sheetOrder,
       sheets,
       ...(workbookMeta.defaultStyle !== undefined

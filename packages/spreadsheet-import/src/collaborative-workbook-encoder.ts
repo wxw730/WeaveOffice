@@ -4,17 +4,24 @@ import type {
   IFreeze,
   IRange,
   IRowData,
+  IStyleData,
   IWorkbookData,
   IWorksheetData,
 } from '@univerjs/core'
 import * as Y from 'yjs'
 
-import { CURRENT_COLLABORATION_SCHEMA_VERSION } from '@weaveoffice/shared'
+import {
+  CURRENT_COLLABORATION_SCHEMA_VERSION,
+  createCollaborativeStyleId,
+  isCollaborativeCellDataLogicallyEmpty,
+  isCollaborativeStyleEqual,
+} from '@weaveoffice/shared'
 
 const COLLABORATION_META_KEY = 'collaborationMeta'
 const WORKBOOK_META_KEY = 'workbookMeta'
 const SHEETS_KEY = 'sheets'
 const SHEET_ORDER_KEY = 'sheetOrder'
+const STYLE_CATALOG_KEY = 'styleCatalog'
 
 const SHEET_META_KEY = 'meta'
 const CELLS_KEY = 'cells'
@@ -117,8 +124,33 @@ function createCellKey(rowId: string, columnId: string): string {
   return `${rowId}:${columnId}`
 }
 
-function normalizeCell(data: ICellData): ICellData {
+function internStyle(
+  catalog: Y.Map<IStyleData>,
+  style: IStyleData,
+): string {
+  const styleId = createCollaborativeStyleId(style)
+  const existingStyle = catalog.get(styleId)
+
+  if (existingStyle && !isCollaborativeStyleEqual(existingStyle, style)) {
+    throw new Error(`Collaborative style hash collision: ${styleId}`)
+  }
+
+  if (!existingStyle) {
+    catalog.set(styleId, cloneValue(style))
+  }
+
+  return styleId
+}
+
+function normalizeCell(
+  data: ICellData,
+  styleCatalog: Y.Map<IStyleData>,
+): ICellData {
   const normalized = cloneValue(data)
+
+  if (typeof normalized.s === 'object' && normalized.s !== null) {
+    normalized.s = internStyle(styleCatalog, normalized.s)
+  }
 
   if (typeof normalized.f === 'string' && normalized.f.length > 0) {
     delete normalized.v
@@ -190,6 +222,7 @@ function setFreeze(
 function populateWorksheetRoot(
   sheetId: string,
   worksheet: Partial<IWorksheetData>,
+  styleCatalog: Y.Map<IStyleData>,
 ): Y.Map<unknown> {
   const root = new Y.Map<unknown>()
   const meta = new Y.Map<unknown>()
@@ -243,7 +276,11 @@ function populateWorksheetRoot(
     for (const [columnKey, cell] of Object.entries(rowCells)) {
       const columnId = columnIds[Number(columnKey)]
       if (columnId && cell) {
-        cells.set(createCellKey(rowId, columnId), normalizeCell(cell))
+        const normalizedCell = normalizeCell(cell, styleCatalog)
+
+        if (!isCollaborativeCellDataLogicallyEmpty(normalizedCell)) {
+          cells.set(createCellKey(rowId, columnId), normalizedCell)
+        }
       }
     }
   }
@@ -281,6 +318,7 @@ export function encodeInitialWorkbookUpdate(
   try {
     const collaborationMeta = document.getMap<unknown>(COLLABORATION_META_KEY)
     const workbookMeta = document.getMap<unknown>(WORKBOOK_META_KEY)
+    const styleCatalog = document.getMap<IStyleData>(STYLE_CATALOG_KEY)
     const sheets = document.getMap<Y.Map<unknown>>(SHEETS_KEY)
     const sheetOrder = document.getArray<string>(SHEET_ORDER_KEY)
 
@@ -290,9 +328,20 @@ export function encodeInitialWorkbookUpdate(
         CURRENT_COLLABORATION_SCHEMA_VERSION,
       )
 
-      const { sheets: worksheetData, sheetOrder: requestedOrder, ...meta } =
-        workbook
-      setObjectMap(workbookMeta, meta)
+      const {
+        sheets: worksheetData,
+        sheetOrder: requestedOrder,
+        styles,
+        ...meta
+      } = workbook
+
+      for (const [styleId, style] of Object.entries(styles ?? {})) {
+        if (style) {
+          styleCatalog.set(styleId, cloneValue(style))
+        }
+      }
+
+      setObjectMap(workbookMeta, { ...meta, styles: {} })
 
       const orderedSheetIds = [
         ...requestedOrder,
@@ -304,7 +353,10 @@ export function encodeInitialWorkbookUpdate(
       for (const sheetId of orderedSheetIds) {
         const worksheet = worksheetData[sheetId]
         if (worksheet) {
-          sheets.set(sheetId, populateWorksheetRoot(sheetId, worksheet))
+          sheets.set(
+            sheetId,
+            populateWorksheetRoot(sheetId, worksheet, styleCatalog),
+          )
           sheetOrder.push([sheetId])
         }
       }

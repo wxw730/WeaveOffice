@@ -293,7 +293,7 @@ export class UniverYjsAdapter {
       changedCells.push({
         row,
         column,
-        data: data ?? null,
+        data: data ? collaborativeSheet.resolveCellData(data) : null,
       })
     }
 

@@ -386,7 +386,7 @@ export class UniverYjsWorksheetAdapter {
 
         if (!workbook.getSheetBySheetId(sheetId)) {
           const worksheetData =
-            this.options.collaborativeWorkbook.toWorksheetData(sheetId)
+            this.options.collaborativeWorkbook.toWorksheetData(sheetId, true)
 
           if (!worksheetData) {
             continue

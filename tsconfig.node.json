@@ -17,6 +17,7 @@
     "apps/api/**/*.ts",
     "apps/collaboration/**/*.ts",
     "packages/**/*.ts",
+    "scripts/**/*.ts",
     "drizzle.config.ts"
   ]
 }

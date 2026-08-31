@@ -53,9 +53,9 @@ export function toCollaborativeCellData(
 ): ICellData {
   const normalized = structuredClone(data)
 
-  // Univer style IDs are local to one workbook's style registry. Copy/paste can
-  // create a new ID that peers do not know, so shared cells carry the resolved
-  // style object instead of a client-local reference.
+  // Univer style IDs are local to one workbook's style registry. Resolve them
+  // before they enter the collaboration model; the workbook layer then interns
+  // the style object into its shared content-addressed style catalog.
   if (typeof normalized.s === 'string' && resolvedStyle) {
     normalized.s = structuredClone(resolvedStyle)
   }

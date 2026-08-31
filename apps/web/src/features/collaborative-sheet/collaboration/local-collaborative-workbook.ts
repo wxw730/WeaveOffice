@@ -2,12 +2,18 @@ import type {
   BooleanNumber,
   IFreeze,
   IRange,
+  IStyleData,
   IWorkbookData,
   IWorksheetData,
 } from '@univerjs/core'
 import * as Y from 'yjs'
 
-import { CURRENT_COLLABORATION_SCHEMA_VERSION } from '@weaveoffice/shared'
+import {
+  CURRENT_COLLABORATION_SCHEMA_VERSION,
+  createCollaborativeStyleId,
+  isCollaborativeCellDataLogicallyEmpty,
+  isCollaborativeStyleEqual,
+} from '@weaveoffice/shared'
 
 import {
   createCellIdentityKey,
@@ -36,6 +42,7 @@ const SHEETS_KEY = 'sheets'
 const SHEET_ORDER_KEY = 'sheetOrder'
 const COLLABORATION_META_KEY = 'collaborationMeta'
 const SCHEMA_VERSION_KEY = 'schemaVersion'
+const STYLE_CATALOG_KEY = 'styleCatalog'
 
 const SHEET_META_KEY = 'meta'
 const CELLS_KEY = 'cells'
@@ -253,6 +260,24 @@ function rangesIntersect(left: IRange, right: IRange): boolean {
   )
 }
 
+function internCollaborativeStyle(
+  catalog: Y.Map<IStyleData>,
+  style: IStyleData,
+): string {
+  const styleId = createCollaborativeStyleId(style)
+  const existingStyle = catalog.get(styleId)
+
+  if (existingStyle && !isCollaborativeStyleEqual(existingStyle, style)) {
+    throw new Error(`Collaborative style hash collision: ${styleId}`)
+  }
+
+  if (!existingStyle) {
+    catalog.set(styleId, cloneValue(style))
+  }
+
+  return styleId
+}
+
 export class LocalCollaborativeSheet {
   readonly meta: Y.Map<unknown>
   readonly cells: Y.Map<CollaborativeCellData>
@@ -267,6 +292,7 @@ export class LocalCollaborativeSheet {
   constructor(
     private readonly document: Y.Doc,
     readonly root: Y.Map<unknown>,
+    private readonly styleCatalog: Y.Map<IStyleData>,
   ) {
     this.meta = getRequiredMap(root, SHEET_META_KEY)
     this.cells = getRequiredMap(root, CELLS_KEY)
@@ -433,12 +459,30 @@ export class LocalCollaborativeSheet {
     }
 
     const data = this.cells.get(key)
-    return data === undefined ? undefined : toCollaborativeCellData(data)
+    return data === undefined ? undefined : this.resolveCellData(data)
+  }
+
+  resolveCellData(data: CollaborativeCellData): CollaborativeCellData {
+    const resolvedStyle =
+      typeof data.s === 'string' ? this.styleCatalog.get(data.s) : undefined
+    return toCollaborativeCellData(data, resolvedStyle)
   }
 
   setCell(row: number, column: number, data: CollaborativeCellData): void {
     const key = this.getRequiredCellKey(row, column)
     const normalizedData = toCollaborativeCellData(data)
+
+    if (typeof normalizedData.s === 'object' && normalizedData.s !== null) {
+      normalizedData.s = internCollaborativeStyle(
+        this.styleCatalog,
+        normalizedData.s,
+      )
+    }
+
+    if (isCollaborativeCellDataLogicallyEmpty(normalizedData)) {
+      this.cells.delete(key)
+      return
+    }
 
     if (isCollaborativeCellDataEqual(this.cells.get(key), normalizedData)) {
       return
@@ -803,6 +847,7 @@ export class LocalCollaborativeWorkbook {
   readonly document: Y.Doc
   readonly collaborationMeta: Y.Map<unknown>
   readonly workbookMeta: Y.Map<unknown>
+  readonly styleCatalog: Y.Map<IStyleData>
   readonly sheets: Y.Map<Y.Map<unknown>>
   readonly sheetOrder: Y.Array<string>
 
@@ -812,6 +857,7 @@ export class LocalCollaborativeWorkbook {
     this.document = document
     this.collaborationMeta = this.document.getMap(COLLABORATION_META_KEY)
     this.workbookMeta = this.document.getMap(WORKBOOK_META_KEY)
+    this.styleCatalog = this.document.getMap(STYLE_CATALOG_KEY)
     this.sheets = this.document.getMap(SHEETS_KEY)
     this.sheetOrder = this.document.getArray(SHEET_ORDER_KEY)
 
@@ -840,12 +886,20 @@ export class LocalCollaborativeWorkbook {
       // data exists yet, and lets the document initialize normally.
       this.collaborationMeta.clear()
       this.workbookMeta.clear()
+      this.styleCatalog.clear()
       this.collaborationMeta.set(
         SCHEMA_VERSION_KEY,
         CURRENT_COLLABORATION_SCHEMA_VERSION,
       )
-      const { sheets, sheetOrder, ...workbookMeta } = workbookData
-      replaceObjectMap(this.workbookMeta, workbookMeta)
+      const { sheets, sheetOrder, styles, ...workbookMeta } = workbookData
+
+      for (const [styleId, style] of Object.entries(styles ?? {})) {
+        if (style) {
+          this.styleCatalog.set(styleId, cloneValue(style))
+        }
+      }
+
+      replaceObjectMap(this.workbookMeta, { ...workbookMeta, styles: {} })
 
       const initializedSheetIds = new Set<string>()
 
@@ -920,6 +974,12 @@ export class LocalCollaborativeWorkbook {
 
     return {
       ...this.getWorkbookMeta(),
+      styles: Object.fromEntries(
+        Array.from(this.styleCatalog.entries(), ([styleId, style]) => [
+          styleId,
+          cloneValue(style),
+        ]),
+      ),
       sheetOrder: orderedSheetIds,
       sheets,
     }
@@ -927,10 +987,15 @@ export class LocalCollaborativeWorkbook {
 
   getSheet(sheetId: string): LocalCollaborativeSheet | undefined {
     const root = this.sheets.get(sheetId)
-    return root ? new LocalCollaborativeSheet(this.document, root) : undefined
+    return root
+      ? new LocalCollaborativeSheet(this.document, root, this.styleCatalog)
+      : undefined
   }
 
-  toWorksheetData(sheetId: string): Partial<IWorksheetData> | undefined {
+  toWorksheetData(
+    sheetId: string,
+    resolveCellStyles = false,
+  ): Partial<IWorksheetData> | undefined {
     const sheet = this.getSheet(sheetId)
 
     if (!sheet) {
@@ -957,7 +1022,9 @@ export class LocalCollaborativeWorkbook {
       }
 
       const rowCells = cellData[row] ?? {}
-      rowCells[column] = cloneValue(data)
+      rowCells[column] = resolveCellStyles
+        ? sheet.resolveCellData(data)
+        : cloneValue(data)
       cellData[row] = rowCells
     }
 
@@ -1025,7 +1092,11 @@ export class LocalCollaborativeWorkbook {
     root.set(SHEET_FREEZE_KEY, new Y.Map<unknown>())
     this.sheets.set(sheetId, root)
 
-    const sheet = new LocalCollaborativeSheet(this.document, root)
+    const sheet = new LocalCollaborativeSheet(
+      this.document,
+      root,
+      this.styleCatalog,
+    )
     this.populateSheet(sheetId, sheet, worksheetData)
 
     if (!this.sheetOrder.toArray().includes(sheetId)) {
@@ -1373,7 +1444,11 @@ export class LocalCollaborativeWorkbook {
     config.delete('freeze')
 
     if (isFreeze(legacyFreeze)) {
-      new LocalCollaborativeSheet(this.document, root).setFreeze(legacyFreeze)
+      new LocalCollaborativeSheet(
+        this.document,
+        root,
+        this.styleCatalog,
+      ).setFreeze(legacyFreeze)
     }
   }
 

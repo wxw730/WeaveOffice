@@ -98,11 +98,24 @@ async function verify(): Promise<void> {
   assert.equal(headerStyle.bg?.rgb, '#17735B')
   assert.equal(headerStyle.tb, 3)
 
+  const normalizationRow = (budget.cellData[10] ??= {})
+  normalizationRow[5] = { v: null, s: null, t: 2 }
+  normalizationRow[6] = { v: '', t: 1 }
+
   const yDocument = new Y.Doc()
   Y.applyUpdate(yDocument, encodeInitialWorkbookUpdate(imported.workbook))
   const collaborative = createLocalCollaborativeWorkbook(undefined, yDocument)
   const collaborativeBudget = collaborative.getSheet(budgetId)
   assert(collaborativeBudget)
+  const storedStyledCells = [...collaborativeBudget.cells.values()].filter(
+    (cell) => cell.s !== undefined && cell.s !== null,
+  )
+  assert.ok(storedStyledCells.length > 0)
+  assert.equal(
+    storedStyledCells.every((cell) => typeof cell.s === 'string'),
+    true,
+  )
+  assert.ok(collaborative.styleCatalog.size <= storedStyledCells.length)
   assert.equal(collaborativeBudget.getCell(1, 1)?.v, 25)
   assert.equal(collaborativeBudget.getCell(1, 3)?.f, '=B2*C2')
   assert.equal(collaborativeBudget.getRow(0)?.h, 40)
@@ -111,6 +124,8 @@ async function verify(): Promise<void> {
   assert.equal(collaborativeBudget.getColumn(9)?.w, 89)
   assert.deepEqual(collaborativeBudget.getFreeze(), budget.freeze)
   assert.deepEqual(collaborativeBudget.getMergeRanges(), budget.mergeData)
+  assert.equal(collaborativeBudget.getCell(10, 5), undefined)
+  assert.equal(collaborativeBudget.getCell(10, 6)?.v, '')
   collaborative.destroy()
 
   await assert.rejects(

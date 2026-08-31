@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 
-import type { IStyleData, IWorkbookData } from '@univerjs/core'
+import type { IStyleData, IWorkbookData, IWorksheetData } from '@univerjs/core'
 import * as Y from 'yjs'
 
 import {
@@ -146,6 +146,21 @@ function verifyCompleteCellStyleConvergence(): void {
     )
   }, 'verify-complete-cell-style')
 
+  const firstStoredStyle = sourceSheet.cells.get(
+    sourceSheet.getCellKey(0, 0) as string,
+  )?.s
+  const secondStoredStyle = sourceSheet.cells.get(
+    sourceSheet.getCellKey(0, 1) as string,
+  )?.s
+
+  assert.equal(typeof firstStoredStyle, 'string')
+  assert.equal(secondStoredStyle, firstStoredStyle)
+  assert.equal(sourceWorkbook.styleCatalog.size, 1)
+  assert.deepEqual(
+    sourceWorkbook.styleCatalog.get(firstStoredStyle as string),
+    completeCellStyle,
+  )
+
   const peerDocument = new Y.Doc()
   Y.applyUpdate(peerDocument, Y.encodeStateAsUpdate(sourceDocument))
   const peerWorkbook = createLocalCollaborativeWorkbook(undefined, peerDocument)
@@ -157,6 +172,7 @@ function verifyCompleteCellStyleConvergence(): void {
   assert.equal(peerSheet.getCell(0, 1)?.f, '=A1*2')
   assert.equal(peerSheet.getCell(0, 1)?.v, undefined)
   assert.equal(peerSheet.getCell(0, 1)?.t, undefined)
+  assert.equal(peerWorkbook.styleCatalog.size, 1)
 
   const peerStateBeforeStyleChange = Y.encodeStateVector(peerDocument)
   const updatedStyle = structuredClone(completeCellStyle)
@@ -174,9 +190,162 @@ function verifyCompleteCellStyleConvergence(): void {
 
   assert.equal(peerSheet.getCell(0, 0)?.v, 0.125)
   assert.deepEqual(peerSheet.getCell(0, 0)?.s, updatedStyle)
+  assert.equal(sourceWorkbook.styleCatalog.size, 2)
+  assert.equal(peerWorkbook.styleCatalog.size, 2)
+
+  const restoredWorkbook = peerWorkbook.toWorkbookData()
+  const restoredStyleId = peerSheet.cells.get(
+    peerSheet.getCellKey(0, 0) as string,
+  )?.s
+  assert.equal(typeof restoredStyleId, 'string')
+  assert.deepEqual(
+    restoredWorkbook.styles[restoredStyleId as string],
+    updatedStyle,
+  )
 
   sourceWorkbook.destroy()
   peerWorkbook.destroy()
+}
+
+function verifyLogicalEmptyCellNormalization(): void {
+  const sourceDocument = new Y.Doc()
+  const sourceWorkbook = createLocalCollaborativeWorkbook(
+    initialWorkbook,
+    sourceDocument,
+  )
+  const sourceSheet = sourceWorkbook.getSheet('sheet-1')
+
+  assert(sourceSheet)
+  const initialCellCount = sourceSheet.cells.size
+
+  sourceSheet.setCell(0, 0, { v: null, s: null, t: 2 })
+  assert.equal(sourceSheet.getCell(0, 0), undefined)
+  assert.equal(sourceSheet.cells.size, initialCellCount)
+
+  sourceSheet.setCell(0, 0, { v: 'temporary value', t: 1 })
+  assert.equal(sourceSheet.getCell(0, 0)?.v, 'temporary value')
+  sourceSheet.setCell(0, 0, { v: null, t: 1 })
+  assert.equal(sourceSheet.getCell(0, 0), undefined)
+  assert.equal(sourceSheet.cells.size, initialCellCount)
+
+  sourceSheet.setCell(0, 0, { s: structuredClone(completeCellStyle) })
+  sourceSheet.setCell(0, 1, { v: '', t: 1 })
+  sourceSheet.setCell(0, 2, {
+    p: {
+      id: 'rich-text-cell',
+      body: { dataStream: '需要保留的富文本\r\n' },
+      documentStyle: {},
+    },
+  })
+  sourceSheet.setCell(2, 0, {
+    custom: { drawingId: 'cell-image-reference' },
+  })
+
+  assert.deepEqual(sourceSheet.getCell(0, 0)?.s, completeCellStyle)
+  assert.equal(sourceSheet.getCell(0, 1)?.v, '')
+  assert.equal(
+    sourceSheet.getCell(0, 2)?.p?.body?.dataStream,
+    '需要保留的富文本\r\n',
+  )
+  assert.equal(
+    sourceSheet.getCell(2, 0)?.custom?.drawingId,
+    'cell-image-reference',
+  )
+
+  const peerDocument = new Y.Doc()
+  Y.applyUpdate(peerDocument, Y.encodeStateAsUpdate(sourceDocument))
+  const peerWorkbook = createLocalCollaborativeWorkbook(undefined, peerDocument)
+  const peerSheet = peerWorkbook.getSheet('sheet-1')
+
+  assert(peerSheet)
+  assert.equal(peerSheet.getCell(0, 0)?.s !== undefined, true)
+  assert.equal(peerSheet.getCell(0, 1)?.v, '')
+  assert.equal(
+    peerSheet.getCell(0, 2)?.p?.body?.dataStream,
+    '需要保留的富文本\r\n',
+  )
+  assert.equal(
+    peerSheet.getCell(2, 0)?.custom?.drawingId,
+    'cell-image-reference',
+  )
+
+  sourceWorkbook.destroy()
+  peerWorkbook.destroy()
+}
+
+function verifyRepeatedStyleCompression(): void {
+  const rowCount = 20
+  const columnCount = 20
+  const cellData: NonNullable<IWorksheetData['cellData']> = {}
+
+  for (let row = 0; row < rowCount; row += 1) {
+    const rowCells: NonNullable<IWorksheetData['cellData']>[number] = {}
+    for (let column = 0; column < columnCount; column += 1) {
+      rowCells[column] = {
+        v: row * columnCount + column,
+        t: 2,
+        s: structuredClone(completeCellStyle),
+      }
+    }
+    cellData[row] = rowCells
+  }
+
+  const document = new Y.Doc()
+  const workbook = createLocalCollaborativeWorkbook(
+    {
+      id: 'style-compression-verification',
+      name: 'Style compression verification',
+      styles: {},
+      sheetOrder: ['sheet-1'],
+      sheets: {
+        'sheet-1': {
+          id: 'sheet-1',
+          name: 'Sheet 1',
+          rowCount,
+          columnCount,
+          cellData,
+        },
+      },
+    },
+    document,
+  )
+
+  try {
+    const sheet = workbook.getSheet('sheet-1')
+    assert(sheet)
+    const storedStyles = [...sheet.cells.values()].map((cell) => cell.s)
+    const uniqueStyleIds = new Set(storedStyles)
+
+    assert.equal(storedStyles.length, rowCount * columnCount)
+    assert.equal(
+      storedStyles.every((style) => typeof style === 'string'),
+      true,
+    )
+    assert.equal(uniqueStyleIds.size, 1)
+    assert.equal(workbook.styleCatalog.size, 1)
+
+    const referencedSnapshot = workbook.toWorksheetData('sheet-1')
+    const materializedSnapshot = workbook.toWorksheetData('sheet-1', true)
+    assert.equal(typeof referencedSnapshot?.cellData?.[0]?.[0]?.s, 'string')
+    assert.deepEqual(
+      materializedSnapshot?.cellData?.[0]?.[0]?.s,
+      completeCellStyle,
+    )
+
+    const styleId = storedStyles[0]
+    assert.equal(typeof styleId, 'string')
+    const styleBytes = new TextEncoder().encode(
+      JSON.stringify(completeCellStyle),
+    ).byteLength
+    const styleIdBytes = new TextEncoder().encode(styleId as string).byteLength
+    const repeatedPayloadBytes = styleBytes * storedStyles.length
+    const catalogPayloadBytes =
+      styleBytes + styleIdBytes * storedStyles.length
+
+    assert.ok(catalogPayloadBytes < repeatedPayloadBytes * 0.4)
+  } finally {
+    workbook.destroy()
+  }
 }
 
 function verifyNewSchema(): void {
@@ -959,6 +1128,8 @@ verifyHttpCompatibleUuidGeneration()
 verifyMetadataOnlyInitializationRecovery()
 verifyStyleIdMaterialization()
 verifyCompleteCellStyleConvergence()
+verifyLogicalEmptyCellNormalization()
+verifyRepeatedStyleCompression()
 verifyNewSchema()
 verifyLegacyMigration()
 verifyVersionTwoMergeMigration()
@@ -972,5 +1143,5 @@ verifyConcurrentWorksheetOrderConvergence()
 verifyCollaborativeUndoRedoIsolation()
 verifyRemoteOnlyChangesCannotBeUndone()
 console.log(
-  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, complete cell styles, fixed and automatic row dimensions, formula normalization, merge and freeze migration, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
+  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, shared style catalog compression, complete cell styles, conservative empty-cell normalization, rich text, fixed and automatic row dimensions, formula normalization, merge and freeze migration, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
 )
