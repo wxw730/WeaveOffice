@@ -14,14 +14,16 @@ import {
   ElMain,
   ElMenu,
   ElMenuItem,
+  ElMessage,
   ElResult,
   ElSkeleton,
   ElTable,
   ElTableColumn,
   ElTag,
+  type MessageHandler,
 } from 'element-plus'
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 
 import 'element-plus/es/components/base/style/css'
 import 'element-plus/es/components/aside/style/css'
@@ -37,13 +39,13 @@ import 'element-plus/es/components/input/style/css'
 import 'element-plus/es/components/main/style/css'
 import 'element-plus/es/components/menu/style/css'
 import 'element-plus/es/components/menu-item/style/css'
+import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/result/style/css'
 import 'element-plus/es/components/skeleton/style/css'
 import 'element-plus/es/components/table/style/css'
 import 'element-plus/es/components/table-column/style/css'
 import 'element-plus/es/components/tag/style/css'
 
-import AppErrorAlert from '../components/AppErrorAlert.vue'
 import { currentUser, ensureCurrentUser, logout } from '../features/auth'
 import DocumentMembersDialog from '../features/documents/components/DocumentMembersDialog.vue'
 import DocumentSharesDialog from '../features/documents/components/DocumentSharesDialog.vue'
@@ -68,7 +70,6 @@ type DocumentView = 'owned' | 'participating' | 'trashed'
 const router = useRouter()
 const documents = ref<DocumentSummary[]>([])
 const currentView = ref<DocumentView>('owned')
-const loadedStatus = ref<DocumentStatus | null>(null)
 const loading = ref(true)
 const creating = ref(false)
 const createDialogOpen = ref(false)
@@ -81,7 +82,9 @@ const savingDocumentId = ref<string | null>(null)
 const operatingDocumentId = ref<string | null>(null)
 const memberDocument = ref<DocumentSummary | null>(null)
 const shareDocument = ref<DocumentSummary | null>(null)
-const errorPresentation = ref<ErrorPresentation | null>(null)
+let activeErrorMessage: MessageHandler | null = null
+let loadRequestSequence = 0
+let viewActive = true
 
 const currentStatus = computed<DocumentStatus>(() =>
   currentView.value === 'trashed' ? 'trashed' : 'active',
@@ -165,6 +168,31 @@ function presentDocumentError(error: unknown): ErrorPresentation {
   })
 }
 
+function clearHomeError(): void {
+  activeErrorMessage?.close()
+  activeErrorMessage = null
+}
+
+function showHomeError(presentation: ErrorPresentation): void {
+  if (!viewActive) {
+    return
+  }
+
+  clearHomeError()
+  activeErrorMessage = ElMessage({
+    type: 'error',
+    message: `${presentation.title}：${presentation.message}`,
+    duration: 5_000,
+    showClose: true,
+  })
+}
+
+function deactivateHomeView(): void {
+  viewActive = false
+  loadRequestSequence += 1
+  clearHomeError()
+}
+
 function documentRowClassName(): string {
   return 'document-card'
 }
@@ -181,41 +209,40 @@ function roleTagType(value: unknown): 'primary' | 'success' | 'info' {
   return roleTagTypes[asDocumentSummary(value).role]
 }
 
-async function loadDocuments(force = false): Promise<void> {
+async function loadDocuments(): Promise<void> {
   const status = currentStatus.value
-
-  if (!force && loadedStatus.value === status) {
-    return
-  }
+  const requestSequence = ++loadRequestSequence
 
   loading.value = true
-  errorPresentation.value = null
+  clearHomeError()
 
   try {
     const user = await ensureCurrentUser()
-    documents.value = user ? await listDocuments(status) : []
-    loadedStatus.value = status
+    const nextDocuments = user ? await listDocuments(status) : []
+
+    if (viewActive && requestSequence === loadRequestSequence) {
+      documents.value = nextDocuments
+    }
   } catch (error) {
-    errorPresentation.value = presentDocumentError(error)
+    if (requestSequence === loadRequestSequence) {
+      showHomeError(presentDocumentError(error))
+    }
   } finally {
-    loading.value = false
+    if (viewActive && requestSequence === loadRequestSequence) {
+      loading.value = false
+    }
   }
 }
 
 async function switchView(view: DocumentView): Promise<void> {
-  if (currentView.value === view || loading.value) {
-    return
+  if (currentView.value !== view) {
+    currentView.value = view
+    memberDocument.value = null
+    shareDocument.value = null
+    cancelRename()
   }
 
-  const previousStatus = currentStatus.value
-  currentView.value = view
-  memberDocument.value = null
-  shareDocument.value = null
-  cancelRename()
-
-  if (previousStatus !== currentStatus.value) {
-    await loadDocuments(true)
-  }
+  await loadDocuments()
 }
 
 function handleMenuSelect(index: string): void {
@@ -227,17 +254,17 @@ function handleMenuSelect(index: string): void {
 function openCreateDialog(): void {
   newDocumentTitle.value = '未命名表格'
   createDialogOpen.value = true
-  errorPresentation.value = null
+  clearHomeError()
 }
 
 function openMembers(document: DocumentSummary): void {
   memberDocument.value = document
-  errorPresentation.value = null
+  clearHomeError()
 }
 
 function openShares(document: DocumentSummary): void {
   shareDocument.value = document
-  errorPresentation.value = null
+  clearHomeError()
 }
 
 function handleOwnershipTransferred(): void {
@@ -264,7 +291,7 @@ async function handleCreateDocument(): Promise<void> {
   }
 
   creating.value = true
-  errorPresentation.value = null
+  clearHomeError()
 
   try {
     const document = await createDocument(title)
@@ -273,7 +300,7 @@ async function handleCreateDocument(): Promise<void> {
     newDocumentTitle.value = '未命名表格'
     await router.push(`/collaborative-sheet/${document.collaborationKey}`)
   } catch (error) {
-    errorPresentation.value = presentDocumentError(error)
+    showHomeError(presentDocumentError(error))
   } finally {
     creating.value = false
   }
@@ -295,23 +322,23 @@ async function handleImportFile(event: Event): Promise<void> {
   }
 
   if (!file.name.toLowerCase().endsWith('.xlsx')) {
-    errorPresentation.value = {
+    showHomeError({
       title: '文件格式不支持',
       message: '当前仅支持导入 .xlsx 格式的 Excel 工作簿。',
-    }
+    })
     return
   }
 
   if (file.size > MAX_XLSX_FILE_SIZE_BYTES) {
-    errorPresentation.value = {
+    showHomeError({
       title: '文件过大',
       message: '请选择不超过 20 MB 的 .xlsx 文件。',
-    }
+    })
     return
   }
 
   importing.value = true
-  errorPresentation.value = null
+  clearHomeError()
 
   try {
     const result = await importXlsxDocument(file)
@@ -325,10 +352,12 @@ async function handleImportFile(event: Event): Promise<void> {
       `/collaborative-sheet/${result.document.collaborationKey}`,
     )
   } catch (error) {
-    errorPresentation.value = toErrorPresentation(error, {
-      title: '导入失败',
-      message: '暂时无法导入该表格，请稍后重试。',
-    })
+    showHomeError(
+      toErrorPresentation(error, {
+        title: '导入失败',
+        message: '暂时无法导入该表格，请稍后重试。',
+      }),
+    )
   } finally {
     importing.value = false
   }
@@ -337,7 +366,7 @@ async function handleImportFile(event: Event): Promise<void> {
 function startRename(document: DocumentSummary): void {
   editingDocumentId.value = document.id
   renameTitle.value = document.title
-  errorPresentation.value = null
+  clearHomeError()
 }
 
 function cancelRename(): void {
@@ -353,7 +382,7 @@ async function saveRename(document: DocumentSummary): Promise<void> {
   }
 
   savingDocumentId.value = document.id
-  errorPresentation.value = null
+  clearHomeError()
 
   try {
     const updated = await renameDocument(document.id, title)
@@ -365,7 +394,7 @@ async function saveRename(document: DocumentSummary): Promise<void> {
 
     cancelRename()
   } catch (error) {
-    errorPresentation.value = presentDocumentError(error)
+    showHomeError(presentDocumentError(error))
   } finally {
     savingDocumentId.value = null
   }
@@ -380,13 +409,13 @@ async function handleTrash(document: DocumentSummary): Promise<void> {
   }
 
   operatingDocumentId.value = document.id
-  errorPresentation.value = null
+  clearHomeError()
 
   try {
     await trashDocument(document.id)
     documents.value = documents.value.filter((item) => item.id !== document.id)
   } catch (error) {
-    errorPresentation.value = presentDocumentError(error)
+    showHomeError(presentDocumentError(error))
   } finally {
     operatingDocumentId.value = null
   }
@@ -398,13 +427,13 @@ async function handleRestore(document: DocumentSummary): Promise<void> {
   }
 
   operatingDocumentId.value = document.id
-  errorPresentation.value = null
+  clearHomeError()
 
   try {
     await restoreDocument(document.id)
     documents.value = documents.value.filter((item) => item.id !== document.id)
   } catch (error) {
-    errorPresentation.value = presentDocumentError(error)
+    showHomeError(presentDocumentError(error))
   } finally {
     operatingDocumentId.value = null
   }
@@ -421,13 +450,13 @@ async function handlePermanentDelete(document: DocumentSummary): Promise<void> {
   }
 
   operatingDocumentId.value = document.id
-  errorPresentation.value = null
+  clearHomeError()
 
   try {
     await permanentlyDeleteDocument(document.id)
     documents.value = documents.value.filter((item) => item.id !== document.id)
   } catch (error) {
-    errorPresentation.value = presentDocumentError(error)
+    showHomeError(presentDocumentError(error))
   } finally {
     operatingDocumentId.value = null
   }
@@ -438,6 +467,10 @@ const handleLogout = async (): Promise<void> => {
   await router.push('/login')
 }
 
+onBeforeRouteLeave(() => {
+  deactivateHomeView()
+})
+onBeforeUnmount(deactivateHomeView)
 onMounted(() => void loadDocuments())
 </script>
 
@@ -517,12 +550,6 @@ onMounted(() => void loadDocuments())
             </el-button>
           </div>
         </div>
-
-        <AppErrorAlert
-          v-if="errorPresentation"
-          class="workspace__error"
-          :presentation="errorPresentation"
-        />
 
         <section v-if="currentUser" class="document-panel" aria-live="polite">
           <div class="document-panel__summary">

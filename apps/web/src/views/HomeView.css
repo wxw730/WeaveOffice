@@ -146,10 +146,6 @@
   white-space: nowrap;
 }
 
-.workspace__error {
-  margin-top: 20px;
-}
-
 .document-panel {
   min-height: 420px;
   margin-top: 20px;

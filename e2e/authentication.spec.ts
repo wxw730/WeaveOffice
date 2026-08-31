@@ -60,7 +60,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
     page.locator('.standalone-spreadsheet > .presence-bar'),
   ).toHaveCount(0)
   await expect(page.locator('.sheet-page__document')).toHaveText(
-    '文档：WeaveOffice Demo',
+    'WeaveOffice Demo',
   )
 
   const secondPage = await context.newPage()
@@ -114,6 +114,43 @@ test('login cookie protects the document route and authenticates WebSocket acces
   const stableDemoDocument = page.locator('.document-card').filter({
     has: page.locator(`[data-document-id="${demoDocumentId}"]`),
   })
+
+  let activeDocumentListRequests = 0
+  const activeDocumentListPattern =
+    '**/api/v1/documents?status=active'
+  await page.route(activeDocumentListPattern, async (route) => {
+    activeDocumentListRequests += 1
+    await route.continue()
+  })
+  await page
+    .getByRole('menuitem', { name: '我参与的', exact: true })
+    .click()
+  await expect.poll(() => activeDocumentListRequests).toBe(1)
+  await page
+    .getByRole('menuitem', { name: '我的文档', exact: true })
+    .click()
+  await expect.poll(() => activeDocumentListRequests).toBe(2)
+  await page.unroute(activeDocumentListPattern)
+  await expect(stableDemoDocument).toBeVisible()
+
+  await page.route(
+    activeDocumentListPattern,
+    (route) => route.abort('failed'),
+    { times: 1 },
+  )
+  await page
+    .getByRole('menuitem', { name: '我的文档', exact: true })
+    .click()
+  const homeErrorMessage = page.locator('.el-message--error')
+  await expect(homeErrorMessage).toContainText('服务连接失败')
+  await stableDemoDocument
+    .getByRole('link', { name: 'WeaveOffice Demo' })
+    .click()
+  await expect(page).toHaveURL(/\/collaborative-sheet\/demo$/)
+  await expect(homeErrorMessage).toHaveCount(0)
+  await page.getByRole('link', { name: '首页' }).click()
+  await expect(stableDemoDocument).toBeVisible()
+
   await stableDemoDocument.getByRole('button', { name: '重命名' }).click()
   await stableDemoDocument
     .getByLabel('文档名称')
@@ -144,7 +181,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
     'connected',
   )
   await expect(page.locator('.sheet-page__document')).toHaveText(
-    `文档：${importTitle}`,
+    importTitle,
   )
   const importedSheetId = await page.evaluate(
     () => window.__COLLABORATIVE_SHEET_E2E__?.getActiveSheetId() ?? '',
@@ -224,7 +261,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
     'connected',
   )
   await expect(page.locator('.sheet-page__document')).toHaveText(
-    `文档：${lifecycleTitle}`,
+    lifecycleTitle,
   )
   const readonlySecondSheetId = await page.evaluate(
     () =>
@@ -331,7 +368,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
       memberPage.getByTestId('collaboration-connection'),
     ).toHaveAttribute('data-status', 'connected')
     await expect(memberPage.locator('.sheet-page__document')).toHaveText(
-      `文档：${lifecycleTitle}`,
+      lifecycleTitle,
     )
     const connectionStatus = memberPage.getByTestId(
       'collaboration-connection',
