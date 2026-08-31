@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 
 import type { IWorkbookData, LocaleType } from '@univerjs/core'
 import ExcelJS from 'exceljs'
+import * as Y from 'yjs'
 
 import {
   createSpreadsheetExporter,
@@ -74,6 +75,15 @@ async function verify(): Promise<void> {
     startColumn: 1,
     xSplit: 1,
   })
+
+  const legacyDocument = new Y.Doc()
+  Y.applyUpdate(legacyDocument, update)
+  legacyDocument.getMap('collaborationMeta').set('schemaVersion', 5)
+  const legacyDecoded = decodeCollaborativeWorkbookUpdate(
+    Y.encodeStateAsUpdate(legacyDocument),
+  )
+  assert.equal(legacyDecoded.sheets['sheet-1']?.cellData?.[1]?.[1]?.v, 25)
+  legacyDocument.destroy()
 
   const exporter = createSpreadsheetExporter({
     async load(collaborationKey) {

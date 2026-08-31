@@ -29,6 +29,10 @@ const SHEET_CONFIG_KEY = 'config'
 const SHEET_FREEZE_KEY = 'freeze'
 
 const DEFAULT_LOCALE = 'zhCN' as LocaleType
+// Schema v6 only adds collaborative floating drawings. The current XLSX
+// exporter intentionally ignores drawings, so v5 workbook data remains fully
+// exportable without requiring a browser-side migration first.
+const MIN_EXPORTABLE_COLLABORATION_SCHEMA_VERSION = 5
 
 interface CollaborativeMergeData {
   startRowId: string
@@ -234,7 +238,11 @@ export function decodeCollaborativeWorkbookUpdate(
     const schemaVersion = document
       .getMap<unknown>(COLLABORATION_META_KEY)
       .get('schemaVersion')
-    if (schemaVersion !== CURRENT_COLLABORATION_SCHEMA_VERSION) {
+    if (
+      typeof schemaVersion !== 'number' ||
+      schemaVersion < MIN_EXPORTABLE_COLLABORATION_SCHEMA_VERSION ||
+      schemaVersion > CURRENT_COLLABORATION_SCHEMA_VERSION
+    ) {
       throw new CollaborativeWorkbookDecodeError(
         'COLLABORATIVE_WORKBOOK_SCHEMA_UNSUPPORTED',
         `当前无法导出协同数据版本 ${String(schemaVersion)}。`,

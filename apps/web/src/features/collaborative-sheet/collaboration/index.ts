@@ -45,6 +45,7 @@ export type {
   CollaborativeCellData,
   CollaborativeCellUpdate,
   CollaborativeColumnData,
+  CollaborativeDrawingData,
   CollaborativeFreezeData,
   CollaborativeMergeData,
   CollaborativeRowData,

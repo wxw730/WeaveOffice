@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 
-import type { IStyleData, IWorkbookData, IWorksheetData } from '@univerjs/core'
+import type {
+  DrawingTypeEnum,
+  ImageSourceType,
+  IStyleData,
+  IWorkbookData,
+  IWorksheetData,
+} from '@univerjs/core'
+import type { ISheetImage } from '@univerjs/sheets-drawing'
 import * as Y from 'yjs'
 
 import {
@@ -1124,6 +1131,73 @@ function verifyRemoteOnlyChangesCannotBeUndone(): void {
   peerWorkbook.destroy()
 }
 
+function verifyFloatingImageConvergenceAndMigration(): void {
+  const sourceDocument = new Y.Doc()
+  const sourceWorkbook = createLocalCollaborativeWorkbook(
+    initialWorkbook,
+    sourceDocument,
+  )
+  const sourceSheet = sourceWorkbook.getSheet('sheet-1')
+  assert(sourceSheet)
+
+  const position = {
+    from: { row: 1, column: 1, rowOffset: 4, columnOffset: 6 },
+    to: { row: 4, column: 3, rowOffset: 8, columnOffset: 10 },
+  }
+  const drawing: ISheetImage = {
+    unitId: initialWorkbook.id,
+    subUnitId: 'sheet-1',
+    drawingId: 'floating-image-1',
+    drawingType: 0 as DrawingTypeEnum,
+    imageSourceType: 'BASE64' as ImageSourceType,
+    source: 'data:image/png;base64,iVBORw0KGgo=',
+    transform: { left: 100, top: 40, width: 240, height: 120, angle: 0 },
+    sheetTransform: structuredClone(position),
+    axisAlignSheetTransform: structuredClone(position),
+  }
+
+  sourceDocument.transact(() => {
+    sourceSheet.setDrawing(drawing)
+  }, 'verify-floating-image-insert')
+
+  const peerDocument = new Y.Doc()
+  Y.applyUpdate(peerDocument, Y.encodeStateAsUpdate(sourceDocument))
+  const peerWorkbook = createLocalCollaborativeWorkbook(undefined, peerDocument)
+  const peerSheet = peerWorkbook.getSheet('sheet-1')
+  assert(peerSheet)
+  assert.equal(peerSheet.getDrawing(drawing.drawingId)?.transform?.width, 240)
+  assert.equal(peerSheet.getDrawing(drawing.drawingId)?.transform?.height, 120)
+
+  const peerState = Y.encodeStateVector(peerDocument)
+  sourceDocument.transact(() => {
+    sourceSheet.setDrawing({
+      ...drawing,
+      transform: { ...drawing.transform, width: 360, height: 180 },
+    })
+  }, 'verify-floating-image-resize')
+  Y.applyUpdate(
+    peerDocument,
+    Y.encodeStateAsUpdate(sourceDocument, peerState),
+  )
+  assert.equal(peerSheet.getDrawing(drawing.drawingId)?.transform?.width, 360)
+  assert.equal(peerSheet.getDrawing(drawing.drawingId)?.transform?.height, 180)
+
+  sourceWorkbook.collaborationMeta.set('schemaVersion', 5)
+  sourceSheet.root.delete('drawings')
+  const migratedWorkbook = createLocalCollaborativeWorkbook(
+    undefined,
+    sourceDocument,
+  )
+  assert.equal(
+    migratedWorkbook.getSchemaVersion(),
+    CURRENT_COLLABORATION_SCHEMA_VERSION,
+  )
+  assert.equal(migratedWorkbook.getSheet('sheet-1')?.drawings.size, 0)
+
+  migratedWorkbook.destroy()
+  peerWorkbook.destroy()
+}
+
 verifyHttpCompatibleUuidGeneration()
 verifyMetadataOnlyInitializationRecovery()
 verifyStyleIdMaterialization()
@@ -1142,6 +1216,7 @@ verifyWorksheetOperations()
 verifyConcurrentWorksheetOrderConvergence()
 verifyCollaborativeUndoRedoIsolation()
 verifyRemoteOnlyChangesCannotBeUndone()
+verifyFloatingImageConvergenceAndMigration()
 console.log(
-  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, shared style catalog compression, complete cell styles, conservative empty-cell normalization, rich text, fixed and automatic row dimensions, formula normalization, merge and freeze migration, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
+  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, shared style catalog compression, complete cell styles, conservative empty-cell normalization, rich text, fixed and automatic row dimensions, formula normalization, merge and freeze migration, floating image resize data, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
 )

@@ -32,6 +32,7 @@ const COLUMN_ORDER_KEY = 'columnOrder'
 const MERGES_KEY = 'merges'
 const SHEET_CONFIG_KEY = 'config'
 const SHEET_FREEZE_KEY = 'freeze'
+const SHEET_DRAWINGS_KEY = 'drawings'
 
 interface CollaborativeMergeData {
   startRowId: string
@@ -249,6 +250,7 @@ function populateWorksheetRoot(
   root.set(MERGES_KEY, merges)
   root.set(SHEET_CONFIG_KEY, config)
   root.set(SHEET_FREEZE_KEY, freezeMap)
+  root.set(SHEET_DRAWINGS_KEY, new Y.Map())
 
   const {
     id = sheetId,

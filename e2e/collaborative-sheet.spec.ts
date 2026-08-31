@@ -1614,3 +1614,81 @@ test('large clipboard paste and batch styles converge without duplicated style p
     await secondContext.close()
   }
 })
+
+test('floating image resize keeps its ratio and converges after refresh', async ({
+  browser,
+}) => {
+  const roomId = `floating-image-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    const drawingId = await firstPage.evaluate(async (sheetId) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+      return driver.insertFloatingImage(sheetId, 1, 1, 240, 120)
+    }, INITIAL_SHEET_ID)
+
+    await expect
+      .poll(() =>
+        secondPage.evaluate(
+          ({ sheetId, drawingId }) =>
+            window.__COLLABORATIVE_SHEET_E2E__
+              ?.getFloatingImages(sheetId)
+              .find((image) => image.drawingId === drawingId),
+          { sheetId: INITIAL_SHEET_ID, drawingId },
+        ),
+      )
+      .toEqual({ drawingId, width: 240, height: 120 })
+
+    expect(
+      await secondPage.evaluate(
+        ({ sheetId, drawingId }) =>
+          window.__COLLABORATIVE_SHEET_E2E__?.setFloatingImageSize(
+            sheetId,
+            drawingId,
+            360,
+            180,
+          ),
+        { sheetId: INITIAL_SHEET_ID, drawingId },
+      ),
+    ).toBe(true)
+
+    await expect
+      .poll(() =>
+        firstPage.evaluate(
+          ({ sheetId, drawingId }) =>
+            window.__COLLABORATIVE_SHEET_E2E__
+              ?.getFloatingImages(sheetId)
+              .find((image) => image.drawingId === drawingId),
+          { sheetId: INITIAL_SHEET_ID, drawingId },
+        ),
+      )
+      .toEqual({ drawingId, width: 360, height: 180 })
+
+    await firstPage.reload()
+    await waitForSpreadsheet(firstPage)
+    const restoredImage = await firstPage.evaluate(
+      ({ sheetId, drawingId }) =>
+        window.__COLLABORATIVE_SHEET_E2E__
+          ?.getFloatingImages(sheetId)
+          .find((image) => image.drawingId === drawingId),
+      { sheetId: INITIAL_SHEET_ID, drawingId },
+    )
+    expect(restoredImage).toEqual({ drawingId, width: 360, height: 180 })
+    expect(
+      restoredImage ? restoredImage.width / restoredImage.height : 0,
+    ).toBe(2)
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})

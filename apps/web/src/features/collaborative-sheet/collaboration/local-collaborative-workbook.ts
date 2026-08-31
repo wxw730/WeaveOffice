@@ -29,6 +29,7 @@ import type {
   CollaborativeCellData,
   CollaborativeCellUpdate,
   CollaborativeColumnData,
+  CollaborativeDrawingData,
   CollaborativeFreezeData,
   CollaborativeMergeData,
   CollaborativeRowData,
@@ -53,6 +54,7 @@ const COLUMN_ORDER_KEY = 'columnOrder'
 const MERGES_KEY = 'merges'
 const SHEET_CONFIG_KEY = 'config'
 const SHEET_FREEZE_KEY = 'freeze'
+const SHEET_DRAWINGS_KEY = 'drawings'
 
 export { CURRENT_COLLABORATION_SCHEMA_VERSION } from '@weaveoffice/shared'
 const BOOLEAN_FALSE: BooleanNumber = 0
@@ -288,6 +290,7 @@ export class LocalCollaborativeSheet {
   readonly merges: Y.Map<CollaborativeMergeData>
   readonly config: Y.Map<unknown>
   readonly freeze: Y.Map<unknown>
+  readonly drawings: Y.Map<CollaborativeDrawingData>
 
   constructor(
     private readonly document: Y.Doc,
@@ -303,6 +306,7 @@ export class LocalCollaborativeSheet {
     this.merges = getRequiredMap(root, MERGES_KEY)
     this.config = getRequiredMap(root, SHEET_CONFIG_KEY)
     this.freeze = getRequiredMap(root, SHEET_FREEZE_KEY)
+    this.drawings = getRequiredMap(root, SHEET_DRAWINGS_KEY)
   }
 
   getMeta(): CollaborativeWorksheetMeta {
@@ -340,6 +344,19 @@ export class LocalCollaborativeSheet {
       startColumn: columnRange ? columnRange.end + 1 : -1,
       xSplit: columnRange ? columnRange.end - columnRange.start + 1 : 0,
     }
+  }
+
+  getDrawing(drawingId: string): CollaborativeDrawingData | undefined {
+    const drawing = this.drawings.get(drawingId)
+    return drawing === undefined ? undefined : cloneValue(drawing)
+  }
+
+  setDrawing(drawing: CollaborativeDrawingData): void {
+    this.drawings.set(drawing.drawingId, cloneValue(drawing))
+  }
+
+  deleteDrawing(drawingId: string): void {
+    this.drawings.delete(drawingId)
   }
 
   setFreeze(freeze: IFreeze | undefined): void {
@@ -1090,6 +1107,7 @@ export class LocalCollaborativeWorkbook {
     root.set(MERGES_KEY, new Y.Map<CollaborativeMergeData>())
     root.set(SHEET_CONFIG_KEY, new Y.Map<unknown>())
     root.set(SHEET_FREEZE_KEY, new Y.Map<unknown>())
+    root.set(SHEET_DRAWINGS_KEY, new Y.Map<CollaborativeDrawingData>())
     this.sheets.set(sheetId, root)
 
     const sheet = new LocalCollaborativeSheet(
@@ -1285,6 +1303,12 @@ export class LocalCollaborativeWorkbook {
     }
 
     this.document.transact(() => {
+      if (currentVersion < 6) {
+        for (const root of this.sheets.values()) {
+          this.migrateSheetDrawings(root)
+        }
+      }
+
       if (currentVersion < 2) {
         for (const root of this.sheets.values()) {
           this.migrateSheetToStableDimensionIds(root)
@@ -1406,6 +1430,12 @@ export class LocalCollaborativeWorkbook {
 
     meta.set('rowCount', rowOrder.length)
     meta.set('columnCount', columnOrder.length)
+  }
+
+  private migrateSheetDrawings(root: Y.Map<unknown>): void {
+    if (!(root.get(SHEET_DRAWINGS_KEY) instanceof Y.Map)) {
+      root.set(SHEET_DRAWINGS_KEY, new Y.Map<CollaborativeDrawingData>())
+    }
   }
 
   private migrateSheetMergesToStableIds(root: Y.Map<unknown>): void {

@@ -6,6 +6,7 @@ import type {
   IWorkbookData,
   IWorksheetData,
 } from '@univerjs/core'
+import type { ISheetImage } from '@univerjs/sheets-drawing'
 
 export type CollaborativeWorkbookMeta = Omit<
   IWorkbookData,
@@ -31,6 +32,7 @@ export type CollaborativeWorksheetConfig = Omit<
 >
 
 export type CollaborativeCellData = ICellData
+export type CollaborativeDrawingData = ISheetImage
 export type CollaborativeRowData = Partial<IRowData>
 export type CollaborativeColumnData = Partial<IColumnData>
 export interface CollaborativeMergeData {

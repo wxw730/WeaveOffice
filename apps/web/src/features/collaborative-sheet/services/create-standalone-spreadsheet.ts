@@ -1,14 +1,21 @@
 import type { IFreeze, IStyleData, IWorkbookData } from '@univerjs/core'
-import { LocaleType, mergeLocales, Univer } from '@univerjs/core'
+import { ImageSourceType, LocaleType, mergeLocales, Univer } from '@univerjs/core'
 import { FUniver } from '@univerjs/core/facade'
 import { UniverDocsPlugin } from '@univerjs/docs'
 import { UniverDocsUIPlugin } from '@univerjs/docs-ui'
+import { IDrawingManagerService, UniverDrawingPlugin } from '@univerjs/drawing'
+import { UniverDrawingUIPlugin } from '@univerjs/drawing-ui'
 import { UniverFormulaEnginePlugin } from '@univerjs/engine-formula'
 import {
   IRenderManagerService,
   UniverRenderEnginePlugin,
 } from '@univerjs/engine-render'
 import { UniverSheetsPlugin } from '@univerjs/sheets'
+import {
+  ISheetDrawingService,
+  UniverSheetsDrawingPlugin,
+} from '@univerjs/sheets-drawing'
+import { UniverSheetsDrawingUIPlugin } from '@univerjs/sheets-drawing-ui'
 import { UniverSheetsFormulaPlugin } from '@univerjs/sheets-formula'
 import { UniverSheetsFormulaUIPlugin } from '@univerjs/sheets-formula-ui'
 import { UniverSheetsNumfmtPlugin } from '@univerjs/sheets-numfmt'
@@ -25,13 +32,17 @@ import * as Y from 'yjs'
 
 import DesignZhCN from '@univerjs/design/locale/zh-CN'
 import DocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN'
+import DrawingUIZhCN from '@univerjs/drawing-ui/locale/zh-CN'
 import SheetsZhCN from '@univerjs/sheets/locale/zh-CN'
+import SheetsDrawingUIZhCN from '@univerjs/sheets-drawing-ui/locale/zh-CN'
 import SheetsFormulaUIZhCN from '@univerjs/sheets-formula-ui/locale/zh-CN'
 import SheetsNumfmtUIZhCN from '@univerjs/sheets-numfmt-ui/locale/zh-CN'
 import SheetsUIZhCN from '@univerjs/sheets-ui/locale/zh-CN'
 import UIZhCN from '@univerjs/ui/locale/zh-CN'
 
 import '@univerjs/sheets/facade'
+import '@univerjs/sheets-drawing/facade'
+import '@univerjs/sheets-drawing-ui/facade'
 import '@univerjs/sheets-formula/facade'
 import '@univerjs/sheets-numfmt/facade'
 import '@univerjs/sheets-ui/facade'
@@ -41,6 +52,7 @@ import {
   createUniverAwarenessAdapter,
   createUniverYjsAdapter,
   createUniverYjsDimensionAdapter,
+  createUniverYjsDrawingAdapter,
   createUniverYjsFreezeAdapter,
   createUniverYjsMergeAdapter,
   createUniverYjsRemoteApplyGuard,
@@ -51,6 +63,7 @@ import {
   type UniverAwarenessAdapter,
   type UniverYjsAdapter,
   type UniverYjsDimensionAdapter,
+  type UniverYjsDrawingAdapter,
   type UniverYjsFreezeAdapter,
   type UniverYjsMergeAdapter,
   type UniverYjsStructureAdapter,
@@ -122,6 +135,13 @@ export interface StandaloneSpreadsheetTestDriver {
   hideRows(sheetId: string, row: number, count: number): void
   insertColumns(sheetId: string, column: number, count: number): void
   insertRows(sheetId: string, row: number, count: number): void
+  insertFloatingImage(
+    sheetId: string,
+    row: number,
+    column: number,
+    width: number,
+    height: number,
+  ): Promise<string>
   insertSheet(name: string): string
   mergeCells(
     sheetId: string,
@@ -135,6 +155,12 @@ export interface StandaloneSpreadsheetTestDriver {
   setActiveSheet(sheetId: string): void
   setColumnWidth(sheetId: string, column: number, width: number): void
   setFreeze(sheetId: string, freeze: IFreeze): void
+  setFloatingImageSize(
+    sheetId: string,
+    drawingId: string,
+    width: number,
+    height: number,
+  ): Promise<boolean>
   setRowHeight(sheetId: string, row: number, height: number): void
   setCellValue(
     sheetId: string,
@@ -156,6 +182,7 @@ export interface StandaloneSpreadsheetTestDriver {
   ): void
   showColumns(sheetId: string, column: number, count: number): void
   showRows(sheetId: string, row: number, count: number): void
+  getFloatingImages(sheetId: string): SpreadsheetFloatingImageSnapshot[]
   unmergeCells(
     sheetId: string,
     row: number,
@@ -163,6 +190,12 @@ export interface StandaloneSpreadsheetTestDriver {
     rowCount: number,
     columnCount: number,
   ): void
+}
+
+export interface SpreadsheetFloatingImageSnapshot {
+  drawingId: string
+  height: number
+  width: number
 }
 
 export interface SpreadsheetRangeSnapshot {
@@ -203,7 +236,9 @@ export async function createStandaloneSpreadsheet(
     DesignZhCN,
     UIZhCN,
     DocsUIZhCN,
+    DrawingUIZhCN,
     SheetsZhCN,
+    SheetsDrawingUIZhCN,
     SheetsUIZhCN,
     SheetsFormulaUIZhCN,
     SheetsNumfmtUIZhCN,
@@ -219,6 +254,7 @@ export async function createStandaloneSpreadsheet(
   let univerAPI: FUniver | null = null
   let adapter: UniverYjsAdapter | null = null
   let dimensionAdapter: UniverYjsDimensionAdapter | null = null
+  let drawingAdapter: UniverYjsDrawingAdapter | null = null
   let freezeAdapter: UniverYjsFreezeAdapter | null = null
   let mergeAdapter: UniverYjsMergeAdapter | null = null
   let structureAdapter: UniverYjsStructureAdapter | null = null
@@ -228,6 +264,7 @@ export async function createStandaloneSpreadsheet(
   let collaborativeUndoManager: CollaborativeUndoManager | null = null
   let undoRedoAdapter: UniverYjsUndoRedoAdapter | null = null
   let readonlySelectionSubscription: { unsubscribe(): void } | null = null
+  let sheetDrawingService: ISheetDrawingService | null = null
 
   const clearReadonlySelectionSubscription = (): void => {
     const subscription = readonlySelectionSubscription
@@ -289,6 +326,8 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(UniverRenderEnginePlugin)
     univer.registerPlugin(UniverFormulaEnginePlugin)
     univer.registerPlugin(UniverUIPlugin, { container })
+    univer.registerPlugin(UniverDrawingPlugin)
+    univer.registerPlugin(UniverDrawingUIPlugin)
     univer.registerPlugin(UniverDocsPlugin)
     univer.registerPlugin(UniverDocsUIPlugin)
     univer.registerPlugin(UniverSheetsPlugin)
@@ -297,9 +336,21 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(UniverSheetsFormulaUIPlugin)
     univer.registerPlugin(UniverSheetsNumfmtPlugin)
     univer.registerPlugin(UniverSheetsNumfmtUIPlugin)
+    univer.registerPlugin(UniverSheetsDrawingPlugin)
+    univer.registerPlugin(UniverSheetsDrawingUIPlugin)
 
     univerAPI = FUniver.newAPI(univer)
     univerAPI.createWorkbook(workbookData)
+
+    const drawingManagerService = univer
+      .__getInjector()
+      .get(IDrawingManagerService)
+    sheetDrawingService = univer.__getInjector().get(ISheetDrawingService)
+
+    if (options.readOnly) {
+      drawingManagerService.setDrawingEditable(false)
+      sheetDrawingService.setDrawingEditable(false)
+    }
 
     if (options.collaborativeWorkbook) {
       const remoteApplyGuard = createUniverYjsRemoteApplyGuard()
@@ -316,6 +367,13 @@ export async function createStandaloneSpreadsheet(
       })
       dimensionAdapter = createUniverYjsDimensionAdapter({
         collaborativeWorkbook: options.collaborativeWorkbook,
+        univerAPI,
+        workbookId: workbookData.id,
+      })
+      drawingAdapter = createUniverYjsDrawingAdapter({
+        collaborativeWorkbook: options.collaborativeWorkbook,
+        drawingService: sheetDrawingService,
+        readOnly: options.readOnly,
         univerAPI,
         workbookId: workbookData.id,
       })
@@ -348,6 +406,7 @@ export async function createStandaloneSpreadsheet(
             worksheetAdapter.getTransactionOrigin(),
             adapter.getTransactionOrigin(),
             dimensionAdapter.getTransactionOrigin(),
+            drawingAdapter.getTransactionOrigin(),
             visibilityAdapter.getTransactionOrigin(),
             structureAdapter.getTransactionOrigin(),
             freezeAdapter.getTransactionOrigin(),
@@ -383,6 +442,7 @@ export async function createStandaloneSpreadsheet(
     structureAdapter?.dispose()
     visibilityAdapter?.dispose()
     dimensionAdapter?.dispose()
+    drawingAdapter?.dispose()
     adapter?.dispose()
     worksheetAdapter?.dispose()
     univer.dispose()
@@ -580,6 +640,21 @@ export async function createStandaloneSpreadsheet(
     insertRows(sheetId, row, count) {
       getSheet(sheetId).insertRows(row, count)
     },
+    async insertFloatingImage(sheetId, row, column, width, height) {
+      const image = await getSheet(sheetId)
+        .newOverGridImage()
+        .setSource(
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+3MxZ5wAAAABJRU5ErkJggg==',
+          ImageSourceType.BASE64,
+        )
+        .setRow(row)
+        .setColumn(column)
+        .setWidth(width)
+        .setHeight(height)
+        .buildAsync()
+      getSheet(sheetId).insertImages([image])
+      return image.drawingId
+    },
     insertSheet(name) {
       return getWorkbook().insertSheet(name).getSheetId()
     },
@@ -602,6 +677,10 @@ export async function createStandaloneSpreadsheet(
     },
     setFreeze(sheetId, freeze) {
       getSheet(sheetId).setFreeze(freeze)
+    },
+    setFloatingImageSize(sheetId, drawingId, width, height) {
+      const image = getSheet(sheetId).getImageById(drawingId)
+      return image ? image.setSizeAsync(width, height) : Promise.resolve(false)
     },
     setRowHeight(sheetId, row, height) {
       getSheet(sheetId).setRowHeight(row, height)
@@ -632,6 +711,25 @@ export async function createStandaloneSpreadsheet(
     },
     showRows(sheetId, row, count) {
       getSheet(sheetId).showRows(row, count)
+    },
+    getFloatingImages(sheetId) {
+      if (!sheetDrawingService) return []
+
+      return getSheet(sheetId)
+        .getImages()
+        .map((image) =>
+          sheetDrawingService?.getDrawingByParam({
+            unitId: workbookData.id,
+            subUnitId: sheetId,
+            drawingId: image.getId(),
+          }),
+        )
+        .filter((drawing) => drawing?.transform)
+        .map((drawing) => ({
+          drawingId: drawing?.drawingId ?? '',
+          height: drawing?.transform?.height ?? 0,
+          width: drawing?.transform?.width ?? 0,
+        }))
     },
     unmergeCells(sheetId, row, column, rowCount, columnCount) {
       getSheet(sheetId)
@@ -665,6 +763,8 @@ export async function createStandaloneSpreadsheet(
         structureAdapter = null
         visibilityAdapter?.dispose()
         visibilityAdapter = null
+        drawingAdapter?.dispose()
+        drawingAdapter = null
         dimensionAdapter?.dispose()
         dimensionAdapter = null
         adapter?.dispose()
@@ -678,6 +778,7 @@ export async function createStandaloneSpreadsheet(
         } finally {
           univerAPI?.dispose()
           univerAPI = null
+          sheetDrawingService = null
         }
       }
     },

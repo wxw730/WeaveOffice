@@ -9,6 +9,11 @@ export {
   type UniverYjsDimensionAdapterOptions,
 } from './univer-yjs-dimension-adapter'
 export {
+  createUniverYjsDrawingAdapter,
+  UniverYjsDrawingAdapter,
+  type UniverYjsDrawingAdapterOptions,
+} from './univer-yjs-drawing-adapter'
+export {
   createUniverYjsFreezeAdapter,
   UniverYjsFreezeAdapter,
   type UniverYjsFreezeAdapterOptions,
