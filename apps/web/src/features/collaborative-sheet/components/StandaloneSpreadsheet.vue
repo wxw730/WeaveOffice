@@ -24,6 +24,10 @@ import {
   type CollaborativeSpreadsheetInitializationStatus,
 } from '../services/create-collaborative-spreadsheet-lifecycle'
 import { createStandaloneSpreadsheet } from '../services/create-standalone-spreadsheet'
+import {
+  createSpreadsheetInitializationPerformanceRecorder,
+  publishSpreadsheetInitializationPerformance,
+} from '../services/spreadsheet-initialization-performance'
 import '../styles/univer.css'
 
 const props = defineProps<{
@@ -127,6 +131,11 @@ const isCanvasScrollbarPointer = (event: PointerEvent): boolean => {
   )
 }
 
+const waitForFirstRenderedFrame = (): Promise<void> =>
+  new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  })
+
 const handleReadOnlyClick = (event: MouseEvent): void => {
   if (isReadOnlyNavigationTarget(event.target)) {
     return
@@ -148,6 +157,12 @@ const handleReadOnlyPointerDown = (event: PointerEvent): void => {
 
 onMounted(async () => {
   window.addEventListener('pagehide', handlePageHide)
+
+  const initializationPerformance =
+    createSpreadsheetInitializationPerformanceRecorder({
+      documentId: props.documentId,
+      onComplete: publishSpreadsheetInitializationPerformance,
+    })
 
   if (!container.value) {
     initializationError.value = {
@@ -171,6 +186,7 @@ onMounted(async () => {
         name: access.user.displayName,
       }
     }
+    initializationPerformance.mark('document-access-ready')
     emit('read-only-change', isReadOnly.value)
 
     const initialWorkbookData =
@@ -190,6 +206,12 @@ onMounted(async () => {
       },
       onInitializationStatus(status) {
         initializationStatus.value = status
+        if (status === 'syncing') {
+          initializationPerformance.mark('collaboration-connected')
+        }
+      },
+      onPerformanceMilestone(milestone) {
+        initializationPerformance.mark(milestone)
       },
       readOnly: isReadOnly.value,
       shareToken: props.shareToken,
@@ -206,6 +228,10 @@ onMounted(async () => {
     initialized.value = true
     if (import.meta.env.VITE_ENABLE_E2E_DRIVER === 'true') {
       window.__COLLABORATIVE_SHEET_E2E__ = createdLifecycle.testDriver
+    }
+    await waitForFirstRenderedFrame()
+    if (!stopped) {
+      initializationPerformance.complete()
     }
   } catch (error) {
     console.error('Collaborative spreadsheet initialization failed.', error)

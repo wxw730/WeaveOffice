@@ -15,4 +15,7 @@ interface ImportMeta {
 
 interface Window {
   __COLLABORATIVE_SHEET_E2E__?: import('./features/collaborative-sheet/services/create-collaborative-spreadsheet-lifecycle').CollaborativeSpreadsheetTestDriver
+  __WEAVEOFFICE_DIAGNOSTICS__?: {
+    spreadsheetInitializations: import('./features/collaborative-sheet/services/spreadsheet-initialization-performance').SpreadsheetInitializationPerformanceSnapshot[]
+  }
 }

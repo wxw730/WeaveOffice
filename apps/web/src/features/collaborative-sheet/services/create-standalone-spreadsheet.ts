@@ -127,6 +127,12 @@ export interface StandaloneSpreadsheetTestDriver {
     column: number,
     value: string | number | boolean,
   ): void
+  setCellValues(
+    sheetId: string,
+    row: number,
+    column: number,
+    values: Array<Array<string | number | boolean>>,
+  ): void
   setCellWrap(
     sheetId: string,
     row: number,
@@ -538,6 +544,21 @@ export async function createStandaloneSpreadsheet(
     },
     setCellValue(sheetId, row, column, value) {
       getSheet(sheetId).getRange(row, column).setValue(value)
+    },
+    setCellValues(sheetId, row, column, values) {
+      const columnCount = values[0]?.length ?? 0
+
+      if (
+        values.length === 0 ||
+        columnCount === 0 ||
+        values.some((rowValues) => rowValues.length !== columnCount)
+      ) {
+        throw new Error('Spreadsheet batch values must be a non-empty rectangle.')
+      }
+
+      getSheet(sheetId)
+        .getRange(row, column, values.length, columnCount)
+        .setValues(values)
     },
     setCellWrap(sheetId, row, column, enabled) {
       getSheet(sheetId).getRange(row, column).setWrap(enabled)

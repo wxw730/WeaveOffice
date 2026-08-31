@@ -33,6 +33,9 @@ export interface CreateCollaborativeSpreadsheetLifecycleOptions {
   onInitializationStatus?(
     status: CollaborativeSpreadsheetInitializationStatus,
   ): void
+  onPerformanceMilestone?(
+    milestone: CollaborativeSpreadsheetLifecyclePerformanceMilestone,
+  ): void
   readOnly?: boolean
   shareToken?: string
   user?: CollaborationUserIdentity
@@ -42,6 +45,11 @@ export interface CreateCollaborativeSpreadsheetLifecycleOptions {
 export type CollaborativeSpreadsheetInitializationStatus =
   | CollaborationInitialSyncStatus
   | 'preparing-editor'
+
+export type CollaborativeSpreadsheetLifecyclePerformanceMilestone =
+  | 'collaboration-synced'
+  | 'workbook-materialized'
+  | 'editor-ready'
 
 export interface CollaborativeSpreadsheetLifecycle {
   readonly documentId: string
@@ -96,12 +104,14 @@ export async function createCollaborativeSpreadsheetLifecycle(
         user: options.user,
       })
     options.signal?.throwIfAborted()
+    options.onPerformanceMilestone?.('collaboration-synced')
     options.onInitializationStatus?.('preparing-editor')
 
     unsubscribeAwareness = collaborationSession.awareness.subscribe(
       options.onAwarenessChange,
     )
     const workbookData = collaborationSession.workbook.toWorkbookData()
+    options.onPerformanceMilestone?.('workbook-materialized')
 
     spreadsheetSession = await options.factories.createSpreadsheetSession(
       options.container,
@@ -114,6 +124,7 @@ export async function createCollaborativeSpreadsheetLifecycle(
       },
     )
     options.signal?.throwIfAborted()
+    options.onPerformanceMilestone?.('editor-ready')
 
     const activeCollaborationSession = collaborationSession
     const testDriver: CollaborativeSpreadsheetTestDriver = {

@@ -121,6 +121,7 @@ function createFakeSpreadsheetSession(events: string[]): StandaloneSpreadsheetSe
       setFreeze() {},
       setRowHeight() {},
       setCellValue() {},
+      setCellValues() {},
       showColumns() {},
       showRows() {},
       unmergeCells() {},
@@ -226,6 +227,32 @@ async function verifyInitializationStatusForwarding(): Promise<void> {
   lifecycle.dispose()
 }
 
+async function verifyPerformanceMilestones(): Promise<void> {
+  const events: string[] = []
+  const milestones: string[] = []
+  const factories: CollaborativeSpreadsheetLifecycleFactories = {
+    async createCollaborationSession() {
+      return createFakeCollaborationSession(events)
+    },
+    async createSpreadsheetSession() {
+      return createFakeSpreadsheetSession(events)
+    },
+  }
+  const lifecycle = await createCollaborativeSpreadsheetLifecycle({
+    ...createOptions(factories, events),
+    onPerformanceMilestone(milestone) {
+      milestones.push(milestone)
+    },
+  })
+
+  assert.deepEqual(milestones, [
+    'collaboration-synced',
+    'workbook-materialized',
+    'editor-ready',
+  ])
+  lifecycle.dispose()
+}
+
 async function verifyFailedSpreadsheetInitialization(): Promise<void> {
   const events: string[] = []
   const initializationError = new Error('spreadsheet initialization failed')
@@ -321,6 +348,7 @@ async function verifyAbortDuringSpreadsheetInitialization(): Promise<void> {
 await verifySuccessfulLifecycle()
 await verifyReadonlyOptionForwarding()
 await verifyInitializationStatusForwarding()
+await verifyPerformanceMilestones()
 await verifyFailedSpreadsheetInitialization()
 await verifyAbortDuringCollaborationInitialization()
 await verifyAbortDuringSpreadsheetInitialization()

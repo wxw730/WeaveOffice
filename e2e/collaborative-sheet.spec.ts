@@ -3,10 +3,14 @@ import { randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 
 import type { CollaborativeSpreadsheetTestDriver } from '../apps/web/src/features/collaborative-sheet/services/create-collaborative-spreadsheet-lifecycle'
+import type { SpreadsheetInitializationPerformanceSnapshot } from '../apps/web/src/features/collaborative-sheet/services/spreadsheet-initialization-performance'
 
 declare global {
   interface Window {
     __COLLABORATIVE_SHEET_E2E__?: CollaborativeSpreadsheetTestDriver
+    __WEAVEOFFICE_DIAGNOSTICS__?: {
+      spreadsheetInitializations: SpreadsheetInitializationPerformanceSnapshot[]
+    }
   }
 }
 
@@ -22,6 +26,41 @@ async function waitForSpreadsheet(page: Page): Promise<void> {
     'connected',
   )
   await page.waitForFunction(() => Boolean(window.__COLLABORATIVE_SHEET_E2E__))
+}
+
+async function getLatestInitializationPerformance(
+  page: Page,
+): Promise<SpreadsheetInitializationPerformanceSnapshot> {
+  await page.waitForFunction(
+    () =>
+      (window.__WEAVEOFFICE_DIAGNOSTICS__?.spreadsheetInitializations.length ??
+        0) > 0,
+  )
+
+  return page.evaluate(() => {
+    const snapshot =
+      window.__WEAVEOFFICE_DIAGNOSTICS__?.spreadsheetInitializations.at(-1)
+
+    if (!snapshot) {
+      throw new Error('Spreadsheet initialization performance is unavailable.')
+    }
+
+    return snapshot
+  })
+}
+
+function expectInitializationPerformance(
+  snapshot: SpreadsheetInitializationPerformanceSnapshot,
+  documentId: string,
+): void {
+  expect(snapshot.documentId).toBe(documentId)
+  expect(snapshot.version).toBe(1)
+  expect(snapshot.phases.totalMs).toBeGreaterThan(0)
+  for (const duration of Object.values(snapshot.phases)) {
+    expect(duration).toBeGreaterThanOrEqual(0)
+  }
+  expect(snapshot.editorResource?.name).toContain('StandaloneSpreadsheet')
+  expect(snapshot.editorResource?.durationMs).toBeGreaterThanOrEqual(0)
 }
 
 async function setCellValue(
@@ -41,6 +80,26 @@ async function setCellValue(
       )
     },
     { sheetId, row, column, value },
+  )
+}
+
+async function setCellValues(
+  page: Page,
+  sheetId: string,
+  row: number,
+  column: number,
+  values: Array<Array<string | number | boolean>>,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, row, column, values }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      driver.setCellValues(sheetId, row, column, values)
+    },
+    { sheetId, row, column, values },
   )
 }
 
@@ -484,6 +543,10 @@ test('two clients synchronize mouse and keyboard edits, formula errors, and loca
   try {
     await firstPage.goto(documentPath)
     await waitForSpreadsheet(firstPage)
+    expectInitializationPerformance(
+      await getLatestInitializationPerformance(firstPage),
+      roomId,
+    )
     await secondPage.goto(documentPath)
     await waitForSpreadsheet(secondPage)
 
@@ -1256,6 +1319,108 @@ test('sustained concurrent and offline edits converge without write loops', asyn
     await expect
       .poll(() => getCollaborationStateVector(secondPage))
       .toBe(settledStateVector)
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('twenty-thousand-cell batch converges and survives a browser refresh', async ({
+  browser,
+}) => {
+  test.setTimeout(180_000)
+
+  const roomId = `large-document-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+  const rowCount = 200
+  const columnCount = 100
+  const values = Array.from({ length: rowCount }, (_, row) =>
+    Array.from(
+      { length: columnCount },
+      (_, column) => row * columnCount + column,
+    ),
+  )
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await firstPage.evaluate(
+      ({ sheetId, rowCount, columnCount }) => {
+        const driver = window.__COLLABORATIVE_SHEET_E2E__
+        if (!driver) {
+          throw new Error('Spreadsheet E2E driver is not ready.')
+        }
+
+        driver.insertRows(
+          sheetId,
+          driver.getRowCount(sheetId) - 1,
+          rowCount - 100,
+        )
+        driver.insertColumns(
+          sheetId,
+          driver.getColumnCount(sheetId) - 1,
+          columnCount - 26,
+        )
+      },
+      { sheetId: INITIAL_SHEET_ID, rowCount, columnCount },
+    )
+
+    await expect
+      .poll(() => getDimensionCount(secondPage), { timeout: 30_000 })
+      .toEqual({ columns: columnCount, rows: rowCount })
+
+    await setCellValues(
+      firstPage,
+      INITIAL_SHEET_ID,
+      0,
+      0,
+      values,
+    )
+
+    await expect
+      .poll(
+        () =>
+          getCellValue(
+            secondPage,
+            INITIAL_SHEET_ID,
+            rowCount - 1,
+            columnCount - 1,
+          ),
+        { timeout: 60_000 },
+      )
+      .toBe(rowCount * columnCount - 1)
+    expect(await getCellValue(secondPage, INITIAL_SHEET_ID, 75, 44)).toBe(
+      7_544,
+    )
+
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    expectInitializationPerformance(
+      await getLatestInitializationPerformance(secondPage),
+      roomId,
+    )
+    expect(
+      await getCellValue(
+        secondPage,
+        INITIAL_SHEET_ID,
+        rowCount - 1,
+        columnCount - 1,
+      ),
+    ).toBe(rowCount * columnCount - 1)
+    expect(await getCellValue(secondPage, INITIAL_SHEET_ID, 0, 0)).toBe(0)
+
+    await expect
+      .poll(() => getCollaborationStateVector(secondPage), {
+        timeout: 30_000,
+      })
+      .toBe(await getCollaborationStateVector(firstPage))
   } finally {
     await firstContext.close()
     await secondContext.close()

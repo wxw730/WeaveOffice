@@ -56,3 +56,23 @@ npm run verify:collaboration-metrics
 ```
 
 测试使用内存中的 Y.Doc，不需要数据库，并验证诊断过程不会创建 Yjs 根类型或改变文档状态。
+
+## 浏览器初始化指标
+
+打开表格后，前端会在当前标签页内保留最近 20 次初始化结果。浏览器控制台可以直接查看：
+
+```js
+window.__WEAVEOFFICE_DIAGNOSTICS__.spreadsheetInitializations
+```
+
+每条结果包含文档权限加载、协作连接、Yjs 首次同步、Yjs 到 Univer 工作簿数据转换、Univer
+初始化、首帧渲染和总耗时。首次按需加载表格编辑器时还会记录对应 JavaScript 资源的传输大小、
+压缩后大小、解压后大小和加载耗时。指标只保存在当前页面内存和浏览器控制台，不上传单元格内容，
+也不会写入数据库。
+
+前端还会在初始化完成时触发 `weaveoffice:spreadsheet-initialized` 浏览器事件，后续可以在不修改
+协同适配器的前提下接入监控上报。指标逻辑回归命令：
+
+```bash
+npm run verify:spreadsheet-performance
+```
