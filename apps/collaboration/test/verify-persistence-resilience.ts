@@ -10,7 +10,10 @@ import * as Y from 'yjs'
 import type { CollaborationPersistence } from '@weaveoffice/collaboration-core'
 import { createCollaborationRoomName } from '@weaveoffice/shared'
 
-import { createCollaborationServer } from '../src/main.js'
+import {
+  createCollaborationServer,
+  type CollaborationServerMetrics,
+} from '../src/main.js'
 import {
   parseCollaborationCompactionThreshold,
   parseCollaborationDataDirectory,
@@ -35,7 +38,9 @@ interface PersistenceHealth {
 interface EndpointResult {
   body: {
     persistence: PersistenceHealth
+    runtime: CollaborationServerMetrics['runtime']
     status: string
+    transport: CollaborationServerMetrics['transport']
     websocketCompression: {
       enabled: boolean
       thresholdBytes: number
@@ -288,6 +293,12 @@ async function verifyActiveRoomCompactionThreshold(): Promise<void> {
     assert.equal(health.body.persistence.compactionCount, 1)
     assert.equal(health.body.websocketCompression.enabled, true)
     assert.equal(health.body.websocketCompression.thresholdBytes, 1024)
+    assert.ok(health.body.runtime.residentSetBytes > 0)
+    assert.ok(health.body.runtime.heapUsedBytes > 0)
+    assert.equal(health.body.transport.acceptedConnections, 1)
+    assert.equal(health.body.transport.activeConnections, 1)
+    assert.equal(health.body.transport.compressedConnections, 1)
+    assert.equal(health.body.transport.uncompressedConnections, 0)
   } finally {
     provider?.destroy()
     document?.destroy()

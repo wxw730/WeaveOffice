@@ -148,6 +148,13 @@ async function verify(): Promise<void> {
 
   try {
     await Promise.all(providers.map(waitForSync))
+    const initialTransportMetrics = server.getMetrics().transport
+    assert.equal(initialTransportMetrics.acceptedConnections, 3)
+    assert.equal(initialTransportMetrics.activeConnections, 3)
+    assert.equal(initialTransportMetrics.compressedConnections, 3)
+    assert.equal(initialTransportMetrics.uncompressedConnections, 0)
+    assert.ok(initialTransportMetrics.receivedBytes > 0)
+    assert.ok(initialTransportMetrics.sentBytes > 0)
     assert.equal(
       providers[0].ws?.extensions,
       'permessage-deflate',
@@ -203,6 +210,11 @@ async function verify(): Promise<void> {
       },
     )
     await waitForSync(uncompressedProvider)
+    const mixedTransportMetrics = server.getMetrics().transport
+    assert.equal(mixedTransportMetrics.acceptedConnections, 4)
+    assert.equal(mixedTransportMetrics.activeConnections, 4)
+    assert.equal(mixedTransportMetrics.compressedConnections, 3)
+    assert.equal(mixedTransportMetrics.uncompressedConnections, 1)
     assert.equal(
       uncompressedProvider.ws?.extensions,
       '',

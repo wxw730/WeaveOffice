@@ -184,7 +184,12 @@ export function publishSpreadsheetInitializationPerformance(
     return
   }
 
-  const diagnostics = window.__WEAVEOFFICE_DIAGNOSTICS__ ?? {
+  const diagnosticsWindow = window as typeof window & {
+    __WEAVEOFFICE_DIAGNOSTICS__?: {
+      spreadsheetInitializations: SpreadsheetInitializationPerformanceSnapshot[]
+    }
+  }
+  const diagnostics = diagnosticsWindow.__WEAVEOFFICE_DIAGNOSTICS__ ?? {
     spreadsheetInitializations: [],
   }
   diagnostics.spreadsheetInitializations.push(snapshot)
@@ -195,7 +200,7 @@ export function publishSpreadsheetInitializationPerformance(
       diagnostics.spreadsheetInitializations.length - PERFORMANCE_HISTORY_LIMIT,
     ),
   )
-  window.__WEAVEOFFICE_DIAGNOSTICS__ = diagnostics
+  diagnosticsWindow.__WEAVEOFFICE_DIAGNOSTICS__ = diagnostics
   window.dispatchEvent(
     new CustomEvent('weaveoffice:spreadsheet-initialized', {
       detail: snapshot,

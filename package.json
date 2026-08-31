@@ -25,6 +25,8 @@
     "db:migrate": "node --env-file=.env --import tsx packages/database/src/migrate.ts",
     "db:seed:local": "node --env-file=.env --import tsx apps/api/src/seed-local.ts",
     "analyze:collaboration-documents": "node --env-file=.env --import tsx scripts/analyze-collaboration-documents.ts",
+    "benchmark:websocket-compression": "node --import tsx scripts/benchmark-websocket-compression.ts",
+    "benchmark:browser-initialization": "node --import tsx scripts/benchmark-browser-initialization.ts",
     "typecheck": "vue-tsc --noEmit",
     "typecheck:server": "tsc --noEmit -p tsconfig.node.json",
     "inventory:univer:verify": "node scripts/verify-univer-capability-inventory.mjs",

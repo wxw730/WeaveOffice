@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import type { AddressInfo, Socket } from 'node:net'
 import { pathToFileURL } from 'node:url'
 
 import {
@@ -78,7 +78,33 @@ export interface CollaborationServerAddress {
 
 export interface CollaborationServer {
   listen(): Promise<CollaborationServerAddress>
+  getMetrics(): CollaborationServerMetrics
   close(): Promise<void>
+}
+
+export interface CollaborationServerMetrics {
+  runtime: {
+    cpuSystemMicros: number
+    cpuUserMicros: number
+    heapUsedBytes: number
+    residentSetBytes: number
+    uptimeSeconds: number
+  }
+  transport: {
+    acceptedConnections: number
+    activeConnections: number
+    closedConnections: number
+    compressedConnections: number
+    receivedBytes: number
+    sentBytes: number
+    uncompressedConnections: number
+  }
+}
+
+interface TransportConnectionSample {
+  receivedBytesAtAccept: number
+  sentBytesAtAccept: number
+  socket: Socket
 }
 
 function rejectUpgrade(
@@ -167,6 +193,62 @@ export function createCollaborationServer(
     : null
   let closing = false
   let closePromise: Promise<void> | null = null
+  let acceptedConnections = 0
+  let closedConnections = 0
+  let compressedConnections = 0
+  let receivedBytesFromClosedConnections = 0
+  let sentBytesFromClosedConnections = 0
+  let uncompressedConnections = 0
+  const transportConnections = new Map<
+    WebSocket,
+    TransportConnectionSample
+  >()
+
+  const sampleConnectionBytes = (
+    sample: TransportConnectionSample,
+  ): { receivedBytes: number; sentBytes: number } => ({
+    receivedBytes: Math.max(
+      0,
+      sample.socket.bytesRead - sample.receivedBytesAtAccept,
+    ),
+    sentBytes: Math.max(
+      0,
+      sample.socket.bytesWritten - sample.sentBytesAtAccept,
+    ),
+  })
+
+  const getMetrics = (): CollaborationServerMetrics => {
+    let receivedBytes = receivedBytesFromClosedConnections
+    let sentBytes = sentBytesFromClosedConnections
+
+    for (const sample of transportConnections.values()) {
+      const connectionBytes = sampleConnectionBytes(sample)
+      receivedBytes += connectionBytes.receivedBytes
+      sentBytes += connectionBytes.sentBytes
+    }
+
+    const cpu = process.cpuUsage()
+    const memory = process.memoryUsage()
+
+    return {
+      runtime: {
+        cpuSystemMicros: cpu.system,
+        cpuUserMicros: cpu.user,
+        heapUsedBytes: memory.heapUsed,
+        residentSetBytes: memory.rss,
+        uptimeSeconds: process.uptime(),
+      },
+      transport: {
+        acceptedConnections,
+        activeConnections: transportConnections.size,
+        closedConnections,
+        compressedConnections,
+        receivedBytes,
+        sentBytes,
+        uncompressedConnections,
+      },
+    }
+  }
 
   const getPersistenceHealth = () =>
     roomPersistence?.getHealth() ?? {
@@ -189,6 +271,7 @@ export function createCollaborationServer(
           enabled: websocketCompression,
           thresholdBytes: websocketCompressionThresholdBytes,
         },
+        ...getMetrics(),
         persistence: getPersistenceHealth(),
       })
       return
@@ -285,7 +368,30 @@ export function createCollaborationServer(
       )
     }
 
+    const compressionEnabled = websocket.extensions
+      .split(',')
+      .some((extension) => extension.trim() === 'permessage-deflate')
+    acceptedConnections += 1
+    if (compressionEnabled) {
+      compressedConnections += 1
+    } else {
+      uncompressedConnections += 1
+    }
+    transportConnections.set(websocket, {
+      receivedBytesAtAccept: request.socket.bytesRead,
+      sentBytesAtAccept: request.socket.bytesWritten,
+      socket: request.socket,
+    })
+
     websocket.once('close', () => {
+      const sample = transportConnections.get(websocket)
+      if (sample) {
+        const connectionBytes = sampleConnectionBytes(sample)
+        receivedBytesFromClosedConnections += connectionBytes.receivedBytes
+        sentBytesFromClosedConnections += connectionBytes.sentBytes
+        transportConnections.delete(websocket)
+        closedConnections += 1
+      }
       scheduleIdleRoomCleanup(roomName)
     })
   }
@@ -353,6 +459,7 @@ export function createCollaborationServer(
   let listening = false
 
   return {
+    getMetrics,
     listen() {
       if (listening) {
         return Promise.reject(new Error('Collaboration server is already listening.'))

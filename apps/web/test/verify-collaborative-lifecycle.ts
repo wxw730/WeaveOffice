@@ -75,6 +75,7 @@ function createFakeSpreadsheetSession(events: string[]): StandaloneSpreadsheetSe
 
   return {
     testDriver: {
+      applyRangeStyle() {},
       cancelFreeze() {},
       deleteColumns() {},
       deleteRows() {},
@@ -85,6 +86,12 @@ function createFakeSpreadsheetSession(events: string[]): StandaloneSpreadsheetSe
       getCollaborationStateVector: () => '',
       getCellDisplayValue: () => '',
       getCellValue: () => null,
+      getCellStyleData: () => null,
+      getCollaborationStorageMetrics: () => ({
+        cellRecords: 0,
+        styleCatalogEntries: 0,
+        styleReferenceCells: 0,
+      }),
       getColumnCount: () => 26,
       getColumnVisible: () => true,
       getColumnWidth: () => 100,

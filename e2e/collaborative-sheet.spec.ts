@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
 
 import { expect, test, type Page } from '@playwright/test'
+import type { IStyleData } from '@univerjs/core'
 
 import type { CollaborativeSpreadsheetTestDriver } from '../apps/web/src/features/collaborative-sheet/services/create-collaborative-spreadsheet-lifecycle'
 import type { SpreadsheetInitializationPerformanceSnapshot } from '../apps/web/src/features/collaborative-sheet/services/spreadsheet-initialization-performance'
+import type { SpreadsheetCollaborationStorageMetrics } from '../apps/web/src/features/collaborative-sheet/services/create-standalone-spreadsheet'
 
 declare global {
   interface Window {
@@ -100,6 +102,58 @@ async function setCellValues(
       driver.setCellValues(sheetId, row, column, values)
     },
     { sheetId, row, column, values },
+  )
+}
+
+async function applyRangeStyle(
+  page: Page,
+  sheetId: string,
+  row: number,
+  column: number,
+  rowCount: number,
+  columnCount: number,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, row, column, rowCount, columnCount }) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.applyRangeStyle(
+        sheetId,
+        row,
+        column,
+        rowCount,
+        columnCount,
+      )
+    },
+    { sheetId, row, column, rowCount, columnCount },
+  )
+}
+
+async function getCellStyleData(
+  page: Page,
+  sheetId: string,
+  row: number,
+  column: number,
+): Promise<IStyleData | null | undefined> {
+  return page.evaluate(
+    ({ sheetId, row, column }) =>
+      window.__COLLABORATIVE_SHEET_E2E__?.getCellStyleData(
+        sheetId,
+        row,
+        column,
+      ),
+    { sheetId, row, column },
+  )
+}
+
+async function getCollaborationStorageMetrics(
+  page: Page,
+  sheetId: string,
+): Promise<SpreadsheetCollaborationStorageMetrics | undefined> {
+  return page.evaluate(
+    (currentSheetId) =>
+      window.__COLLABORATIVE_SHEET_E2E__?.getCollaborationStorageMetrics(
+        currentSheetId,
+      ),
+    sheetId,
   )
 }
 
@@ -1421,6 +1475,140 @@ test('twenty-thousand-cell batch converges and survives a browser refresh', asyn
         timeout: 30_000,
       })
       .toBe(await getCollaborationStateVector(firstPage))
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('large clipboard paste and batch styles converge without duplicated style payloads', async ({
+  browser,
+}) => {
+  test.setTimeout(120_000)
+
+  const roomId = `clipboard-style-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext({
+    permissions: ['clipboard-read', 'clipboard-write'],
+  })
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+  const rowCount = 80
+  const columnCount = 20
+  const values = Array.from({ length: rowCount }, (_, row) =>
+    Array.from(
+      { length: columnCount },
+      (_, column) => `剪贴板-${row}-${column}`,
+    ),
+  )
+  const clipboardText = values.map((row) => row.join('\t')).join('\n')
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await firstPage.evaluate(
+      (text) => navigator.clipboard.writeText(text),
+      clipboardText,
+    )
+    await firstPage.mouse.click(DEMO_GRID_LEFT + 20, DEMO_GRID_TOP + 15)
+    await firstPage.keyboard.press(
+      process.platform === 'darwin' ? 'Meta+V' : 'Control+V',
+    )
+
+    await expect
+      .poll(
+        () =>
+          getCellValue(
+            secondPage,
+            INITIAL_SHEET_ID,
+            rowCount - 1,
+            columnCount - 1,
+          ),
+        { timeout: 30_000 },
+      )
+      .toBe(`剪贴板-${rowCount - 1}-${columnCount - 1}`)
+
+    await applyRangeStyle(
+      firstPage,
+      INITIAL_SHEET_ID,
+      0,
+      0,
+      rowCount,
+      columnCount,
+    )
+
+    await expect
+      .poll(
+        () =>
+          getCellStyleData(
+            secondPage,
+            INITIAL_SHEET_ID,
+            rowCount - 1,
+            columnCount - 1,
+          ),
+        { timeout: 30_000 },
+      )
+      .toMatchObject({
+        bg: { rgb: '#E8F3FF' },
+        cl: { rgb: '#1D4ED8' },
+        ff: 'Arial',
+        fs: 12,
+        n: { pattern: '¥#,##0.00' },
+      })
+    expect(
+      await secondPage.evaluate(
+        ({ sheetId, row, column }) =>
+          window.__COLLABORATIVE_SHEET_E2E__?.getCellWrap(
+            sheetId,
+            row,
+            column,
+          ),
+        {
+          sheetId: INITIAL_SHEET_ID,
+          row: rowCount - 1,
+          column: columnCount - 1,
+        },
+      ),
+    ).toBe(true)
+
+    const storageMetrics = await getCollaborationStorageMetrics(
+      secondPage,
+      INITIAL_SHEET_ID,
+    )
+    expect(storageMetrics?.cellRecords).toBe(rowCount * columnCount)
+    expect(storageMetrics?.styleReferenceCells).toBe(
+      rowCount * columnCount,
+    )
+    expect(storageMetrics?.styleCatalogEntries).toBeLessThan(20)
+
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    expect(
+      await getCellValue(
+        secondPage,
+        INITIAL_SHEET_ID,
+        rowCount - 1,
+        columnCount - 1,
+      ),
+    ).toBe(`剪贴板-${rowCount - 1}-${columnCount - 1}`)
+    await expect
+      .poll(() =>
+        getCellStyleData(secondPage, INITIAL_SHEET_ID, 0, 0),
+      )
+      .toMatchObject({
+        bg: { rgb: '#E8F3FF' },
+        cl: { rgb: '#1D4ED8' },
+        ff: 'Arial',
+        fs: 12,
+        n: { pattern: '¥#,##0.00' },
+      })
+    expect(
+      await getCollaborationStorageMetrics(secondPage, INITIAL_SHEET_ID),
+    ).toEqual(storageMetrics)
   } finally {
     await firstContext.close()
     await secondContext.close()

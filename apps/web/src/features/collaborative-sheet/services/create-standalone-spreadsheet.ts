@@ -1,4 +1,4 @@
-import type { IFreeze, IWorkbookData } from '@univerjs/core'
+import type { IFreeze, IStyleData, IWorkbookData } from '@univerjs/core'
 import { LocaleType, mergeLocales, Univer } from '@univerjs/core'
 import { FUniver } from '@univerjs/core/facade'
 import { UniverDocsPlugin } from '@univerjs/docs'
@@ -71,6 +71,13 @@ export interface StandaloneSpreadsheetSession {
 }
 
 export interface StandaloneSpreadsheetTestDriver {
+  applyRangeStyle(
+    sheetId: string,
+    row: number,
+    column: number,
+    rowCount: number,
+    columnCount: number,
+  ): void
   cancelFreeze(sheetId: string): void
   deleteColumns(sheetId: string, column: number, count: number): void
   deleteRows(sheetId: string, row: number, count: number): void
@@ -90,6 +97,14 @@ export interface StandaloneSpreadsheetTestDriver {
     row: number,
     column: number,
   ): string | number | boolean | null
+  getCellStyleData(
+    sheetId: string,
+    row: number,
+    column: number,
+  ): IStyleData | null
+  getCollaborationStorageMetrics(
+    sheetId: string,
+  ): SpreadsheetCollaborationStorageMetrics
   getSheetIds(): string[]
   getSheetNames(): string[]
   getColumnCount(sheetId: string): number
@@ -162,6 +177,12 @@ export interface SpreadsheetScrollPosition {
   offsetY: number
   sheetViewStartColumn: number
   sheetViewStartRow: number
+}
+
+export interface SpreadsheetCollaborationStorageMetrics {
+  cellRecords: number
+  styleCatalogEntries: number
+  styleReferenceCells: number
 }
 
 export interface StandaloneSpreadsheetOptions {
@@ -392,6 +413,26 @@ export async function createStandaloneSpreadsheet(
   }
 
   const testDriver: StandaloneSpreadsheetTestDriver = {
+    applyRangeStyle(sheetId, row, column, rowCount, columnCount) {
+      if (!univerAPI) {
+        throw new Error('Spreadsheet API is unavailable.')
+      }
+
+      getSheet(sheetId)
+        .getRange(row, column, rowCount, columnCount)
+        .setBackgroundColor('#E8F3FF')
+        .setFontColor('#1D4ED8')
+        .setFontFamily('Arial')
+        .setFontSize(12)
+        .setFontWeight('bold')
+        .setWrap(true)
+        .setNumberFormat('¥#,##0.00')
+        .setBorder(
+          univerAPI.Enum.BorderType.ALL,
+          univerAPI.Enum.BorderStyleTypes.THIN,
+          '#409EFF',
+        )
+    },
     cancelFreeze(sheetId) {
       getSheet(sheetId).cancelFreeze()
     },
@@ -440,6 +481,29 @@ export async function createStandaloneSpreadsheet(
         typeof value === 'boolean'
         ? value
         : null
+    },
+    getCellStyleData(sheetId, row, column) {
+      const style = getSheet(sheetId)
+        .getRange(row, column)
+        .getCellStyleData('cell')
+      return style ? structuredClone(style) : null
+    },
+    getCollaborationStorageMetrics(sheetId) {
+      const workbook = options.collaborativeWorkbook
+      const sheet = workbook?.getSheet(sheetId)
+      let styleReferenceCells = 0
+
+      for (const cell of sheet?.cells.values() ?? []) {
+        if (typeof cell.s === 'string') {
+          styleReferenceCells += 1
+        }
+      }
+
+      return {
+        cellRecords: sheet?.cells.size ?? 0,
+        styleCatalogEntries: workbook?.styleCatalog.size ?? 0,
+        styleReferenceCells,
+      }
     },
     getSheetIds() {
       return getWorkbook()
