@@ -7,6 +7,13 @@ import { DEFAULT_COLLABORATION_COMPACTION_THRESHOLD } from '@weaveoffice/collabo
 const PERSISTENCE_DIRECTORY_VARIABLE = 'COLLABORATION_DATA_DIR'
 const COMPACTION_THRESHOLD_VARIABLE =
   'COLLABORATION_COMPACT_AFTER_UPDATES'
+const WEBSOCKET_COMPRESSION_ENABLED_VARIABLE =
+  'COLLABORATION_WEBSOCKET_COMPRESSION_ENABLED'
+const WEBSOCKET_COMPRESSION_THRESHOLD_VARIABLE =
+  'COLLABORATION_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES'
+
+export const DEFAULT_WEBSOCKET_COMPRESSION_ENABLED = true
+export const DEFAULT_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES = 1024
 
 export type CollaborationPersistenceMode =
   | 'memory'
@@ -52,6 +59,54 @@ export function parseCollaborationCompactionThreshold(
   if (!Number.isSafeInteger(threshold) || threshold < 0) {
     throw new TypeError(
       `${COMPACTION_THRESHOLD_VARIABLE} must be a non-negative integer.`,
+    )
+  }
+
+  return threshold
+}
+
+export function parseWebSocketCompressionEnabled(
+  configuredValue: string | undefined,
+): boolean {
+  if (configuredValue === undefined) {
+    return DEFAULT_WEBSOCKET_COMPRESSION_ENABLED
+  }
+
+  const normalizedValue = configuredValue.trim().toLowerCase()
+
+  if (normalizedValue === 'true') {
+    return true
+  }
+
+  if (normalizedValue === 'false') {
+    return false
+  }
+
+  throw new TypeError(
+    `${WEBSOCKET_COMPRESSION_ENABLED_VARIABLE} must be true or false.`,
+  )
+}
+
+export function parseWebSocketCompressionThreshold(
+  configuredThreshold: string | undefined,
+): number {
+  if (configuredThreshold === undefined) {
+    return DEFAULT_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES
+  }
+
+  const trimmedThreshold = configuredThreshold.trim()
+
+  if (!trimmedThreshold) {
+    throw new TypeError(
+      `${WEBSOCKET_COMPRESSION_THRESHOLD_VARIABLE} must not be empty when it is set.`,
+    )
+  }
+
+  const threshold = Number(trimmedThreshold)
+
+  if (!Number.isSafeInteger(threshold) || threshold < 0) {
+    throw new TypeError(
+      `${WEBSOCKET_COMPRESSION_THRESHOLD_VARIABLE} must be a non-negative integer.`,
     )
   }
 

@@ -29,8 +29,12 @@ import {
 } from '@weaveoffice/shared'
 
 import {
+  DEFAULT_WEBSOCKET_COMPRESSION_ENABLED,
+  DEFAULT_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES,
   parseCollaborationCompactionThreshold,
   parseCollaborationPersistenceMode,
+  parseWebSocketCompressionEnabled,
+  parseWebSocketCompressionThreshold,
   prepareCollaborationDataDirectory,
 } from './config.js'
 import { setupReadOnlyWebSocketConnection } from './read-only-websocket-connection.js'
@@ -53,6 +57,8 @@ export interface CollaborationServerOptions {
   idleRoomTimeoutMs?: number
   persistence?: CollaborationPersistence
   compactAfterUpdates?: number
+  websocketCompression?: boolean
+  websocketCompressionThresholdBytes?: number
   authorize?: (
     context: CollaborationConnectionContext,
   ) =>
@@ -132,12 +138,26 @@ export function createCollaborationServer(
   const idleRoomTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const compactionThreshold =
     options.compactAfterUpdates ?? DEFAULT_COLLABORATION_COMPACTION_THRESHOLD
+  const websocketCompression =
+    options.websocketCompression ?? DEFAULT_WEBSOCKET_COMPRESSION_ENABLED
+  const websocketCompressionThresholdBytes =
+    options.websocketCompressionThresholdBytes ??
+    DEFAULT_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES
 
   if (
     !Number.isSafeInteger(compactionThreshold) ||
     compactionThreshold < 0
   ) {
     throw new TypeError('compactAfterUpdates must be a non-negative integer.')
+  }
+
+  if (
+    !Number.isSafeInteger(websocketCompressionThresholdBytes) ||
+    websocketCompressionThresholdBytes < 0
+  ) {
+    throw new TypeError(
+      'websocketCompressionThresholdBytes must be a non-negative integer.',
+    )
   }
 
   const roomPersistence = options.persistence
@@ -165,6 +185,10 @@ export function createCollaborationServer(
         status: 'ok',
         activeRooms: docs.size,
         connectedClients: websocketServer.clients.size,
+        websocketCompression: {
+          enabled: websocketCompression,
+          thresholdBytes: websocketCompressionThresholdBytes,
+        },
         persistence: getPersistenceHealth(),
       })
       return
@@ -187,7 +211,14 @@ export function createCollaborationServer(
   const websocketServer = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_WEBSOCKET_PAYLOAD_BYTES,
-    perMessageDeflate: false,
+    perMessageDeflate: websocketCompression
+      ? {
+          clientNoContextTakeover: true,
+          concurrencyLimit: 10,
+          serverNoContextTakeover: true,
+          threshold: websocketCompressionThresholdBytes,
+        }
+      : false,
   })
 
   const clearIdleRoomTimer = (roomName: string): void => {
@@ -419,6 +450,13 @@ async function startFromCommandLine(): Promise<void> {
   const compactionThreshold = parseCollaborationCompactionThreshold(
     process.env.COLLABORATION_COMPACT_AFTER_UPDATES,
   )
+  const websocketCompression = parseWebSocketCompressionEnabled(
+    process.env.COLLABORATION_WEBSOCKET_COMPRESSION_ENABLED,
+  )
+  const websocketCompressionThresholdBytes =
+    parseWebSocketCompressionThreshold(
+      process.env.COLLABORATION_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES,
+    )
   let persistence: CollaborationPersistence | undefined
   let persistenceDescription = 'in-memory'
 
@@ -455,10 +493,18 @@ async function startFromCommandLine(): Promise<void> {
       host: process.env.HOST ?? DEFAULT_HOST,
       port: configuredPort,
       compactAfterUpdates: compactionThreshold,
+      websocketCompression,
+      websocketCompressionThresholdBytes,
       persistence,
       authorize,
     })
-    await listenFromCommandLine(server, persistenceDescription, compactionThreshold)
+    await listenFromCommandLine(
+      server,
+      persistenceDescription,
+      compactionThreshold,
+      websocketCompression,
+      websocketCompressionThresholdBytes,
+    )
     return
   }
 
@@ -466,15 +512,25 @@ async function startFromCommandLine(): Promise<void> {
     host: process.env.HOST ?? DEFAULT_HOST,
     port: configuredPort,
     compactAfterUpdates: compactionThreshold,
+    websocketCompression,
+    websocketCompressionThresholdBytes,
     persistence,
   })
-  await listenFromCommandLine(server, persistenceDescription, compactionThreshold)
+  await listenFromCommandLine(
+    server,
+    persistenceDescription,
+    compactionThreshold,
+    websocketCompression,
+    websocketCompressionThresholdBytes,
+  )
 }
 
 async function listenFromCommandLine(
   server: CollaborationServer,
   persistenceDescription: string,
   compactionThreshold: number,
+  websocketCompression: boolean,
+  websocketCompressionThresholdBytes: number,
 ): Promise<void> {
   let address: CollaborationServerAddress
 
@@ -486,7 +542,7 @@ async function listenFromCommandLine(
   }
 
   console.log(
-    `Collaboration server listening on ws://${address.host}:${address.port}${COLLABORATION_WEBSOCKET_PATH} (${persistenceDescription}, compact after ${compactionThreshold} updates)`,
+    `Collaboration server listening on ws://${address.host}:${address.port}${COLLABORATION_WEBSOCKET_PATH} (${persistenceDescription}, compact after ${compactionThreshold} updates, WebSocket compression ${websocketCompression ? `enabled above ${websocketCompressionThresholdBytes} bytes` : 'disabled'})`,
   )
 
   const shutdown = (): void => {

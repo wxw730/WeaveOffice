@@ -154,6 +154,8 @@ http://localhost:5173/collaborative-sheet/demo
 VITE_COLLABORATION_WS_URL=wss://example.com/collaboration
 COLLABORATION_PERSISTENCE=postgres
 COLLABORATION_COMPACT_AFTER_UPDATES=500
+COLLABORATION_WEBSOCKET_COMPRESSION_ENABLED=true
+COLLABORATION_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES=1024
 DATABASE_URL=postgresql://user:password@host:5432/weave_office
 LOCAL_DEVELOPMENT_PASSWORD=replace-with-local-development-password
 ```
@@ -167,10 +169,17 @@ Yjs 增量按文档内原子序号写入 `yjs_document_updates`；单个活跃�
 恢复，Awareness 在线状态不会落库。LevelDB 模式必须同时配置 `COLLABORATION_DATA_DIR`；
 `memory` 模式不持久化。
 
+WebSocket `permessage-deflate` 默认开启，只压缩不小于 1024 字节的消息。可以通过
+`COLLABORATION_WEBSOCKET_COMPRESSION_ENABLED=false` 关闭，或使用
+`COLLABORATION_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES` 调整非负整数阈值。服务端要求双方不
+复用压缩上下文，以限制多连接时的内存占用；浏览器会在握手时自动协商，不支持压缩的客户端
+继续使用原始 Yjs WebSocket 协议。`/health` 的 `websocketCompression` 字段会返回实际配置。
+
 Vite 会读取 `.env` 中的前端变量，并在开发模式把 `/api` 代理到 `localhost:3000`；
 `dev:collaboration`、`dev:api` 和数据库脚本也会显式加载 `.env`。
-持久化模式无效、LevelDB 未配置数据目录、目录指向文件或文件系统根目录，或者压缩阈值不是
-非负整数时，服务会拒绝启动。
+持久化模式无效、LevelDB 未配置数据目录、目录指向文件或文件系统根目录，持久化压缩阈值或
+WebSocket 压缩阈值不是非负整数，或者 WebSocket 压缩开关不是 `true`/`false` 时，服务会拒绝
+启动。
 
 `/health` 始终用于判断 Node.js 进程是否存活，并返回连接数、房间数和持久化状态；一旦发生
 文档加载、增量写入、压缩或关闭失败，持久化状态会变为 `degraded`，`/ready` 会返回 HTTP

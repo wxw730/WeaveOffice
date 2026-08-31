@@ -15,6 +15,8 @@ import {
   parseCollaborationCompactionThreshold,
   parseCollaborationDataDirectory,
   parseCollaborationPersistenceMode,
+  parseWebSocketCompressionEnabled,
+  parseWebSocketCompressionThreshold,
   prepareCollaborationDataDirectory,
 } from '../src/config.js'
 
@@ -34,6 +36,10 @@ interface EndpointResult {
   body: {
     persistence: PersistenceHealth
     status: string
+    websocketCompression: {
+      enabled: boolean
+      thresholdBytes: number
+    }
   }
   statusCode: number
 }
@@ -151,6 +157,35 @@ async function verifyDirectoryConfiguration(): Promise<void> {
       () => createCollaborationServer({ compactAfterUpdates: -1 }),
       /non-negative integer/,
     )
+    assert.equal(parseWebSocketCompressionEnabled(undefined), true)
+    assert.equal(parseWebSocketCompressionEnabled(' TRUE '), true)
+    assert.equal(parseWebSocketCompressionEnabled('false'), false)
+    assert.throws(
+      () => parseWebSocketCompressionEnabled('yes'),
+      /must be true or false/,
+    )
+    assert.equal(parseWebSocketCompressionThreshold(undefined), 1024)
+    assert.equal(parseWebSocketCompressionThreshold(' 4096 '), 4096)
+    assert.equal(parseWebSocketCompressionThreshold('0'), 0)
+    assert.throws(
+      () => parseWebSocketCompressionThreshold(''),
+      /must not be empty/,
+    )
+    assert.throws(
+      () => parseWebSocketCompressionThreshold('-1'),
+      /non-negative integer/,
+    )
+    assert.throws(
+      () => parseWebSocketCompressionThreshold('1.5'),
+      /non-negative integer/,
+    )
+    assert.throws(
+      () =>
+        createCollaborationServer({
+          websocketCompressionThresholdBytes: -1,
+        }),
+      /non-negative integer/,
+    )
     assert.equal(parseCollaborationDataDirectory(undefined, rootDirectory), undefined)
     assert.equal(
       parseCollaborationDataDirectory(' database ', rootDirectory),
@@ -251,6 +286,8 @@ async function verifyActiveRoomCompactionThreshold(): Promise<void> {
     assert.equal(health.body.persistence.status, 'healthy')
     assert.equal(health.body.persistence.compactionThreshold, 3)
     assert.equal(health.body.persistence.compactionCount, 1)
+    assert.equal(health.body.websocketCompression.enabled, true)
+    assert.equal(health.body.websocketCompression.thresholdBytes, 1024)
   } finally {
     provider?.destroy()
     document?.destroy()

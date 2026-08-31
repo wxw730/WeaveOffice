@@ -152,7 +152,21 @@ curl --head \
   https://office.example.com/assets/StandaloneSpreadsheet-构建哈希.js
 ```
 
-该 gzip 配置只作用于普通 HTTP 响应，不压缩 Yjs WebSocket 同步消息。
+该 gzip 配置只作用于普通 HTTP 响应。Yjs WebSocket 消息由协作服务的标准
+`permessage-deflate` 扩展独立压缩，默认压缩 1024 字节及以上的消息，可通过
+`COLLABORATION_WEBSOCKET_COMPRESSION_ENABLED` 和
+`COLLABORATION_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES` 配置。浏览器会自动协商扩展；不支持
+压缩的客户端会回退到未压缩连接，不改变 Yjs 协议内容。
+
+部署后先检查健康接口中的实际配置：
+
+```bash
+curl --silent http://127.0.0.1:1234/health
+```
+
+再在浏览器开发者工具的协作 WebSocket 握手响应中确认存在
+`Sec-WebSocket-Extensions: permessage-deflate`。如果客户端没有发送压缩扩展，连接仍应正常
+完成首次同步。
 
 签发证书并启用 HTTPS 重定向：
 

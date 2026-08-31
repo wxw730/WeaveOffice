@@ -15,6 +15,15 @@ import { createCollaborationServer } from '../src/main.js'
 const VERIFY_TIMEOUT_MS = 5_000
 const NodeWebSocket = WebSocket as unknown as typeof globalThis.WebSocket
 
+class UncompressedWebSocket extends WebSocket {
+  constructor(address: string | URL) {
+    super(address, { perMessageDeflate: false })
+  }
+}
+
+const UncompressedNodeWebSocket =
+  UncompressedWebSocket as unknown as typeof globalThis.WebSocket
+
 function waitForSync(provider: WebsocketProvider): Promise<void> {
   if (provider.synced) {
     return Promise.resolve()
@@ -134,9 +143,16 @@ async function verify(): Promise<void> {
   let refreshedDocument: Y.Doc | null = null
   let refreshedProvider: WebsocketProvider | null = null
   let refreshedCollaborationAwareness: CollaborationAwareness | null = null
+  let uncompressedDocument: Y.Doc | null = null
+  let uncompressedProvider: WebsocketProvider | null = null
 
   try {
     await Promise.all(providers.map(waitForSync))
+    assert.equal(
+      providers[0].ws?.extensions,
+      'permessage-deflate',
+      'The collaboration client did not negotiate WebSocket compression.',
+    )
     const sharedUser = {
       id: 'shared-account-user',
       name: 'Shared Account User',
@@ -169,6 +185,40 @@ async function verify(): Promise<void> {
 
     sourceMap.set('cell', 'same-room-value')
     await waitForValue(peerMap, 'cell', 'same-room-value')
+    sourceMap.set('large-payload', 'compressible-content-'.repeat(8_192))
+    await waitForValue(
+      peerMap,
+      'large-payload',
+      'compressible-content-'.repeat(8_192),
+    )
+
+    uncompressedDocument = new Y.Doc()
+    uncompressedProvider = new WebsocketProvider(
+      serverUrl,
+      createCollaborationRoomName('verification-room'),
+      uncompressedDocument,
+      {
+        WebSocketPolyfill: UncompressedNodeWebSocket,
+        disableBc: true,
+      },
+    )
+    await waitForSync(uncompressedProvider)
+    assert.equal(
+      uncompressedProvider.ws?.extensions,
+      '',
+      'A client that disables compression unexpectedly negotiated it.',
+    )
+    assert.equal(
+      uncompressedDocument
+        .getMap<string>('verification')
+        .get('large-payload'),
+      'compressible-content-'.repeat(8_192),
+      'A client without compression support did not complete initial sync.',
+    )
+    uncompressedProvider.destroy()
+    uncompressedProvider = null
+    uncompressedDocument.destroy()
+    uncompressedDocument = null
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     if (isolatedMap.has('cell') || isolatedChanges.length > 0) {
@@ -330,10 +380,9 @@ async function verify(): Promise<void> {
       'Exited refreshed page remained in peer awareness.',
     )
 
-    console.log(
-      'Collaboration verification passed: document sync, user-deduplicated awareness, controlled disconnect, offline merge convergence, refresh re-entry, exit cleanup, stable settling, and room isolation.',
-    )
   } finally {
+    uncompressedProvider?.destroy()
+    uncompressedDocument?.destroy()
     refreshedCollaborationAwareness?.destroy()
     refreshedProvider?.destroy()
     refreshedDocument?.destroy()
@@ -349,7 +398,45 @@ async function verify(): Promise<void> {
   }
 }
 
-void verify().catch((error: unknown) => {
+async function verifyCompressionDisabled(): Promise<void> {
+  const server = createCollaborationServer({
+    host: '127.0.0.1',
+    port: 0,
+    websocketCompression: false,
+  })
+  const document = new Y.Doc()
+  let provider: WebsocketProvider | null = null
+
+  try {
+    const { port } = await server.listen()
+    provider = new WebsocketProvider(
+      `ws://127.0.0.1:${port}/collaboration`,
+      createCollaborationRoomName('compression-disabled-room'),
+      document,
+      { WebSocketPolyfill: NodeWebSocket, disableBc: true },
+    )
+    await waitForSync(provider)
+    assert.equal(
+      provider.ws?.extensions,
+      '',
+      'A server with compression disabled unexpectedly negotiated it.',
+    )
+  } finally {
+    provider?.destroy()
+    document.destroy()
+    await server.close()
+  }
+}
+
+async function verifyAll(): Promise<void> {
+  await verify()
+  await verifyCompressionDisabled()
+  console.log(
+    'Collaboration verification passed: configurable compression, compressed and uncompressed initial sync, document sync, user-deduplicated awareness, controlled disconnect, offline merge convergence, refresh re-entry, exit cleanup, stable settling, and room isolation.',
+  )
+}
+
+void verifyAll().catch((error: unknown) => {
   console.error(error)
   process.exitCode = 1
 })
