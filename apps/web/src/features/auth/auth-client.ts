@@ -1,5 +1,7 @@
 import { readonly, ref } from 'vue'
 
+import type { DocumentType } from '@weaveoffice/shared'
+
 import { readApiError, requestApi } from '../../lib/api-client'
 
 export { ApiError as AuthApiError } from '../../lib/api-client'
@@ -16,6 +18,7 @@ export interface DocumentAccess {
   document: {
     id: string
     title: string
+    type: DocumentType
   }
   role: DocumentMemberRole
   user: AuthUser
@@ -30,6 +33,7 @@ interface AccessibleDocumentListResponse {
     collaborationKey: string
     id: string
     title: string
+    type: DocumentType
   }>
 }
 
@@ -138,7 +142,11 @@ export async function getDocumentAccess(
 
   const access = (await response.json()) as DocumentAccessResponse
 
-  if (access.document) {
+  if (
+    access.document &&
+    (access.document.type === 'spreadsheet' ||
+      access.document.type === 'document')
+  ) {
     return access as DocumentAccess
   }
 
@@ -158,13 +166,21 @@ export async function getDocumentAccess(
     if (document) {
       return {
         ...access,
-        document: { id: document.id, title: document.title },
+        document: {
+          id: document.id,
+          title: document.title,
+          type: document.type,
+        },
       }
     }
   }
 
   return {
     ...access,
-    document: { id: collaborationKey, title: '协作文档' },
+    document: {
+      id: collaborationKey,
+      title: '协作文档',
+      type: 'spreadsheet',
+    },
   }
 }

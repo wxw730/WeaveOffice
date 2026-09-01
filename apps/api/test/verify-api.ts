@@ -203,7 +203,11 @@ async function verify(): Promise<void> {
     async authorizeDocument(token, collaborationKey) {
       return token === validToken && collaborationKey === 'demo'
         ? {
-            document: { id: user.id, title: 'API Test Document' },
+            document: {
+              id: user.id,
+              title: 'API Test Document',
+              type: 'spreadsheet',
+            },
             role: 'viewer',
             user,
           }
@@ -263,7 +267,11 @@ async function verify(): Promise<void> {
     })
     assert.equal(access.statusCode, 200)
     assert.deepEqual(access.json(), {
-      document: { id: user.id, title: 'API Test Document' },
+      document: {
+        id: user.id,
+        title: 'API Test Document',
+        type: 'spreadsheet',
+      },
       role: 'viewer',
       user,
     })

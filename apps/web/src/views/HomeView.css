@@ -211,6 +211,12 @@
   stroke-width: 1.6;
 }
 
+.document-card__icon--spreadsheet {
+  border-color: var(--el-color-success-light-7);
+  color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
+}
+
 .document-card__name {
   min-width: 0;
 }
@@ -271,6 +277,11 @@
   justify-content: flex-end;
 }
 
+.empty-state__actions {
+  display: flex;
+  justify-content: center;
+}
+
 :deep(.el-table .document-card > td.el-table__cell) {
   padding: 12px 0;
 }
@@ -324,7 +335,7 @@
 
   .workspace__actions {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(3, 1fr);
   }
 
   .workspace__actions .el-button {

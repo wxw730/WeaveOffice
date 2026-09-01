@@ -1,6 +1,7 @@
 import type { DocumentMemberRole } from '@weaveoffice/auth'
+import type { DocumentType } from '@weaveoffice/shared'
 
-export type DocumentType = 'spreadsheet' | 'document'
+export type { DocumentType } from '@weaveoffice/shared'
 export type DocumentStatus = 'active' | 'trashed'
 
 export interface DocumentSummary {

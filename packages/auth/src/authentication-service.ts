@@ -1,3 +1,5 @@
+import type { DocumentType } from '@weaveoffice/shared'
+
 export type DocumentMemberRole = 'owner' | 'editor' | 'viewer'
 
 export interface AuthenticatedUser {
@@ -16,6 +18,7 @@ export interface DocumentAccess {
   document: {
     id: string
     title: string
+    type: DocumentType
   }
   role: DocumentMemberRole
   user: AuthenticatedUser

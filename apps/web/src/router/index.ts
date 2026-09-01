@@ -22,6 +22,12 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      path: '/collaborative-document/:documentId',
+      name: 'collaborative-document',
+      component: () => import('../views/CollaborativeDocumentView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       path: '/share/:shareToken',
       name: 'shared-document',
       component: () => import('../views/SharedDocumentView.vue'),

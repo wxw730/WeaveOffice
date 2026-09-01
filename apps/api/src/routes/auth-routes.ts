@@ -52,10 +52,11 @@ const documentAccessResponseSchema = {
     document: {
       type: 'object',
       additionalProperties: false,
-      required: ['id', 'title'],
+      required: ['id', 'title', 'type'],
       properties: {
         id: { type: 'string', format: 'uuid' },
         title: { type: 'string' },
+        type: { type: 'string', enum: ['spreadsheet', 'document'] },
       },
     },
     role: { type: 'string', enum: ['owner', 'editor', 'viewer'] },

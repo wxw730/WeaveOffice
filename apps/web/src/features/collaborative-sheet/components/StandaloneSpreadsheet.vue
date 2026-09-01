@@ -37,6 +37,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'awareness-change', snapshot: CollaborationAwarenessSnapshot): void
   (event: 'document-title-change', title: string): void
+  (event: 'document-type-mismatch', type: 'document'): void
   (event: 'read-only-change', readOnly: boolean): void
 }>()
 
@@ -179,6 +180,10 @@ onMounted(async () => {
       documentRole.value = 'owner'
     } else {
       const access = await getDocumentAccess(props.documentId, props.shareToken)
+      if (access.document.type !== 'spreadsheet') {
+        emit('document-type-mismatch', access.document.type)
+        return
+      }
       documentRole.value = access.role
       emit('document-title-change', access.document.title)
       collaborationUser = {

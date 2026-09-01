@@ -62,6 +62,14 @@ const handleLogout = async (): Promise<void> => {
   await router.replace('/login')
 }
 
+const handleDocumentTypeMismatch = async (): Promise<void> => {
+  await router.replace({
+    name: 'collaborative-document',
+    params: { documentId: documentId.value },
+    query: shareToken.value ? { share: shareToken.value } : undefined,
+  })
+}
+
 const handleExport = async (): Promise<void> => {
   if (exporting.value || !documentId.value || !documentTitle.value) return
 
@@ -141,6 +149,7 @@ const handleExport = async (): Promise<void> => {
       :share-token="shareToken"
       @awareness-change="awarenessSnapshot = $event"
       @document-title-change="documentTitle = $event"
+      @document-type-mismatch="handleDocumentTypeMismatch"
       @read-only-change="readOnly = $event"
     />
   </main>

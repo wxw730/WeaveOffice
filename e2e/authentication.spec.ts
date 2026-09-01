@@ -250,6 +250,449 @@ test('login cookie protects the document route and authenticates WebSocket acces
   await expect(trashedImportedDocument).toHaveCount(0)
   await page.getByRole('menuitem', { name: '我的文档', exact: true }).click()
 
+  const onlineDocumentTitle = `Browser Document ${randomUUID()}`
+  await page.getByRole('button', { name: '新建文档', exact: true }).click()
+  await page.getByLabel('新建在线文档').fill(onlineDocumentTitle)
+  await page.getByRole('button', { name: '新建并打开' }).click()
+  await expect(page).toHaveURL(/\/collaborative-document\/[0-9a-f-]{36}$/)
+  await expect(page.locator('.document-page__title')).toHaveText(
+    onlineDocumentTitle,
+  )
+  await expect(page.getByTestId('collaboration-connection')).toHaveAttribute(
+    'data-status',
+    'connected',
+  )
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__COLLABORATIVE_DOCUMENT_E2E__?.getDataStream() ?? '',
+      ),
+    )
+    .toBe('\r\n')
+
+  const onlineDocumentPath = new URL(page.url()).pathname
+  const secondDocumentPage = await context.newPage()
+  await secondDocumentPage.goto(onlineDocumentPath)
+  await expect(
+    secondDocumentPage.getByTestId('collaboration-connection'),
+  ).toHaveAttribute('data-status', 'connected')
+  await expect(page.getByTestId('collaboration-user-count')).toHaveText(
+    '1 人在线',
+  )
+
+  await page.evaluate(() =>
+    window.__COLLABORATIVE_DOCUMENT_E2E__?.appendText('窗口一'),
+  )
+  await expect
+    .poll(() =>
+      secondDocumentPage.evaluate(
+        () => window.__COLLABORATIVE_DOCUMENT_E2E__?.getDataStream() ?? '',
+      ),
+    )
+    .toBe('窗口一\r\n')
+  await secondDocumentPage.evaluate(() =>
+    window.__COLLABORATIVE_DOCUMENT_E2E__?.appendText('窗口二'),
+  )
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__COLLABORATIVE_DOCUMENT_E2E__?.getDataStream() ?? '',
+      ),
+    )
+    .toBe('窗口一窗口二\r\n')
+
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__COLLABORATIVE_DOCUMENT_E2E__?.getDataStream() ?? '',
+      ),
+    )
+    .toBe('窗口二\r\n')
+  await page.keyboard.press('ControlOrMeta+Shift+z')
+  await expect
+    .poll(() =>
+      secondDocumentPage.evaluate(
+        () => window.__COLLABORATIVE_DOCUMENT_E2E__?.getDataStream() ?? '',
+      ),
+    )
+    .toBe('窗口一窗口二\r\n')
+  await secondDocumentPage.close()
+
+  await page.reload()
+  await expect(page.getByTestId('collaboration-connection')).toHaveAttribute(
+    'data-status',
+    'connected',
+  )
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__COLLABORATIVE_DOCUMENT_E2E__?.getDataStream() ?? '',
+      ),
+    )
+    .toBe('窗口一窗口二\r\n')
+
+  const richTextPage = await context.newPage()
+  await richTextPage.goto(onlineDocumentPath)
+  await expect(
+    richTextPage.getByTestId('collaboration-connection'),
+  ).toHaveAttribute('data-status', 'connected')
+
+  expect(
+    await page.evaluate(() =>
+      window.__COLLABORATIVE_DOCUMENT_E2E__?.applyBold(0, 3),
+    ),
+  ).toBe(true)
+  await expect
+    .poll(() =>
+      richTextPage.evaluate(() =>
+        Boolean(
+          window.__COLLABORATIVE_DOCUMENT_E2E__
+            ?.getTextRuns()
+            .some(
+              (run) => run.st === 0 && run.ed === 3 && run.ts?.bl === 1,
+            ),
+        ),
+      ),
+    )
+    .toBe(true)
+
+  expect(
+    await page.evaluate(() =>
+      window.__COLLABORATIVE_DOCUMENT_E2E__?.centerParagraph(0, 3),
+    ),
+  ).toBe(true)
+  expect(
+    await page.evaluate(() =>
+      window.__COLLABORATIVE_DOCUMENT_E2E__?.applyHeading(0, 3, 'heading1'),
+    ),
+  ).toBe(true)
+  expect(
+    await page.evaluate(() =>
+      window.__COLLABORATIVE_DOCUMENT_E2E__?.applyList(0, 3, 'bullet'),
+    ),
+  ).toBe(true)
+  expect(
+    await page.evaluate(async () => {
+      const driver = window.__COLLABORATIVE_DOCUMENT_E2E__
+      const alreadyBold = driver
+        ?.getTextRuns()
+        .some((run) => run.st === 0 && run.ed === 3 && run.ts?.bl === 1)
+      return alreadyBold ? true : (await driver?.applyBold(0, 3))
+    }),
+  ).toBe(true)
+  await expect
+    .poll(() =>
+      richTextPage.evaluate(() => {
+        const paragraph = window.__COLLABORATIVE_DOCUMENT_E2E__
+          ?.getParagraphs()
+          .find((item) => item.startIndex === 6)
+        return {
+          align: paragraph?.paragraphStyle?.horizontalAlign ?? 0,
+          hasBullet: Boolean(paragraph?.bullet),
+          listType: paragraph?.bullet?.listType ?? '',
+          namedStyle: paragraph?.paragraphStyle?.namedStyleType ?? 0,
+        }
+      }),
+    )
+    .toEqual({
+      align: 2,
+      hasBullet: true,
+      listType: 'BULLET_LIST',
+      namedStyle: 4,
+    })
+  await expect
+    .poll(() =>
+      richTextPage.evaluate(() =>
+        Boolean(
+          window.__COLLABORATIVE_DOCUMENT_E2E__
+            ?.getTextRuns()
+            .some(
+              (run) => run.st === 0 && run.ed === 3 && run.ts?.bl === 1,
+            ),
+        ),
+      ),
+    )
+    .toBe(true)
+
+  await richTextPage.reload()
+  await expect(
+    richTextPage.getByTestId('collaboration-connection'),
+  ).toHaveAttribute('data-status', 'connected')
+  await expect
+    .poll(() =>
+      richTextPage.evaluate(() => ({
+        paragraphs:
+          window.__COLLABORATIVE_DOCUMENT_E2E__?.getParagraphs() ?? [],
+        runs: window.__COLLABORATIVE_DOCUMENT_E2E__?.getTextRuns() ?? [],
+      })),
+    )
+    .toMatchObject({
+      paragraphs: [
+        {
+          bullet: { listType: 'BULLET_LIST', nestingLevel: 0 },
+          paragraphStyle: { horizontalAlign: 2, namedStyleType: 4 },
+          startIndex: 6,
+        },
+      ],
+      runs: [{ ed: 3, st: 0, ts: { bl: 1 } }],
+    })
+
+  expect(
+    await page.evaluate(() => {
+      const driver = window.__COLLABORATIVE_DOCUMENT_E2E__
+      const offset = Math.max(0, (driver?.getDataStream().length ?? 2) - 2)
+      return driver?.createTable(offset, 2, 2)
+    }),
+  ).toBe(true)
+  await expect
+    .poll(() =>
+      richTextPage.evaluate(() => {
+        const anchors =
+          window.__COLLABORATIVE_DOCUMENT_E2E__?.getTableAnchors() ?? []
+        const sources = Object.values(
+          window.__COLLABORATIVE_DOCUMENT_E2E__?.getTableSource() ?? {},
+        )
+        return {
+          anchorCount: anchors.length,
+          columnCount: sources[0]?.tableColumns.length ?? 0,
+          rowCount: sources[0]?.tableRows.length ?? 0,
+          tableIdMatches: anchors[0]?.tableId === sources[0]?.tableId,
+        }
+      }),
+    )
+    .toEqual({
+      anchorCount: 1,
+      columnCount: 2,
+      rowCount: 2,
+      tableIdMatches: true,
+    })
+
+  expect(
+    await page.evaluate(async () => {
+      const driver = window.__COLLABORATIVE_DOCUMENT_E2E__
+      const tableStart = driver?.getTableAnchors()[0]?.startIndex
+      if (!driver || tableStart === undefined) return false
+      const cellOffset = tableStart + 3
+      if (!(await driver.insertText(cellOffset, '单元格内容'))) return false
+      if (!(await driver.insertTableRowBelow(cellOffset))) return false
+      return driver.insertTableColumnRight(cellOffset)
+    }),
+  ).toBe(true)
+  await expect
+    .poll(() =>
+      richTextPage.evaluate(() => {
+        const source = Object.values(
+          window.__COLLABORATIVE_DOCUMENT_E2E__?.getTableSource() ?? {},
+        )[0]
+        return {
+          columns: source?.tableColumns.length ?? 0,
+          hasCellText:
+            window.__COLLABORATIVE_DOCUMENT_E2E__
+              ?.getDataStream()
+              .includes('单元格内容') ?? false,
+          rows: source?.tableRows.length ?? 0,
+        }
+      }),
+    )
+    .toEqual({ columns: 3, hasCellText: true, rows: 3 })
+
+  await richTextPage.reload()
+  await expect(
+    richTextPage.getByTestId('collaboration-connection'),
+  ).toHaveAttribute('data-status', 'connected')
+  await expect
+    .poll(() =>
+      richTextPage.evaluate(() => ({
+        anchors:
+          window.__COLLABORATIVE_DOCUMENT_E2E__?.getTableAnchors().length ?? 0,
+        columns:
+          Object.values(
+            window.__COLLABORATIVE_DOCUMENT_E2E__?.getTableSource() ?? {},
+          )[0]?.tableColumns.length ?? 0,
+        hasCellText:
+          window.__COLLABORATIVE_DOCUMENT_E2E__
+            ?.getDataStream()
+            .includes('单元格内容') ?? false,
+        rows:
+          Object.values(
+            window.__COLLABORATIVE_DOCUMENT_E2E__?.getTableSource() ?? {},
+          )[0]?.tableRows.length ?? 0,
+        tables: Object.keys(
+          window.__COLLABORATIVE_DOCUMENT_E2E__?.getTableSource() ?? {},
+        ).length,
+      })),
+    )
+    .toEqual({
+      anchors: 1,
+      columns: 3,
+      hasCellText: true,
+      rows: 3,
+      tables: 1,
+    })
+
+  const wordImageId = await page.evaluate(() => {
+    const driver = window.__COLLABORATIVE_DOCUMENT_E2E__
+    const offset = Math.max(0, (driver?.getDataStream().length ?? 2) - 2)
+    return driver?.insertImage(
+      offset,
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAA' +
+        'DUlEQVR42mNk+M/wHwAF/gL+Xh0QWQAAAABJRU5ErkJggg==',
+      120,
+      80,
+    )
+  })
+  expect(wordImageId).toBeTruthy()
+  await expect
+    .poll(() =>
+      richTextPage.evaluate((drawingId) => {
+        const driver = window.__COLLABORATIVE_DOCUMENT_E2E__
+        const drawing = driver?.getDrawings()[drawingId]
+        return {
+          blockId: driver?.getCustomBlocks()?.[0]?.blockId ?? '',
+          height: drawing?.docTransform.size.height ?? 0,
+          width: drawing?.docTransform.size.width ?? 0,
+        }
+      }, wordImageId),
+    )
+    .toEqual({ blockId: wordImageId, height: 80, width: 120 })
+
+  expect(
+    await page.evaluate(
+      ({ drawingId }) =>
+        window.__COLLABORATIVE_DOCUMENT_E2E__?.resizeImage(
+          drawingId,
+          240,
+          160,
+        ),
+      { drawingId: wordImageId },
+    ),
+  ).toBe(true)
+  await expect
+    .poll(() =>
+      richTextPage.evaluate((drawingId) => {
+        const drawing =
+          window.__COLLABORATIVE_DOCUMENT_E2E__?.getDrawings()[drawingId]
+        return drawing?.docTransform.size ?? { width: 0, height: 0 }
+      }, wordImageId),
+    )
+    .toEqual({ height: 160, width: 240 })
+
+  await richTextPage.reload()
+  await expect(
+    richTextPage.getByTestId('collaboration-connection'),
+  ).toHaveAttribute('data-status', 'connected')
+  await expect
+    .poll(() =>
+      richTextPage.evaluate((drawingId) => {
+        const driver = window.__COLLABORATIVE_DOCUMENT_E2E__
+        const drawing = driver?.getDrawings()[drawingId]
+        return {
+          blockCount: driver?.getCustomBlocks()?.length ?? 0,
+          height: drawing?.docTransform.size.height ?? 0,
+          width: drawing?.docTransform.size.width ?? 0,
+        }
+      }, wordImageId),
+    )
+    .toEqual({ blockCount: 1, height: 160, width: 240 })
+  await richTextPage.close()
+  await page.getByRole('link', { name: '首页' }).click()
+
+  const onlineDocument = page.locator('.document-card').filter({
+    has: page.getByRole('link', {
+      name: onlineDocumentTitle,
+      exact: true,
+    }),
+  })
+  await expect(onlineDocument).toContainText('在线文档')
+  const onlineDocumentLink = onlineDocument.getByRole('link', {
+    name: onlineDocumentTitle,
+    exact: true,
+  })
+  await expect(onlineDocumentLink).toHaveAttribute(
+    'href',
+    /\/collaborative-document\/[0-9a-f-]{36}$/,
+  )
+
+  await onlineDocument.getByRole('button', { name: '分享' }).click()
+  const onlineDocumentShareDialog = page.getByRole('dialog', {
+    name: `分享${onlineDocumentTitle}`,
+  })
+  await onlineDocumentShareDialog
+    .getByRole('button', { name: '创建分享链接' })
+    .click()
+  const onlineDocumentViewerLink = await onlineDocumentShareDialog
+    .getByLabel('新分享链接')
+    .inputValue()
+  const documentBrowser = context.browser()
+  if (!documentBrowser) {
+    throw new Error('The document share test requires a browser instance.')
+  }
+  const documentViewerContext = await documentBrowser.newContext()
+  try {
+    loadEnvFile('.env')
+    const documentViewerDatabase = createPostgresDatabase(readDatabaseConfig())
+    const documentViewerAuthentication = createPostgresAuthenticationService(
+      documentViewerDatabase,
+    )
+    const documentViewerGrant = await documentViewerAuthentication.register({
+      displayName: 'Document Share Viewer',
+      email: `document-viewer-${randomUUID()}@example.test`,
+      password: 'document-viewer-password',
+    })
+    await documentViewerContext.addCookies([
+      {
+        name: SESSION_COOKIE_NAME,
+        value: documentViewerGrant.token,
+        url: 'http://127.0.0.1:4273',
+      },
+    ])
+    const documentViewerPage = await documentViewerContext.newPage()
+    await documentViewerPage.goto(onlineDocumentViewerLink)
+    await expect(documentViewerPage).toHaveURL(
+      /\/collaborative-document\/[0-9a-f-]{36}\?share=/,
+    )
+    await expect(
+      documentViewerPage.getByTestId('collaboration-connection'),
+    ).toHaveAttribute('data-status', 'connected')
+    await expect(
+      documentViewerPage.getByTestId('collaboration-readonly'),
+    ).toBeVisible()
+    const readonlyDocumentValue = await documentViewerPage.evaluate(
+      () => window.__COLLABORATIVE_DOCUMENT_E2E__?.getDataStream() ?? '',
+    )
+    const readonlyAppendResult = await documentViewerPage.evaluate(() =>
+      window.__COLLABORATIVE_DOCUMENT_E2E__?.appendText('只读用户不能写入'),
+    )
+    expect(readonlyAppendResult).toBe(false)
+    await expect
+      .poll(() =>
+        documentViewerPage.evaluate(
+          () => window.__COLLABORATIVE_DOCUMENT_E2E__?.getDataStream() ?? '',
+        ),
+      )
+      .toBe(readonlyDocumentValue)
+  } finally {
+    await documentViewerContext.close()
+  }
+  await onlineDocumentShareDialog
+    .getByRole('button', { name: '关闭分享窗口' })
+    .click()
+
+  page.once('dialog', (dialog) => dialog.accept())
+  await onlineDocument.getByRole('button', { name: '移到回收站' }).click()
+  await page.getByRole('menuitem', { name: '回收站', exact: true }).click()
+  const trashedOnlineDocument = page
+    .locator('.document-card')
+    .filter({ hasText: onlineDocumentTitle })
+  await expect(trashedOnlineDocument).toBeVisible()
+  page.once('dialog', (dialog) => dialog.accept())
+  await trashedOnlineDocument
+    .getByRole('button', { name: '永久删除' })
+    .click()
+  await expect(trashedOnlineDocument).toHaveCount(0)
+  await page.getByRole('menuitem', { name: '我的文档', exact: true }).click()
+
   const lifecycleTitle = `Browser Lifecycle ${randomUUID()}`
   await page.getByRole('button', { name: '新建表格', exact: true }).click()
   await page.getByLabel('新建协作表格').fill(lifecycleTitle)

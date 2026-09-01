@@ -20,7 +20,10 @@ onMounted(async () => {
   try {
     const resolved = await resolveDocumentShare(shareToken)
     await router.replace({
-      name: 'collaborative-sheet',
+      name:
+        resolved.document.type === 'spreadsheet'
+          ? 'collaborative-sheet'
+          : 'collaborative-document',
       params: { documentId: resolved.document.collaborationKey },
       query: { share: shareToken },
     })

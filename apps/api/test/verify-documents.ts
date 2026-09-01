@@ -275,6 +275,7 @@ async function verify(): Promise<void> {
       const apiDocument = createResponse.json().document
       assert.equal(apiDocument.id, apiDocument.collaborationKey)
       assert.equal(apiDocument.role, 'owner')
+      assert.equal(apiDocument.type, 'spreadsheet')
       assert.equal(
         (
           await authentication.authorizeDocument(
@@ -283,6 +284,25 @@ async function verify(): Promise<void> {
           )
         )?.role,
         'owner',
+      )
+
+      const createOnlineDocumentResponse = await apiServer.inject({
+        method: 'POST',
+        url: '/api/v1/documents',
+        headers: { cookie: ownerCookie },
+        payload: { title: 'API Created Document', type: 'document' },
+      })
+      assert.equal(createOnlineDocumentResponse.statusCode, 201)
+      const onlineDocument = createOnlineDocumentResponse.json().document
+      assert.equal(onlineDocument.type, 'document')
+      assert.equal(
+        (
+          await authentication.authorizeDocument(
+            owner.token,
+            onlineDocument.collaborationKey,
+          )
+        )?.document.type,
+        'document',
       )
 
       const renameResponse = await apiServer.inject({

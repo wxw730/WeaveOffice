@@ -1,3 +1,5 @@
+import type { DocumentType } from '@weaveoffice/shared'
+
 import { readApiError, requestApi } from '../../lib/api-client'
 
 export type DocumentShareRole = 'editor' | 'viewer'
@@ -23,7 +25,7 @@ export interface ResolvedDocumentShare {
     id: string
     collaborationKey: string
     title: string
-    type: 'spreadsheet' | 'document'
+    type: DocumentType
   }
   share: DocumentShare
 }

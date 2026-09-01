@@ -30,6 +30,7 @@ interface AccessRow extends UserRow {
   document_id: string
   role: DocumentAccess['role']
   title: string
+  type: DocumentAccess['document']['type']
 }
 
 interface Queryable {
@@ -191,7 +192,7 @@ export function createPostgresAuthenticationService(
     async authorizeDocument(token, collaborationKey, shareToken) {
       const memberResult = await database.pool.query<AccessRow>(
         `select u.id, u.email, u.display_name, u.password_hash, m.role,
-                d.id as document_id, d.title
+                d.id as document_id, d.title, d.type
          from sessions s
          join users u on u.id = s.user_id
          join document_members m on m.user_id = u.id
@@ -206,7 +207,11 @@ export function createPostgresAuthenticationService(
 
       if (memberRow) {
         return {
-          document: { id: memberRow.document_id, title: memberRow.title },
+          document: {
+            id: memberRow.document_id,
+            title: memberRow.title,
+            type: memberRow.type,
+          },
           role: memberRow.role,
           user: toAuthenticatedUser(memberRow),
         }
@@ -218,7 +223,7 @@ export function createPostgresAuthenticationService(
 
       const shareResult = await database.pool.query<AccessRow>(
         `select u.id, u.email, u.display_name, u.password_hash, s.role,
-                d.id as document_id, d.title
+                d.id as document_id, d.title, d.type
          from sessions session
          join users u on u.id = session.user_id
          join documents d on d.collaboration_key = $2
@@ -240,7 +245,11 @@ export function createPostgresAuthenticationService(
 
       return shareRow
         ? {
-            document: { id: shareRow.document_id, title: shareRow.title },
+            document: {
+              id: shareRow.document_id,
+              title: shareRow.title,
+              type: shareRow.type,
+            },
             role: shareRow.role,
             user: toAuthenticatedUser(shareRow),
           }

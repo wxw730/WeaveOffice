@@ -59,6 +59,7 @@ import {
   trashDocument,
   type DocumentStatus,
   type DocumentSummary,
+  type DocumentType,
 } from '../features/documents'
 import {
   toErrorPresentation,
@@ -75,6 +76,7 @@ const creating = ref(false)
 const createDialogOpen = ref(false)
 const importing = ref(false)
 const importInput = ref<HTMLInputElement | null>(null)
+const newDocumentType = ref<DocumentType>('spreadsheet')
 const newDocumentTitle = ref('未命名表格')
 const editingDocumentId = ref<string | null>(null)
 const renameTitle = ref('')
@@ -139,6 +141,12 @@ const emptyState = computed(() => {
 const accountInitial = computed(
   () => currentUser.value?.displayName.trim().charAt(0).toUpperCase() || 'W',
 )
+const createDialogTitle = computed(() =>
+  newDocumentType.value === 'spreadsheet' ? '创建协作表格' : '创建在线文档',
+)
+const createFieldLabel = computed(() =>
+  newDocumentType.value === 'spreadsheet' ? '新建协作表格' : '新建在线文档',
+)
 
 const roleLabels: Record<DocumentSummary['role'], string> = {
   owner: '所有者',
@@ -152,6 +160,21 @@ const roleTagTypes: Record<
   owner: 'success',
   editor: 'primary',
   viewer: 'info',
+}
+
+const documentTypeLabels: Record<DocumentType, string> = {
+  spreadsheet: '电子表格',
+  document: '在线文档',
+}
+
+function documentRoute(document: Pick<DocumentSummary, 'collaborationKey' | 'type'>) {
+  return {
+    name:
+      document.type === 'spreadsheet'
+        ? 'collaborative-sheet'
+        : 'collaborative-document',
+    params: { documentId: document.collaborationKey },
+  }
 }
 
 function formatUpdatedAt(value: string): string {
@@ -209,6 +232,10 @@ function roleTagType(value: unknown): 'primary' | 'success' | 'info' {
   return roleTagTypes[asDocumentSummary(value).role]
 }
 
+function documentTypeLabel(value: unknown): string {
+  return documentTypeLabels[asDocumentSummary(value).type]
+}
+
 async function loadDocuments(): Promise<void> {
   const status = currentStatus.value
   const requestSequence = ++loadRequestSequence
@@ -251,8 +278,9 @@ function handleMenuSelect(index: string): void {
   }
 }
 
-function openCreateDialog(): void {
-  newDocumentTitle.value = '未命名表格'
+function openCreateDialog(type: DocumentType = 'spreadsheet'): void {
+  newDocumentType.value = type
+  newDocumentTitle.value = type === 'spreadsheet' ? '未命名表格' : '未命名文档'
   createDialogOpen.value = true
   clearHomeError()
 }
@@ -294,11 +322,10 @@ async function handleCreateDocument(): Promise<void> {
   clearHomeError()
 
   try {
-    const document = await createDocument(title)
+    const document = await createDocument(title, newDocumentType.value)
     documents.value.unshift(document)
     createDialogOpen.value = false
-    newDocumentTitle.value = '未命名表格'
-    await router.push(`/collaborative-sheet/${document.collaborationKey}`)
+    await router.push(documentRoute(document))
   } catch (error) {
     showHomeError(presentDocumentError(error))
   } finally {
@@ -443,7 +470,7 @@ async function handlePermanentDelete(document: DocumentSummary): Promise<void> {
   if (
     operatingDocumentId.value ||
     !window.confirm(
-      `永久删除“${document.title}”后，表格内容将无法恢复。确定继续吗？`,
+      `永久删除“${document.title}”后，文档内容将无法恢复。确定继续吗？`,
     )
   ) {
     return
@@ -545,7 +572,10 @@ onMounted(() => void loadDocuments())
             <el-button :loading="importing" @click="selectXlsxFile">
               {{ importing ? '导入中…' : '导入 XLSX' }}
             </el-button>
-            <el-button type="primary" @click="openCreateDialog">
+            <el-button @click="openCreateDialog('document')">
+              新建文档
+            </el-button>
+            <el-button type="primary" @click="openCreateDialog('spreadsheet')">
               新建表格
             </el-button>
           </div>
@@ -574,9 +604,20 @@ onMounted(() => void loadDocuments())
                   class="document-card__main"
                   :data-document-id="document.id"
                 >
-                  <div class="document-card__icon" aria-hidden="true">
+                  <div
+                    class="document-card__icon"
+                    :class="`document-card__icon--${document.type}`"
+                    aria-hidden="true"
+                  >
                     <svg viewBox="0 0 24 24">
-                      <path d="M6 3h9l4 4v14H6zM15 3v5h4M9 12h7M9 16h7" />
+                      <path
+                        v-if="document.type === 'spreadsheet'"
+                        d="M6 3h9l4 4v14H6zM15 3v5h4M9 11h7M9 15h7M12 11v7"
+                      />
+                      <path
+                        v-else
+                        d="M6 3h9l4 4v14H6zM15 3v5h4M9 12h7M9 16h5"
+                      />
                     </svg>
                   </div>
                   <el-form
@@ -608,12 +649,12 @@ onMounted(() => void loadDocuments())
                     <RouterLink
                       v-if="currentStatus === 'active'"
                       class="document-card__title"
-                      :to="`/collaborative-sheet/${document.collaborationKey}`"
+                      :to="documentRoute(asDocumentSummary(document))"
                     >
                       {{ document.title }}
                     </RouterLink>
                     <span v-else class="document-card__title">{{ document.title }}</span>
-                    <small>电子表格</small>
+                    <small>{{ documentTypeLabel(document) }}</small>
                   </div>
                 </div>
               </template>
@@ -710,13 +751,14 @@ onMounted(() => void loadDocuments())
             v-else
             :description="`${emptyState.title}。${emptyState.description}`"
           >
-            <el-button
-              v-if="currentView === 'owned'"
-              type="primary"
-              @click="openCreateDialog"
-            >
-              新建第一张表格
-            </el-button>
+            <div v-if="currentView === 'owned'" class="empty-state__actions">
+              <el-button @click="openCreateDialog('document')">
+                新建在线文档
+              </el-button>
+              <el-button type="primary" @click="openCreateDialog('spreadsheet')">
+                新建第一张表格
+              </el-button>
+            </div>
           </el-empty>
         </section>
 
@@ -743,7 +785,7 @@ onMounted(() => void loadDocuments())
 
     <el-dialog
       v-model="createDialogOpen"
-      title="创建协作表格"
+      :title="createDialogTitle"
       width="440px"
       :close-on-click-modal="!creating"
       :close-on-press-escape="!creating"
@@ -751,13 +793,13 @@ onMounted(() => void loadDocuments())
       align-center
     >
       <el-form label-position="top" @submit.prevent="handleCreateDocument">
-        <el-form-item label="新建协作表格" required>
+        <el-form-item :label="createFieldLabel" required>
           <el-input
             v-model="newDocumentTitle"
             maxlength="255"
             autocomplete="off"
             autofocus
-            aria-label="新建协作表格"
+            :aria-label="createFieldLabel"
           />
         </el-form-item>
         <p class="create-dialog__hint">

@@ -1,9 +1,12 @@
-import { XLSX_MIME_TYPE } from '@weaveoffice/shared'
+import {
+  XLSX_MIME_TYPE,
+  type DocumentType,
+} from '@weaveoffice/shared'
 
 import { readApiError, requestApi } from '../../lib/api-client'
 import type { DocumentMemberRole } from '../auth'
 
-export type DocumentType = 'spreadsheet' | 'document'
+export type { DocumentType } from '@weaveoffice/shared'
 export type DocumentStatus = 'active' | 'trashed'
 export type AssignableDocumentMemberRole = Exclude<DocumentMemberRole, 'owner'>
 
@@ -160,10 +163,13 @@ export async function listDocuments(
   return ((await response.json()) as DocumentListResponse).documents
 }
 
-export async function createDocument(title: string): Promise<DocumentSummary> {
+export async function createDocument(
+  title: string,
+  type: DocumentType = 'spreadsheet',
+): Promise<DocumentSummary> {
   const response = await requestApi('/api/v1/documents', {
     method: 'POST',
-    body: JSON.stringify({ title, type: 'spreadsheet' }),
+    body: JSON.stringify({ title, type }),
   })
 
   if (!response.ok) {

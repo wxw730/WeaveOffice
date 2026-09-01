@@ -14,6 +14,8 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core'
 
+import { DOCUMENT_TYPES } from '@weaveoffice/shared'
+
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({
   dataType: () => 'bytea',
 })
@@ -23,10 +25,7 @@ const createdAt = () =>
 const updatedAt = () =>
   timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
 
-export const documentTypeEnum = pgEnum('document_type', [
-  'spreadsheet',
-  'document',
-])
+export const documentTypeEnum = pgEnum('document_type', DOCUMENT_TYPES)
 export const documentStatusEnum = pgEnum('document_status', [
   'active',
   'trashed',

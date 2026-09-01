@@ -9,10 +9,11 @@ import {
   DocumentMemberError,
   type DocumentService,
 } from '@weaveoffice/documents'
+import { DOCUMENT_TYPES, type DocumentType } from '@weaveoffice/shared'
 
 interface CreateDocumentBody {
   title: string
-  type?: 'spreadsheet'
+  type?: DocumentType
 }
 
 interface RenameDocumentBody {
@@ -241,7 +242,10 @@ export function registerDocumentRoutes(
           required: ['title'],
           properties: {
             title: titleSchema,
-            type: { type: 'string', enum: ['spreadsheet'] },
+            type: {
+              type: 'string',
+              enum: DOCUMENT_TYPES,
+            },
           },
         },
         response: {
