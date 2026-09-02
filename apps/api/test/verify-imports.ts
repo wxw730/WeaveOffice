@@ -13,6 +13,10 @@ import {
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createPostgresDocumentService } from '@weaveoffice/documents'
+import {
+  createDocxImporter,
+  DOCX_MIME_TYPE,
+} from '@weaveoffice/document-import'
 import { createPostgresCollaborationPersistence } from '@weaveoffice/collaboration-core'
 import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import {
@@ -20,6 +24,7 @@ import {
   XLSX_MIME_TYPE,
 } from '@weaveoffice/spreadsheet-import'
 import { createApiServer } from '../src/routes/index.js'
+import { createDocxFixture } from '../../../packages/document-import/test/docx-fixture.js'
 
 interface UpdateRow {
   sequence: string
@@ -47,6 +52,7 @@ async function verify(): Promise<void> {
   const server = createApiServer({
     authentication,
     documents,
+    documentImporter: createDocxImporter(),
     spreadsheetImporter: createSpreadsheetImporter(),
     spreadsheetExporter: createSpreadsheetExporter(exportPersistence),
   })
@@ -62,6 +68,7 @@ async function verify(): Promise<void> {
     userId = owner.user.id
     const cookie = `${SESSION_COOKIE_NAME}=${owner.token}`
     const xlsx = await createXlsx()
+    const docx = await createDocxFixture()
 
     const unauthenticated = await server.inject({
       method: 'POST',
@@ -79,6 +86,23 @@ async function verify(): Promise<void> {
     })
     assert.equal(invalid.statusCode, 400)
     assert.equal(invalid.json().error.code, 'XLSX_FILE_INVALID')
+
+    const unauthenticatedDocx = await server.inject({
+      method: 'POST',
+      url: '/api/v1/imports/docx?fileName=unauthenticated.docx',
+      headers: { 'content-type': DOCX_MIME_TYPE },
+      payload: docx,
+    })
+    assert.equal(unauthenticatedDocx.statusCode, 401)
+
+    const invalidDocx = await server.inject({
+      method: 'POST',
+      url: '/api/v1/imports/docx?fileName=invalid.docx',
+      headers: { cookie, 'content-type': DOCX_MIME_TYPE },
+      payload: Buffer.from([1, 2, 3]),
+    })
+    assert.equal(invalidDocx.statusCode, 400)
+    assert.equal(invalidDocx.json().error.code, 'DOCX_FILE_INVALID')
 
     const imported = await server.inject({
       method: 'POST',
@@ -135,6 +159,42 @@ async function verify(): Promise<void> {
     assert.equal(cells.get(d2Key)?.v, undefined)
     yDocument.destroy()
 
+    const importedDocx = await server.inject({
+      method: 'POST',
+      url: '/api/v1/imports/docx?fileName=%E9%A1%B9%E7%9B%AE%E8%AF%B4%E6%98%8E.docx',
+      headers: { cookie, 'content-type': DOCX_MIME_TYPE },
+      payload: docx,
+    })
+    assert.equal(importedDocx.statusCode, 201, importedDocx.body)
+    assert.equal(importedDocx.json().document.title, '项目说明')
+    assert.equal(importedDocx.json().document.type, 'document')
+    assert.equal(importedDocx.json().document.role, 'owner')
+    assert.equal(importedDocx.json().import.tableCount, 1)
+    assert.equal(importedDocx.json().import.imageCount, 1)
+    assert.equal(importedDocx.json().import.warningCount, 0)
+
+    const importedDocxId = importedDocx.json().document.id as string
+    const persistedDocx = await database.pool.query<UpdateRow>(
+      `select sequence::text as sequence, update
+       from yjs_document_updates
+       where document_id = $1`,
+      [importedDocxId],
+    )
+    assert.equal(persistedDocx.rows.length, 1)
+    assert.equal(persistedDocx.rows[0]?.sequence, '1')
+    const docxUpdate = persistedDocx.rows[0]?.update
+    assert(docxUpdate)
+    const yDocxDocument = new Y.Doc()
+    Y.applyUpdate(yDocxDocument, docxUpdate)
+    assert.equal(yDocxDocument.getMap('documentMeta').get('kind'), 'document')
+    assert.match(
+      yDocxDocument.getText('documentContent').toString(),
+      /导入标题/u,
+    )
+    assert.equal(yDocxDocument.getMap('documentTables').size, 1)
+    assert.equal(yDocxDocument.getMap('documentDrawings').size, 1)
+    yDocxDocument.destroy()
+
     const unauthenticatedExport = await server.inject({
       method: 'GET',
       url: `/api/v1/documents/${documentId}/export/xlsx`,
@@ -166,7 +226,7 @@ async function verify(): Promise<void> {
     )
 
     console.log(
-      'Spreadsheet import/export API verification passed: authentication, validation, atomic Yjs persistence, and downloadable XLSX content.',
+      'Document import/export API verification passed: XLSX and DOCX authentication, validation, atomic Yjs persistence, and downloadable XLSX content.',
     )
   } finally {
     await server.close()

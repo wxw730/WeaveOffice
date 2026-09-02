@@ -47,6 +47,7 @@
     "verify:model": "tsx apps/web/test/verify-collaborative-model.ts",
     "verify:document-model": "tsx apps/web/test/verify-collaborative-document-model.ts",
     "verify:spreadsheet-import": "tsx apps/web/test/verify-spreadsheet-import.ts",
+    "verify:document-import": "tsx packages/document-import/test/verify-document-import.ts",
     "verify:spreadsheet-export": "tsx apps/web/test/verify-spreadsheet-export.ts",
     "verify:spreadsheet-performance": "tsx apps/web/test/verify-spreadsheet-initialization-performance.ts",
     "verify:persistence": "tsx apps/collaboration/test/verify-persistence.ts && tsx apps/collaboration/test/verify-persistence-resilience.ts",
@@ -55,6 +56,7 @@
     "preview": "vite preview --config apps/web/vite.config.ts"
   },
   "dependencies": {
+    "@lucide/vue": "^1.37.0",
     "@univerjs/core": "0.25.1",
     "@univerjs/design": "0.25.1",
     "@univerjs/docs": "0.25.1",

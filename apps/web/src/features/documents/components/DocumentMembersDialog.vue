@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
-import AppErrorAlert from '../../../components/AppErrorAlert.vue'
 import {
   addDocumentMember,
   listDocumentMembers,
@@ -16,6 +15,8 @@ import {
   toErrorPresentation,
   type ErrorPresentation,
 } from '../../../lib/api-client'
+import { useErrorMessage } from '../../../lib/error-message'
+import { isValidEmailAddress } from '../../../lib/form-validation'
 
 const props = defineProps<{
   document: DocumentSummary
@@ -33,8 +34,8 @@ const operatingUserId = ref<string | null>(null)
 const ownershipTransferred = ref(false)
 const email = ref('')
 const newMemberRole = ref<AssignableDocumentMemberRole>('editor')
-const errorPresentation = ref<ErrorPresentation | null>(null)
 const successMessage = ref('')
+const errorMessage = useErrorMessage()
 const canManage = computed(
   () => props.document.role === 'owner' && !ownershipTransferred.value,
 )
@@ -68,12 +69,12 @@ function sortMembers(items: DocumentMember[]): DocumentMember[] {
 
 async function loadMembers(): Promise<void> {
   loading.value = true
-  errorPresentation.value = null
+  errorMessage.close()
 
   try {
     members.value = sortMembers(await listDocumentMembers(props.document.id))
   } catch (error) {
-    errorPresentation.value = presentError(error)
+    errorMessage.show(presentError(error))
   } finally {
     loading.value = false
   }
@@ -82,13 +83,28 @@ async function loadMembers(): Promise<void> {
 async function handleAddMember(): Promise<void> {
   const normalizedEmail = email.value.trim()
 
-  if (!normalizedEmail || adding.value) {
+  if (adding.value) return
+
+  errorMessage.close()
+  successMessage.value = ''
+
+  if (!normalizedEmail) {
+    errorMessage.show({
+      title: '请输入成员邮箱',
+      message: '请输入已注册用户的邮箱地址。',
+    })
+    return
+  }
+
+  if (!isValidEmailAddress(normalizedEmail)) {
+    errorMessage.show({
+      title: '邮箱格式不正确',
+      message: '请输入类似 name@example.com 的有效邮箱地址。',
+    })
     return
   }
 
   adding.value = true
-  errorPresentation.value = null
-  successMessage.value = ''
 
   try {
     const member = await addDocumentMember(
@@ -100,7 +116,7 @@ async function handleAddMember(): Promise<void> {
     email.value = ''
     successMessage.value = `已添加 ${member.displayName}。`
   } catch (error) {
-    errorPresentation.value = presentError(error)
+    errorMessage.show(presentError(error))
   } finally {
     adding.value = false
   }
@@ -118,7 +134,7 @@ async function handleRoleChange(
   }
 
   operatingUserId.value = member.userId
-  errorPresentation.value = null
+  errorMessage.close()
   successMessage.value = ''
 
   try {
@@ -135,7 +151,7 @@ async function handleRoleChange(
     successMessage.value = `已将 ${updated.displayName} 设置为${roleLabels[updated.role]}。`
   } catch (error) {
     ;(event.target as HTMLSelectElement).value = member.role
-    errorPresentation.value = presentError(error)
+    errorMessage.show(presentError(error))
   } finally {
     operatingUserId.value = null
   }
@@ -150,7 +166,7 @@ async function handleRemoveMember(member: DocumentMember): Promise<void> {
   }
 
   operatingUserId.value = member.userId
-  errorPresentation.value = null
+  errorMessage.close()
   successMessage.value = ''
 
   try {
@@ -160,7 +176,7 @@ async function handleRemoveMember(member: DocumentMember): Promise<void> {
     )
     successMessage.value = `已移除 ${member.displayName}。`
   } catch (error) {
-    errorPresentation.value = presentError(error)
+    errorMessage.show(presentError(error))
   } finally {
     operatingUserId.value = null
   }
@@ -177,7 +193,7 @@ async function handleTransferOwnership(member: DocumentMember): Promise<void> {
   }
 
   operatingUserId.value = member.userId
-  errorPresentation.value = null
+  errorMessage.close()
   successMessage.value = ''
 
   try {
@@ -188,7 +204,7 @@ async function handleTransferOwnership(member: DocumentMember): Promise<void> {
     successMessage.value = `已将所有权转让给 ${member.displayName}，你现在是编辑者。`
     emit('ownershipTransferred')
   } catch (error) {
-    errorPresentation.value = presentError(error)
+    errorMessage.show(presentError(error))
   } finally {
     operatingUserId.value = null
   }
@@ -227,6 +243,7 @@ onMounted(() => void loadMembers())
         <form
           v-if="canManage"
           class="member-invite"
+          novalidate
           @submit.prevent="handleAddMember"
         >
           <label for="member-email">通过已注册邮箱添加成员</label>
@@ -255,11 +272,6 @@ onMounted(() => void loadMembers())
           你可以查看成员列表；只有文档所有者可以调整权限。
         </p>
 
-        <AppErrorAlert
-          v-if="errorPresentation"
-          class="members-dialog__error"
-          :presentation="errorPresentation"
-        />
         <p v-if="successMessage" class="members-dialog__success" role="status">
           {{ successMessage }}
         </p>
@@ -430,7 +442,6 @@ onMounted(() => void loadMembers())
   margin: 1.25rem 1.5rem;
 }
 
-.members-dialog__error,
 .members-dialog__success {
   margin: 1rem 1.5rem;
 }

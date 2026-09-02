@@ -1,4 +1,5 @@
 import {
+  DOCX_MIME_TYPE,
   XLSX_MIME_TYPE,
   type DocumentType,
 } from '@weaveoffice/shared'
@@ -45,6 +46,20 @@ export interface SpreadsheetImportSummary {
 export interface SpreadsheetImportResponse {
   document: DocumentSummary
   import: SpreadsheetImportSummary
+}
+
+export interface DocumentImportSummary {
+  paragraphCount: number
+  tableCount: number
+  imageCount: number
+  characterCount: number
+  warningCount: number
+  warnings: string[]
+}
+
+export interface DocumentImportResponse {
+  document: DocumentSummary
+  import: DocumentImportSummary
 }
 
 export interface SpreadsheetExportFile {
@@ -198,6 +213,27 @@ export async function importXlsxDocument(
   }
 
   return (await response.json()) as SpreadsheetImportResponse
+}
+
+export async function importDocxDocument(
+  file: File,
+): Promise<DocumentImportResponse> {
+  const response = await requestApi(
+    `/api/v1/imports/docx?fileName=${encodeURIComponent(file.name)}`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': DOCX_MIME_TYPE,
+      },
+      body: file,
+    },
+  )
+
+  if (!response.ok) {
+    throw await readApiError(response)
+  }
+
+  return (await response.json()) as DocumentImportResponse
 }
 
 function readDownloadFileName(

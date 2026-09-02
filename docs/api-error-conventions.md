@@ -45,6 +45,10 @@
 | `DOCUMENT_MEMBER_NOT_FOUND` | 被操作的用户已不是当前文档成员 |
 | `DOCUMENT_MEMBER_OWNER_IMMUTABLE` | 尝试直接修改或移除文档所有者 |
 | `DOCUMENT_OWNER_TRANSFER_TARGET_INVALID` | 所有权转让目标不是有效的其他成员 |
+| `DOCX_FILE_INVALID` | 上传内容不是有效、可解析的 `.docx` 文件 |
+| `DOCX_FILE_TOO_LARGE` | 上传的 `.docx` 超过 20 MB |
+| `DOCX_DOCUMENT_EMPTY` | `.docx` 中没有可导入的正文内容 |
+| `DOCX_DOCUMENT_TOO_LARGE` | `.docx` 的正文、段落、表格或图片超过当前导入规模限制 |
 
 新增分享、上传和导出 API 时，应先定义业务错误码，再在前端统一映射中增加对应提示和自动化
 测试。

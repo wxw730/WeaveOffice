@@ -2,7 +2,6 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
-import AppErrorAlert from '../../../components/AppErrorAlert.vue'
 import {
   createDocumentShare,
   listDocumentShares,
@@ -14,6 +13,7 @@ import {
   toErrorPresentation,
   type ErrorPresentation,
 } from '../../../lib/api-client'
+import { useErrorMessage } from '../../../lib/error-message'
 
 const props = defineProps<{ document: DocumentSummary }>()
 const emit = defineEmits<{ (event: 'close'): void }>()
@@ -25,7 +25,7 @@ const loading = ref(true)
 const creating = ref(false)
 const copied = ref(false)
 const createdLink = ref('')
-const errorPresentation = ref<ErrorPresentation | null>(null)
+const errorMessage = useErrorMessage()
 
 const activeShares = computed(() =>
   shares.value.map((share) => ({
@@ -59,12 +59,12 @@ function presentError(error: unknown): ErrorPresentation {
 
 async function loadShares(): Promise<void> {
   loading.value = true
-  errorPresentation.value = null
+  errorMessage.close()
 
   try {
     shares.value = await listDocumentShares(props.document.id)
   } catch (error) {
-    errorPresentation.value = presentError(error)
+    errorMessage.show(presentError(error))
   } finally {
     loading.value = false
   }
@@ -77,7 +77,7 @@ async function handleCreate(): Promise<void> {
 
   creating.value = true
   copied.value = false
-  errorPresentation.value = null
+  errorMessage.close()
 
   try {
     const created = await createDocumentShare(
@@ -92,7 +92,7 @@ async function handleCreate(): Promise<void> {
     }).href
     createdLink.value = new URL(path, window.location.origin).toString()
   } catch (error) {
-    errorPresentation.value = presentError(error)
+    errorMessage.show(presentError(error))
   } finally {
     creating.value = false
   }
@@ -126,8 +126,6 @@ onMounted(() => void loadShares())
         </div>
         <button class="close-button" type="button" aria-label="关闭分享窗口" @click="emit('close')">×</button>
       </header>
-
-      <AppErrorAlert v-if="errorPresentation" :presentation="errorPresentation" />
 
       <form class="share-form" @submit.prevent="handleCreate">
         <label>

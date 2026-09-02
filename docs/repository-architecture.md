@@ -28,19 +28,21 @@
 | `packages/collaboration-core` | 持久化接口、LevelDB/PostgreSQL 适配器和房间生命周期 |
 | `packages/spreadsheet-import` | XLSX 解析、Univer 工作簿转换和初始 Yjs 更新编码 |
 | `packages/spreadsheet-export` | 当前 Yjs Schema 解码、Univer 工作簿恢复和 XLSX 生成 |
+| `packages/document-import` | DOCX 校验与 OOXML 解析、Word 数据构建和初始 Yjs 更新编码 |
 | `packages/shared` | 房间名称等必须在浏览器和服务端一致的稳定协议 |
 
 ## 依赖规则
 
 ```text
 apps/web ───────────────> packages/shared
-apps/api ───────────────> auth + database + documents + sharing + spreadsheet-import/export
+apps/api ───────────────> auth + database + documents + sharing + spreadsheet/document-import/export
 apps/collaboration ─────> auth + database + collaboration-core + shared
 documents ──────────────> auth + database
 auth ───────────────────> database + sharing（分享令牌授权）
 sharing ────────────────> database
 collaboration-core ─────> database + shared
 spreadsheet-import ─────> shared + Univer 类型 + Yjs
+document-import ─────────> shared + Univer 类型 + Yjs
 spreadsheet-export ─────> collaboration-core + shared + Univer 类型 + Yjs
 ```
 

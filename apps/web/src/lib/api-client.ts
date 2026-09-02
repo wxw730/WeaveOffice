@@ -91,6 +91,22 @@ const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
     title: '登录失败',
     message: '邮箱或密码不正确，请重新输入。',
   },
+  DOCX_FILE_INVALID: {
+    title: '无法导入文档',
+    message: '请选择未损坏、未加密的 .docx 文件后重试。',
+  },
+  DOCX_FILE_TOO_LARGE: {
+    title: '文件过大',
+    message: '请选择不超过 20 MB 的 .docx 文件。',
+  },
+  DOCX_DOCUMENT_EMPTY: {
+    title: '文档内容为空',
+    message: '该文件中没有可导入的正文内容。',
+  },
+  DOCX_DOCUMENT_TOO_LARGE: {
+    title: '文档规模过大',
+    message: '该 DOCX 超过当前导入规模限制，请精简后重试。',
+  },
   XLSX_FILE_INVALID: {
     title: '无法导入表格',
     message: '请选择未损坏、未加密的 .xlsx 文件后重试。',

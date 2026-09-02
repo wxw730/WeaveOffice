@@ -7,6 +7,7 @@ import {
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createPostgresDocumentService } from '@weaveoffice/documents'
+import { createDocxImporter } from '@weaveoffice/document-import'
 import { createPostgresDocumentShareService } from '@weaveoffice/sharing'
 import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import { createSpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
@@ -19,6 +20,7 @@ async function startFromCommandLine(): Promise<void> {
   const database = createPostgresDatabase(readDatabaseConfig())
   const authentication = createPostgresAuthenticationService(database)
   const documents = createPostgresDocumentService(database)
+  const documentImporter = createDocxImporter()
   const shares = createPostgresDocumentShareService(database)
   const spreadsheetImporter = createSpreadsheetImporter()
   const spreadsheetExporter = createSpreadsheetExporter(
@@ -30,6 +32,7 @@ async function startFromCommandLine(): Promise<void> {
     authentication,
     database,
     documents,
+    documentImporter,
     shares,
     spreadsheetImporter,
     spreadsheetExporter,

@@ -136,6 +136,13 @@
   flex: 0 0 auto;
 }
 
+.workspace-action__icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  margin-right: 6px;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -335,7 +342,8 @@
 
   .workspace__actions {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
   }
 
   .workspace__actions .el-button {

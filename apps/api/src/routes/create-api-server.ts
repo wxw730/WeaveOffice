@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify'
 
 import type { AuthenticationService } from '@weaveoffice/auth'
 import type { DocumentService } from '@weaveoffice/documents'
+import type { DocumentImporter } from '@weaveoffice/document-import'
 import type { DocumentShareService } from '@weaveoffice/sharing'
 import type { SpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import type { SpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
@@ -60,6 +61,7 @@ export interface CreateApiServerOptions {
   authentication?: AuthenticationService
   database?: ApiDatabaseDependency
   documents?: DocumentService
+  documentImporter?: DocumentImporter
   shares?: DocumentShareService
   spreadsheetImporter?: SpreadsheetImporter
   spreadsheetExporter?: SpreadsheetExporter
@@ -150,11 +152,12 @@ export function createApiServer(
         documents: options.documents,
       })
 
-      if (options.spreadsheetImporter) {
+      if (options.spreadsheetImporter || options.documentImporter) {
         registerImportRoutes(server, {
           authentication: options.authentication,
           documents: options.documents,
-          importer: options.spreadsheetImporter,
+          spreadsheetImporter: options.spreadsheetImporter,
+          documentImporter: options.documentImporter,
         })
       }
     }

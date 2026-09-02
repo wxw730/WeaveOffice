@@ -6,7 +6,6 @@ import { useRoute, useRouter } from 'vue-router'
 import 'element-plus/es/components/base/style/css'
 import 'element-plus/es/components/button/style/css'
 
-import AppErrorAlert from '../components/AppErrorAlert.vue'
 import { currentUser, logout } from '../features/auth'
 import type { CollaborationAwarenessSnapshot } from '../features/collaborative-sheet/collaboration'
 import CollaborationPresenceBar from '../features/collaborative-sheet/components/CollaborationPresenceBar.vue'
@@ -14,8 +13,8 @@ import SpreadsheetLoadingState from '../features/collaborative-sheet/components/
 import { exportXlsxDocument } from '../features/documents'
 import {
   toErrorPresentation,
-  type ErrorPresentation,
 } from '../lib/api-client'
+import { useErrorMessage } from '../lib/error-message'
 
 const route = useRoute()
 const router = useRouter()
@@ -30,7 +29,7 @@ const StandaloneSpreadsheet = defineAsyncComponent({
 const authenticationEnabled = import.meta.env.VITE_DISABLE_AUTH !== 'true'
 const documentTitle = ref('')
 const exporting = ref(false)
-const exportError = ref<ErrorPresentation | null>(null)
+const errorMessage = useErrorMessage()
 const readOnly = ref(false)
 const awarenessSnapshot = ref<CollaborationAwarenessSnapshot>({
   connections: [],
@@ -48,7 +47,7 @@ const shareToken = computed(() => {
 
 watch(documentId, () => {
   documentTitle.value = ''
-  exportError.value = null
+  errorMessage.close()
   readOnly.value = false
   awarenessSnapshot.value = {
     connections: [],
@@ -74,7 +73,7 @@ const handleExport = async (): Promise<void> => {
   if (exporting.value || !documentId.value || !documentTitle.value) return
 
   exporting.value = true
-  exportError.value = null
+  errorMessage.close()
 
   try {
     const file = await exportXlsxDocument(
@@ -91,10 +90,10 @@ const handleExport = async (): Promise<void> => {
     link.remove()
     URL.revokeObjectURL(url)
   } catch (error) {
-    exportError.value = toErrorPresentation(error, {
+    errorMessage.show(toErrorPresentation(error, {
       title: '导出失败',
       message: '暂时无法生成 XLSX 文件，请稍后重试。',
-    })
+    }))
   } finally {
     exporting.value = false
   }
@@ -129,12 +128,6 @@ const handleExport = async (): Promise<void> => {
       </el-button>
       <el-button size="small" @click="handleLogout">退出</el-button>
     </header>
-
-    <AppErrorAlert
-      v-if="exportError"
-      class="sheet-page__error"
-      :presentation="exportError"
-    />
 
     <CollaborationPresenceBar
       v-if="!authenticationEnabled"
@@ -204,10 +197,6 @@ const handleExport = async (): Promise<void> => {
   color: #334155;
   font-weight: 700;
   white-space: nowrap;
-}
-
-.sheet-page__error {
-  margin: 0 0.5rem 0.5rem;
 }
 
 .sheet-page__spreadsheet {

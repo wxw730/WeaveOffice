@@ -1,14 +1,13 @@
 <script setup lang="ts">
-import { ElButton, ElSkeleton, ElTag } from 'element-plus'
+import { ElButton, ElResult, ElSkeleton } from 'element-plus'
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import 'element-plus/es/components/base/style/css'
 import 'element-plus/es/components/button/style/css'
+import 'element-plus/es/components/result/style/css'
 import 'element-plus/es/components/skeleton/style/css'
-import 'element-plus/es/components/tag/style/css'
 
-import AppErrorAlert from '../components/AppErrorAlert.vue'
 import {
   currentUser,
   getDocumentAccess,
@@ -21,6 +20,7 @@ import {
   toErrorPresentation,
   type ErrorPresentation,
 } from '../lib/api-client'
+import { useErrorMessage } from '../lib/error-message'
 
 const route = useRoute()
 const router = useRouter()
@@ -33,6 +33,7 @@ const StandaloneDocument = defineAsyncComponent(
 const access = ref<DocumentAccess | null>(null)
 const loading = ref(true)
 const errorPresentation = ref<ErrorPresentation | null>(null)
+const errorMessage = useErrorMessage()
 const awarenessSnapshot = ref<CollaborationAwarenessSnapshot>({
   connections: [],
   connectionStatus: 'connecting',
@@ -49,20 +50,13 @@ const shareToken = computed(() => {
   return typeof value === 'string' ? value : undefined
 })
 const readOnly = computed(() => access.value?.role === 'viewer')
-const roleLabel = computed(() => {
-  const labels: Record<DocumentAccess['role'], string> = {
-    owner: '所有者',
-    editor: '可编辑',
-    viewer: '只读查看',
-  }
-  return access.value ? labels[access.value.role] : ''
-})
 
 async function loadDocument(): Promise<void> {
   const sequence = ++requestSequence
   loading.value = true
   access.value = null
   errorPresentation.value = null
+  errorMessage.close()
   awarenessSnapshot.value = {
     connections: [],
     connectionStatus: 'connecting',
@@ -87,10 +81,12 @@ async function loadDocument(): Promise<void> {
     access.value = nextAccess
   } catch (error) {
     if (sequence !== requestSequence) return
-    errorPresentation.value = toErrorPresentation(error, {
+    const presentation = toErrorPresentation(error, {
       title: '文档加载失败',
       message: '暂时无法读取在线文档，请稍后重试。',
     })
+    errorPresentation.value = presentation
+    errorMessage.show(presentation)
   } finally {
     if (sequence === requestSequence) loading.value = false
   }
@@ -114,8 +110,6 @@ onBeforeUnmount(() => {
       <strong class="document-page__title">
         {{ access?.document.title || '加载中…' }}
       </strong>
-      <el-tag v-if="access" effect="light">{{ roleLabel }}</el-tag>
-      <el-tag v-if="access" type="info" effect="plain">基础文本协同</el-tag>
       <CollaborationPresenceBar
         v-if="access"
         class="document-page__presence"
@@ -130,8 +124,22 @@ onBeforeUnmount(() => {
     <section v-if="loading" class="document-page__state">
       <el-skeleton :rows="8" animated />
     </section>
-    <section v-else-if="errorPresentation" class="document-page__state">
-      <AppErrorAlert :presentation="errorPresentation" />
+    <section
+      v-else-if="errorPresentation"
+      class="document-page__result"
+      role="alert"
+    >
+      <el-result
+        icon="error"
+        :title="errorPresentation.title"
+        :sub-title="errorPresentation.message"
+      >
+        <template #extra>
+          <RouterLink to="/">
+            <el-button type="primary">返回文档列表</el-button>
+          </RouterLink>
+        </template>
+      </el-result>
     </section>
     <StandaloneDocument
       v-else-if="access"
@@ -154,28 +162,34 @@ onBeforeUnmount(() => {
   min-height: 100vh;
   flex-direction: column;
   overflow: hidden;
-  background: var(--el-bg-color-page);
+  padding: 0.5rem;
+  background: #fff;
 }
 
 .document-page__header {
-  z-index: 2;
   display: flex;
-  min-height: 48px;
+  min-height: 2.5rem;
   align-items: center;
-  gap: 12px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
-  background: var(--el-bg-color);
+  gap: 0.8rem;
+  padding: 0 0.5rem 0.5rem;
+  background: #fff;
 }
 
 .document-page__back {
-  color: var(--el-color-primary);
+  color: #2563eb;
   text-decoration: none;
+}
+
+.document-page__back:hover {
+  text-decoration: underline;
 }
 
 .document-page__title {
   max-width: 320px;
   overflow: hidden;
+  color: #333;
+  font-size: 0.85rem;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -186,7 +200,8 @@ onBeforeUnmount(() => {
 }
 
 .document-page__user {
-  color: var(--el-text-color-secondary);
+  color: #334155;
+  font-weight: 700;
   white-space: nowrap;
 }
 
@@ -199,13 +214,18 @@ onBeforeUnmount(() => {
   background: var(--el-bg-color);
 }
 
-@media (max-width: 720px) {
-  .document-page__header {
-    padding: 0 10px;
+.document-page__result {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+
+@media (max-width: 640px) {
+  .document-page {
+    padding: 0.35rem;
   }
 
-  .document-page__user,
-  .document-page__header > .el-tag:nth-of-type(2) {
+  .document-page__title {
     display: none;
   }
 }

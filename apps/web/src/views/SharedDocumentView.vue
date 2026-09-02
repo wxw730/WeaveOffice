@@ -1,17 +1,23 @@
 <script setup lang="ts">
+import { ElButton, ElResult } from 'element-plus'
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import AppErrorAlert from '../components/AppErrorAlert.vue'
+import 'element-plus/es/components/base/style/css'
+import 'element-plus/es/components/button/style/css'
+import 'element-plus/es/components/result/style/css'
+
 import { resolveDocumentShare } from '../features/documents'
 import {
   toErrorPresentation,
   type ErrorPresentation,
 } from '../lib/api-client'
+import { useErrorMessage } from '../lib/error-message'
 
 const route = useRoute()
 const router = useRouter()
 const errorPresentation = ref<ErrorPresentation | null>(null)
+const errorMessage = useErrorMessage()
 
 onMounted(async () => {
   const value = route.params.shareToken
@@ -28,10 +34,12 @@ onMounted(async () => {
       query: { share: shareToken },
     })
   } catch (error) {
-    errorPresentation.value = toErrorPresentation(error, {
+    const presentation = toErrorPresentation(error, {
       title: '无法打开分享链接',
       message: '分享链接无效或已经过期，请联系文档所有者。',
     })
+    errorPresentation.value = presentation
+    errorMessage.show(presentation)
   }
 })
 </script>
@@ -43,9 +51,18 @@ onMounted(async () => {
       <h1>正在打开分享文档</h1>
       <p>正在验证分享链接和文档权限…</p>
     </section>
-    <section v-else class="error-card">
-      <AppErrorAlert :presentation="errorPresentation" />
-      <RouterLink to="/">返回我的文档</RouterLink>
+    <section v-else class="shared-document-result" role="alert">
+      <el-result
+        icon="error"
+        :title="errorPresentation.title"
+        :sub-title="errorPresentation.message"
+      >
+        <template #extra>
+          <RouterLink to="/">
+            <el-button type="primary">返回我的文档</el-button>
+          </RouterLink>
+        </template>
+      </el-result>
     </section>
   </main>
 </template>
@@ -59,8 +76,7 @@ onMounted(async () => {
   background: #f4f7fb;
 }
 
-.loading-card,
-.error-card {
+.loading-card {
   width: min(30rem, 100%);
   padding: 2rem;
   border: 1px solid #e2e8f0;
@@ -94,9 +110,7 @@ onMounted(async () => {
   box-shadow: 0 0 0 0.45rem #dbeafe;
 }
 
-.error-card a {
-  display: inline-block;
-  margin-top: 1rem;
-  color: #2563eb;
+.shared-document-result {
+  width: min(40rem, 100%);
 }
 </style>

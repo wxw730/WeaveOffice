@@ -7,6 +7,13 @@ import {
 } from '@weaveoffice/auth'
 import type { DocumentService } from '@weaveoffice/documents'
 import {
+  DOCX_MIME_TYPE,
+  DocumentImportError,
+  encodeInitialDocumentUpdate,
+  MAX_DOCX_FILE_SIZE_BYTES,
+  type DocumentImporter,
+} from '@weaveoffice/document-import'
+import {
   encodeInitialWorkbookUpdate,
   MAX_XLSX_FILE_SIZE_BYTES,
   SpreadsheetImportError,
@@ -15,6 +22,10 @@ import {
 } from '@weaveoffice/spreadsheet-import'
 
 interface ImportXlsxQuery {
+  fileName: string
+}
+
+interface ImportDocxQuery {
   fileName: string
 }
 
@@ -35,32 +46,41 @@ const errorResponseSchema = {
   },
 } as const
 
-const documentSchema = {
-  type: 'object',
-  additionalProperties: false,
-  required: [
-    'id', 'collaborationKey', 'title', 'type', 'status', 'role',
-    'createdAt', 'updatedAt', 'trashedAt',
-  ],
-  properties: {
-    id: { type: 'string', format: 'uuid' },
-    collaborationKey: { type: 'string', minLength: 1, maxLength: 255 },
-    title: { type: 'string', minLength: 1, maxLength: 255 },
-    type: { type: 'string', enum: ['spreadsheet'] },
-    status: { type: 'string', enum: ['active'] },
-    role: { type: 'string', enum: ['owner'] },
-    createdAt: { type: 'string', format: 'date-time' },
-    updatedAt: { type: 'string', format: 'date-time' },
-    trashedAt: { type: 'null' },
-  },
-} as const
+function createDocumentSchema(type: 'spreadsheet' | 'document') {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: [
+      'id',
+      'collaborationKey',
+      'title',
+      'type',
+      'status',
+      'role',
+      'createdAt',
+      'updatedAt',
+      'trashedAt',
+    ],
+    properties: {
+      id: { type: 'string', format: 'uuid' },
+      collaborationKey: { type: 'string', minLength: 1, maxLength: 255 },
+      title: { type: 'string', minLength: 1, maxLength: 255 },
+      type: { type: 'string', enum: [type] },
+      status: { type: 'string', enum: ['active'] },
+      role: { type: 'string', enum: ['owner'] },
+      createdAt: { type: 'string', format: 'date-time' },
+      updatedAt: { type: 'string', format: 'date-time' },
+      trashedAt: { type: 'null' },
+    },
+  } as const
+}
 
-const importResponseSchema = {
+const spreadsheetImportResponseSchema = {
   type: 'object',
   additionalProperties: false,
   required: ['document', 'import'],
   properties: {
-    document: documentSchema,
+    document: createDocumentSchema('spreadsheet'),
     import: {
       type: 'object',
       additionalProperties: false,
@@ -70,6 +90,35 @@ const importResponseSchema = {
       properties: {
         sheetCount: { type: 'integer', minimum: 1 },
         populatedCellCount: { type: 'integer', minimum: 0 },
+        warningCount: { type: 'integer', minimum: 0 },
+        warnings: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+} as const
+
+const documentImportResponseSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['document', 'import'],
+  properties: {
+    document: createDocumentSchema('document'),
+    import: {
+      type: 'object',
+      additionalProperties: false,
+      required: [
+        'paragraphCount',
+        'tableCount',
+        'imageCount',
+        'characterCount',
+        'warningCount',
+        'warnings',
+      ],
+      properties: {
+        paragraphCount: { type: 'integer', minimum: 0 },
+        tableCount: { type: 'integer', minimum: 0 },
+        imageCount: { type: 'integer', minimum: 0 },
+        characterCount: { type: 'integer', minimum: 1 },
         warningCount: { type: 'integer', minimum: 0 },
         warnings: { type: 'array', items: { type: 'string' } },
       },
@@ -89,8 +138,23 @@ function sendAuthenticationRequired(reply: FastifyReply) {
   return reply.code(401).send({
     error: {
       code: 'AUTHENTICATION_REQUIRED',
-      message: '请先登录后再导入表格。',
+      message: '请先登录后再导入文档。',
     },
+  })
+}
+
+function sendDocumentImportError(
+  reply: FastifyReply,
+  error: DocumentImportError,
+) {
+  const status =
+    error.code === 'DOCX_FILE_TOO_LARGE' ||
+    error.code === 'DOCX_DOCUMENT_TOO_LARGE'
+      ? 413
+      : 400
+
+  return reply.code(status).send({
+    error: { code: error.code, message: error.message },
   })
 }
 
@@ -109,73 +173,145 @@ function sendImportError(reply: FastifyReply, error: SpreadsheetImportError) {
 export interface RegisterImportRoutesOptions {
   authentication: AuthenticationService
   documents: DocumentService
-  importer: SpreadsheetImporter
+  spreadsheetImporter?: SpreadsheetImporter
+  documentImporter?: DocumentImporter
 }
 
 export function registerImportRoutes(
   server: FastifyInstance,
   options: RegisterImportRoutesOptions,
 ): void {
-  const { authentication, documents, importer } = options
+  const {
+    authentication,
+    documents,
+    spreadsheetImporter,
+    documentImporter,
+  } = options
 
-  server.addContentTypeParser(
-    XLSX_MIME_TYPE,
-    { parseAs: 'buffer', bodyLimit: MAX_XLSX_FILE_SIZE_BYTES },
-    (_request, body, done) => done(null, body),
-  )
+  if (spreadsheetImporter) {
+    server.addContentTypeParser(
+      XLSX_MIME_TYPE,
+      { parseAs: 'buffer', bodyLimit: MAX_XLSX_FILE_SIZE_BYTES },
+      (_request, body, done) => done(null, body),
+    )
 
-  server.post<{ Body: Buffer; Querystring: ImportXlsxQuery }>(
-    '/api/v1/imports/xlsx',
-    {
-      schema: {
-        querystring: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['fileName'],
-          properties: {
-            fileName: {
-              type: 'string',
-              minLength: 6,
-              maxLength: 255,
-              pattern: '\\.[xX][lL][sS][xX]$',
+    server.post<{ Body: Buffer; Querystring: ImportXlsxQuery }>(
+      '/api/v1/imports/xlsx',
+      {
+        schema: {
+          querystring: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['fileName'],
+            properties: {
+              fileName: {
+                type: 'string',
+                minLength: 6,
+                maxLength: 255,
+                pattern: '\\.[xX][lL][sS][xX]$',
+              },
             },
           },
-        },
-        response: {
-          201: importResponseSchema,
-          400: errorResponseSchema,
-          401: errorResponseSchema,
-          413: errorResponseSchema,
+          response: {
+            201: spreadsheetImportResponseSchema,
+            400: errorResponseSchema,
+            401: errorResponseSchema,
+            413: errorResponseSchema,
+          },
         },
       },
-    },
-    async (request, reply) => {
-      const user = await authenticateRequest(request, authentication)
-      if (!user) {
-        return sendAuthenticationRequired(reply)
-      }
-
-      try {
-        const imported = await importer.importXlsx(request.body, {
-          fileName: request.query.fileName,
-        })
-        const initialUpdate = encodeInitialWorkbookUpdate(imported.workbook)
-        const document = await documents.create(
-          user.id,
-          { title: imported.workbook.name, type: 'spreadsheet' },
-          initialUpdate,
-        )
-
-        return reply.code(201).send({
-          document,
-          import: { ...imported.stats, warnings: imported.warnings },
-        })
-      } catch (error) {
-        if (error instanceof SpreadsheetImportError) {
-          return sendImportError(reply, error)
+      async (request, reply) => {
+        const user = await authenticateRequest(request, authentication)
+        if (!user) {
+          return sendAuthenticationRequired(reply)
         }
-        throw error
-      }
-    },
-  )
+
+        try {
+          const imported = await spreadsheetImporter.importXlsx(request.body, {
+            fileName: request.query.fileName,
+          })
+          const initialUpdate = encodeInitialWorkbookUpdate(imported.workbook)
+          const document = await documents.create(
+            user.id,
+            { title: imported.workbook.name, type: 'spreadsheet' },
+            initialUpdate,
+          )
+
+          return reply.code(201).send({
+            document,
+            import: { ...imported.stats, warnings: imported.warnings },
+          })
+        } catch (error) {
+          if (error instanceof SpreadsheetImportError) {
+            return sendImportError(reply, error)
+          }
+          throw error
+        }
+      },
+    )
+  }
+
+  if (documentImporter) {
+    server.addContentTypeParser(
+      DOCX_MIME_TYPE,
+      { parseAs: 'buffer', bodyLimit: MAX_DOCX_FILE_SIZE_BYTES },
+      (_request, body, done) => done(null, body),
+    )
+
+    server.post<{ Body: Buffer; Querystring: ImportDocxQuery }>(
+      '/api/v1/imports/docx',
+      {
+        schema: {
+          querystring: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['fileName'],
+            properties: {
+              fileName: {
+                type: 'string',
+                minLength: 6,
+                maxLength: 255,
+                pattern: '\\.[dD][oO][cC][xX]$',
+              },
+            },
+          },
+          response: {
+            201: documentImportResponseSchema,
+            400: errorResponseSchema,
+            401: errorResponseSchema,
+            413: errorResponseSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const user = await authenticateRequest(request, authentication)
+        if (!user) return sendAuthenticationRequired(reply)
+
+        try {
+          const imported = await documentImporter.importDocx(request.body, {
+            fileName: request.query.fileName,
+          })
+          const initialUpdate = encodeInitialDocumentUpdate(imported.document)
+          const document = await documents.create(
+            user.id,
+            { title: imported.document.title ?? '导入的文档', type: 'document' },
+            initialUpdate,
+          )
+          return reply.code(201).send({
+            document,
+            import: {
+              ...imported.stats,
+              warningCount: imported.warnings.length,
+              warnings: imported.warnings,
+            },
+          })
+        } catch (error) {
+          if (error instanceof DocumentImportError) {
+            return sendDocumentImportError(reply, error)
+          }
+          throw error
+        }
+      },
+    )
+  }
 }

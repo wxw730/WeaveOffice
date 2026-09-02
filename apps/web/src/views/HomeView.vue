@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { MAX_XLSX_FILE_SIZE_BYTES } from '@weaveoffice/shared'
+import {
+  FileInput,
+  FilePlusCorner,
+  FileSpreadsheet,
+  Table2,
+} from '@lucide/vue'
+import {
+  MAX_DOCX_FILE_SIZE_BYTES,
+  MAX_XLSX_FILE_SIZE_BYTES,
+} from '@weaveoffice/shared'
 import {
   ElAside,
   ElAvatar,
@@ -51,6 +60,7 @@ import DocumentMembersDialog from '../features/documents/components/DocumentMemb
 import DocumentSharesDialog from '../features/documents/components/DocumentSharesDialog.vue'
 import {
   createDocument,
+  importDocxDocument,
   importXlsxDocument,
   listDocuments,
   permanentlyDeleteDocument,
@@ -76,6 +86,8 @@ const creating = ref(false)
 const createDialogOpen = ref(false)
 const importing = ref(false)
 const importInput = ref<HTMLInputElement | null>(null)
+const importingDocx = ref(false)
+const docxImportInput = ref<HTMLInputElement | null>(null)
 const newDocumentType = ref<DocumentType>('spreadsheet')
 const newDocumentTitle = ref('未命名表格')
 const editingDocumentId = ref<string | null>(null)
@@ -124,7 +136,7 @@ const emptyState = computed(() => {
   const messages: Record<DocumentView, { title: string; description: string }> = {
     owned: {
       title: '还没有自己创建的文档',
-      description: '新建一张空白表格，或从 XLSX 文件导入。',
+      description: '新建空白内容，或从 XLSX、DOCX 文件导入。',
     },
     participating: {
       title: '还没有参与的文档',
@@ -334,8 +346,14 @@ async function handleCreateDocument(): Promise<void> {
 }
 
 function selectXlsxFile(): void {
-  if (!importing.value) {
+  if (!importing.value && !importingDocx.value) {
     importInput.value?.click()
+  }
+}
+
+function selectDocxFile(): void {
+  if (!importing.value && !importingDocx.value) {
+    docxImportInput.value?.click()
   }
 }
 
@@ -372,7 +390,12 @@ async function handleImportFile(event: Event): Promise<void> {
     documents.value.unshift(result.document)
 
     if (result.import.warnings.length > 0) {
-      window.alert(`表格已导入。\n${result.import.warnings.join('\n')}`)
+      ElMessage({
+        type: 'warning',
+        message: `表格已导入：${result.import.warnings.join('；')}`,
+        duration: 8_000,
+        showClose: true,
+      })
     }
 
     await router.push(
@@ -387,6 +410,54 @@ async function handleImportFile(event: Event): Promise<void> {
     )
   } finally {
     importing.value = false
+  }
+}
+
+async function handleDocxImportFile(event: Event): Promise<void> {
+  const input = event.currentTarget as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+
+  if (!file || importingDocx.value || importing.value) return
+
+  if (!file.name.toLowerCase().endsWith('.docx')) {
+    showHomeError({
+      title: '文件格式不支持',
+      message: '当前仅支持导入 .docx 格式的 Word 文档。',
+    })
+    return
+  }
+  if (file.size > MAX_DOCX_FILE_SIZE_BYTES) {
+    showHomeError({
+      title: '文件过大',
+      message: '请选择不超过 20 MB 的 .docx 文件。',
+    })
+    return
+  }
+
+  importingDocx.value = true
+  clearHomeError()
+  try {
+    const result = await importDocxDocument(file)
+    documents.value.unshift(result.document)
+    if (result.import.warnings.length > 0) {
+      ElMessage({
+        type: 'warning',
+        message: `文档已导入：${result.import.warnings.join('；')}`,
+        duration: 8_000,
+        showClose: true,
+      })
+    }
+    await router.push(documentRoute(result.document))
+  } catch (error) {
+    showHomeError(
+      toErrorPresentation(error, {
+        title: '导入失败',
+        message: '暂时无法导入该 Word 文档，请稍后重试。',
+      }),
+    )
+  } finally {
+    importingDocx.value = false
   }
 }
 
@@ -569,13 +640,49 @@ onMounted(() => void loadDocuments())
               accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               @change="handleImportFile"
             />
-            <el-button :loading="importing" @click="selectXlsxFile">
+            <input
+              ref="docxImportInput"
+              class="visually-hidden"
+              type="file"
+              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              @change="handleDocxImportFile"
+            />
+            <el-button
+              :loading="importingDocx"
+              :disabled="importing"
+              @click="selectDocxFile"
+            >
+              <FileInput
+                v-if="!importingDocx"
+                class="workspace-action__icon"
+                aria-hidden="true"
+              />
+              {{ importingDocx ? '导入中…' : '导入 DOCX' }}
+            </el-button>
+            <el-button
+              :loading="importing"
+              :disabled="importingDocx"
+              @click="selectXlsxFile"
+            >
+              <FileSpreadsheet
+                v-if="!importing"
+                class="workspace-action__icon"
+                aria-hidden="true"
+              />
               {{ importing ? '导入中…' : '导入 XLSX' }}
             </el-button>
-            <el-button @click="openCreateDialog('document')">
+            <el-button type="primary" @click="openCreateDialog('document')">
+              <FilePlusCorner
+                class="workspace-action__icon"
+                aria-hidden="true"
+              />
               新建文档
             </el-button>
             <el-button type="primary" @click="openCreateDialog('spreadsheet')">
+              <Table2
+                class="workspace-action__icon"
+                aria-hidden="true"
+              />
               新建表格
             </el-button>
           </div>

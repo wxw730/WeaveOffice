@@ -190,6 +190,10 @@ onBeforeUnmount(() => {
   user-select: none;
 }
 
+.standalone-document__host :deep(.univer-bg-gray-50[role='tablist']) {
+  background-color: #fff;
+}
+
 .standalone-document__loading,
 .standalone-document__error {
   position: absolute;

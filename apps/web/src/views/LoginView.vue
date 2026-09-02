@@ -2,12 +2,10 @@
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import AppErrorAlert from '../components/AppErrorAlert.vue'
 import { login, register } from '../features/auth'
-import {
-  toErrorPresentation,
-  type ErrorPresentation,
-} from '../lib/api-client'
+import { toErrorPresentation } from '../lib/api-client'
+import { useErrorMessage } from '../lib/error-message'
+import { isValidEmailAddress } from '../lib/form-validation'
 
 const route = useRoute()
 const router = useRouter()
@@ -16,12 +14,59 @@ const displayName = ref('')
 const email = ref('')
 const password = ref('')
 const submitting = ref(false)
-const errorPresentation = ref<ErrorPresentation | null>(null)
+const errorMessage = useErrorMessage()
 const title = computed(() => (mode.value === 'login' ? '登录' : '创建账号'))
 
 const switchMode = (): void => {
   mode.value = mode.value === 'login' ? 'register' : 'login'
-  errorPresentation.value = null
+  errorMessage.close()
+}
+
+function validateForm(): boolean {
+  const normalizedDisplayName = displayName.value.trim()
+  const normalizedEmail = email.value.trim()
+
+  if (mode.value === 'register' && !normalizedDisplayName) {
+    errorMessage.show({
+      title: '请输入用户名',
+      message: '注册账户时需要填写用户名。',
+    })
+    return false
+  }
+
+  if (!normalizedEmail) {
+    errorMessage.show({
+      title: '请输入邮箱',
+      message: '请输入用于登录的邮箱地址。',
+    })
+    return false
+  }
+
+  if (!isValidEmailAddress(normalizedEmail)) {
+    errorMessage.show({
+      title: '邮箱格式不正确',
+      message: '请输入类似 name@example.com 的有效邮箱地址。',
+    })
+    return false
+  }
+
+  if (!password.value) {
+    errorMessage.show({
+      title: '请输入密码',
+      message: '请输入账户密码。',
+    })
+    return false
+  }
+
+  if (password.value.length < 8) {
+    errorMessage.show({
+      title: '密码长度不足',
+      message: '密码至少需要 8 个字符。',
+    })
+    return false
+  }
+
+  return true
 }
 
 const submit = async (): Promise<void> => {
@@ -29,8 +74,10 @@ const submit = async (): Promise<void> => {
     return
   }
 
+  errorMessage.close()
+  if (!validateForm()) return
+
   submitting.value = true
-  errorPresentation.value = null
 
   try {
     if (mode.value === 'login') {
@@ -42,10 +89,12 @@ const submit = async (): Promise<void> => {
     const redirect = route.query.redirect
     await router.replace(typeof redirect === 'string' ? redirect : '/')
   } catch (error) {
-    errorPresentation.value = toErrorPresentation(error, {
-      title: mode.value === 'login' ? '登录失败' : '注册失败',
-      message: '暂时无法完成请求，请稍后重试。',
-    })
+    errorMessage.show(
+      toErrorPresentation(error, {
+        title: mode.value === 'login' ? '登录失败' : '注册失败',
+        message: '暂时无法完成请求，请稍后重试。',
+      }),
+    )
   } finally {
     submitting.value = false
   }
@@ -54,12 +103,12 @@ const submit = async (): Promise<void> => {
 
 <template>
   <main class="login-page">
-    <form class="login-card" @submit.prevent="submit">
+    <form class="login-card" novalidate @submit.prevent="submit">
       <p class="login-card__eyebrow">WeaveOffice</p>
       <h1>{{ title }}</h1>
 
       <label v-if="mode === 'register'">
-        显示名称
+        用户名
         <input v-model.trim="displayName" required maxlength="120" autocomplete="name" />
       </label>
       <label>
@@ -78,10 +127,6 @@ const submit = async (): Promise<void> => {
         />
       </label>
 
-      <AppErrorAlert
-        v-if="errorPresentation"
-        :presentation="errorPresentation"
-      />
       <button class="login-card__submit" type="submit" :disabled="submitting">
         {{ submitting ? '处理中…' : title }}
       </button>

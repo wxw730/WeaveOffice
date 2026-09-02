@@ -11,6 +11,7 @@ import {
   createPostgresDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
+import { createDocxFixture } from '../packages/document-import/test/docx-fixture'
 
 test.skip(
   process.env.WEAVE_AUTH_E2E !== 'true',
@@ -34,12 +35,32 @@ test('login cookie protects the document route and authenticates WebSocket acces
   await page.goto('/collaborative-sheet/demo')
   await expect(page).toHaveURL(/\/login\?redirect=/)
   await expect(page.getByRole('heading', { name: '登录' })).toBeVisible()
+  const activeErrorMessage = page
+    .locator('.el-message--error:not(.el-message-fade-leave-active)')
+    .last()
+
+  await page.getByRole('button', { name: '没有账号？创建一个' }).click()
+  await page.getByRole('button', { name: '创建账号', exact: true }).click()
+  await expect(activeErrorMessage).toContainText('请输入用户名')
+  await page.getByLabel('用户名').fill('表单校验用户')
+  await page.getByRole('button', { name: '创建账号', exact: true }).click()
+  await expect(activeErrorMessage).toContainText('请输入邮箱')
+  await page.getByLabel('邮箱').fill('invalid-email')
+  await page.getByRole('button', { name: '创建账号', exact: true }).click()
+  await expect(activeErrorMessage).toContainText('邮箱格式不正确')
+  await page.getByLabel('邮箱').fill('validation@example.test')
+  await page.getByRole('button', { name: '创建账号', exact: true }).click()
+  await expect(activeErrorMessage).toContainText('请输入密码')
+  await page.getByLabel('密码').fill('short')
+  await page.getByRole('button', { name: '创建账号', exact: true }).click()
+  await expect(activeErrorMessage).toContainText('密码长度不足')
+  await page.getByRole('button', { name: '已有账号？返回登录' }).click()
 
   await page.getByLabel('邮箱').fill('local@weaveoffice.dev')
   await page.getByLabel('密码').fill('wrong-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('登录失败')
-  await expect(page.getByRole('alert')).toContainText(
+  await expect(activeErrorMessage).toContainText('登录失败')
+  await expect(activeErrorMessage).toContainText(
     '邮箱或密码不正确，请重新输入。',
   )
   await page.getByLabel('密码').fill('weaveoffice-local')
@@ -745,6 +766,27 @@ test('login cookie protects the document route and authenticates WebSocket acces
     await stableLifecycleDocument.getByRole('button', { name: '成员' }).click()
     const memberDialog = page.getByRole('dialog', { name: lifecycleTitle })
     await expect(memberDialog).toBeVisible()
+    await memberDialog.getByRole('button', { name: '添加成员' }).click()
+    await expect(activeErrorMessage).toContainText(
+      '请输入成员邮箱',
+    )
+    await memberDialog
+      .getByLabel('通过已注册邮箱添加成员')
+      .fill('invalid-email')
+    await memberDialog.getByRole('button', { name: '添加成员' }).click()
+    await expect(activeErrorMessage).toContainText(
+      '邮箱格式不正确',
+    )
+    await memberDialog
+      .getByLabel('通过已注册邮箱添加成员')
+      .fill(`missing-member-${randomUUID()}@example.test`)
+    await memberDialog.getByRole('button', { name: '添加成员' }).click()
+    await expect(activeErrorMessage).toContainText(
+      '未找到用户',
+    )
+    await expect(activeErrorMessage).toContainText(
+      '请确认对方已经注册',
+    )
     await memberDialog
       .getByLabel('通过已注册邮箱添加成员')
       .fill(memberGrant.user.email)
@@ -1081,4 +1123,80 @@ test('login cookie protects the document route and authenticates WebSocket acces
   await expect(page).toHaveURL(/\/login$/)
   await page.goto('/collaborative-sheet/demo')
   await expect(page).toHaveURL(/\/login\?redirect=/)
+})
+
+test('imports DOCX into the collaborative Word model and survives refresh', async ({
+  page,
+}) => {
+  await page.goto('/login')
+  await page.getByLabel('邮箱').fill('local@weaveoffice.dev')
+  await page.getByLabel('密码').fill('weaveoffice-local')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page).toHaveURL(/\/$/)
+
+  const docxImportTitle = `Word导入-${randomUUID()}`
+  await page.locator('input[type="file"][accept*=".docx"]').setInputFiles({
+    name: `${docxImportTitle}.docx`,
+    mimeType:
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: await createDocxFixture(),
+  })
+  await expect(page).toHaveURL(/\/collaborative-document\/[0-9a-f-]{36}$/)
+  await expect(page.locator('.document-page__title')).toHaveText(
+    docxImportTitle,
+  )
+  await expect(page.getByTestId('collaboration-connection')).toHaveAttribute(
+    'data-status',
+    'connected',
+  )
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const driver = window.__COLLABORATIVE_DOCUMENT_E2E__
+        return {
+          hasHeading: driver?.getDataStream().includes('导入标题') ?? false,
+          imageCount: Object.keys(driver?.getDrawings() ?? {}).length,
+          listCount: Object.keys(driver?.getLists() ?? {}).length,
+          tableCount: Object.keys(driver?.getTableSource() ?? {}).length,
+        }
+      }),
+    )
+    .toEqual({
+      hasHeading: true,
+      imageCount: 1,
+      listCount: 1,
+      tableCount: 1,
+    })
+
+  await page.reload()
+  await expect(page.getByTestId('collaboration-connection')).toHaveAttribute(
+    'data-status',
+    'connected',
+  )
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.__COLLABORATIVE_DOCUMENT_E2E__
+            ?.getDataStream()
+            .includes('张三') ?? false,
+      ),
+    )
+    .toBe(true)
+
+  await page.getByRole('link', { name: '首页' }).click()
+  const importedWordDocument = page.locator('.document-card').filter({
+    has: page.getByRole('link', { name: docxImportTitle, exact: true }),
+  })
+  page.once('dialog', (dialog) => dialog.accept())
+  await importedWordDocument.getByRole('button', { name: '移到回收站' }).click()
+  await page.getByRole('menuitem', { name: '回收站', exact: true }).click()
+  const trashedImportedWordDocument = page
+    .locator('.document-card')
+    .filter({ hasText: docxImportTitle })
+  page.once('dialog', (dialog) => dialog.accept())
+  await trashedImportedWordDocument
+    .getByRole('button', { name: '永久删除' })
+    .click()
+  await expect(trashedImportedWordDocument).toHaveCount(0)
 })

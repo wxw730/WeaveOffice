@@ -1,0 +1,16 @@
+{
+  "name": "@weaveoffice/document-import",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@univerjs/core": "0.25.1",
+    "@weaveoffice/shared": "0.0.0",
+    "fast-xml-parser": "5.11.1",
+    "jszip": "3.10.1",
+    "yjs": "13.6.32"
+  }
+}
