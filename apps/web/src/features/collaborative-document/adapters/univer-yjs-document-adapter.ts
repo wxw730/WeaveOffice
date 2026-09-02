@@ -322,8 +322,6 @@ export class UniverYjsDocumentAdapter {
       textRanges: null,
       noHistory: true,
       noNeedSetTextRange: true,
-      isSync: true,
-      syncer: this.options.documentId,
     }
     this.options.univerAPI.syncExecuteCommand(
       RichTextEditingMutation.id,
@@ -379,15 +377,23 @@ export class UniverYjsDocumentAdapter {
         )
         if (tableSourceAction) structuralActions.push(tableSourceAction)
       }
-      if (
-        !valuesEqual(currentSnapshot.drawings ?? {}, targetSnapshot.drawings ?? {})
-      ) {
-        const drawingsAction = jsonX.replaceOp(
-          ['drawings'],
-          currentSnapshot.drawings ?? {},
-          targetSnapshot.drawings ?? {},
+      const currentDrawings = currentSnapshot.drawings ?? {}
+      const targetDrawings = targetSnapshot.drawings ?? {}
+      for (const drawingId of Object.keys(currentDrawings)) {
+        if (targetDrawings[drawingId]) continue
+        const drawingAction = jsonX.removeOp(
+          ['drawings', drawingId],
+          currentDrawings[drawingId],
         )
-        if (drawingsAction) structuralActions.push(drawingsAction)
+        if (drawingAction) structuralActions.push(drawingAction)
+      }
+      for (const drawingId of Object.keys(targetDrawings)) {
+        if (currentDrawings[drawingId]) continue
+        const drawingAction = jsonX.insertOp(
+          ['drawings', drawingId],
+          targetDrawings[drawingId],
+        )
+        if (drawingAction) structuralActions.push(drawingAction)
       }
       if (
         !valuesEqual(

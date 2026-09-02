@@ -23,7 +23,12 @@ import {
 } from '@univerjs/core'
 import { FUniver } from '@univerjs/core/facade'
 import { RichTextEditingMutation, UniverDocsPlugin } from '@univerjs/docs'
-import { UniverDocsDrawingPlugin } from '@univerjs/docs-drawing'
+import {
+  type IDocDrawing,
+  IDocDrawingService,
+  UniverDocsDrawingPlugin,
+} from '@univerjs/docs-drawing'
+import { UniverDocsDrawingUIPlugin } from '@univerjs/docs-drawing-ui'
 import {
   CreateDocTableCommand,
   DocTableInsertColumnRightCommand,
@@ -35,14 +40,23 @@ import {
   SetParagraphNamedStyleCommand,
   UniverDocsUIPlugin,
 } from '@univerjs/docs-ui'
-import { IDrawingManagerService, UniverDrawingPlugin } from '@univerjs/drawing'
+import {
+  getDrawingShapeKeyByDrawingSearch,
+  type IDrawingSubunitMap,
+  IDrawingManagerService,
+  UniverDrawingPlugin,
+} from '@univerjs/drawing'
 import { UniverDrawingUIPlugin } from '@univerjs/drawing-ui'
-import { UniverRenderEnginePlugin } from '@univerjs/engine-render'
+import {
+  IRenderManagerService,
+  UniverRenderEnginePlugin,
+} from '@univerjs/engine-render'
 import { UniverUIPlugin } from '@univerjs/ui'
 import * as Y from 'yjs'
 
 import DesignZhCN from '@univerjs/design/locale/zh-CN'
 import DocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN'
+import DocsDrawingUIZhCN from '@univerjs/docs-drawing-ui/locale/zh-CN'
 import DrawingUIZhCN from '@univerjs/drawing-ui/locale/zh-CN'
 import UIZhCN from '@univerjs/ui/locale/zh-CN'
 
@@ -84,6 +98,8 @@ export interface StandaloneDocumentTestDriver {
   getTableSource(): NonNullable<IDocumentData['tableSource']>
   getCustomBlocks(): NonNullable<IDocumentData['body']>['customBlocks']
   getDrawings(): NonNullable<IDocumentData['drawings']>
+  isImageRegistered(drawingId: string): boolean
+  isImageRendered(drawingId: string): boolean
   insertImage(
     offset: number,
     source: string,
@@ -118,6 +134,7 @@ export async function createStandaloneDocument(
         DesignZhCN,
         UIZhCN,
         DocsUIZhCN,
+        DocsDrawingUIZhCN,
         DrawingUIZhCN,
       ),
     },
@@ -126,6 +143,8 @@ export async function createStandaloneDocument(
   let adapter: ReturnType<typeof createUniverYjsDocumentAdapter> | null = null
   let undoManager: Y.UndoManager | null = null
   let drawingManagerService: IDrawingManagerService | null = null
+  let drawingInitializationTimer: ReturnType<typeof setTimeout> | null = null
+  let disposed = false
 
   try {
     univer.registerPlugin(UniverRenderEnginePlugin)
@@ -144,6 +163,7 @@ export async function createStandaloneDocument(
       footer: true,
       menu: unsupportedRichTextMenu,
     })
+    univer.registerPlugin(UniverDocsDrawingUIPlugin)
 
     univerAPI = FUniver.newAPI(univer)
     univerAPI.createUniverDoc({
@@ -154,6 +174,26 @@ export async function createStandaloneDocument(
     drawingManagerService = univer
       .__getInjector()
       .get(IDrawingManagerService)
+    const docDrawingService = univer
+      .__getInjector()
+      .get(IDocDrawingService)
+    const initialSnapshot = univerAPI
+      .getUniverDoc(documentData.id)
+      ?.getSnapshot()
+    const initialDrawings = structuredClone(
+      initialSnapshot?.drawings ?? {},
+    ) as Record<string, IDocDrawing>
+    const initialDrawingMap: IDrawingSubunitMap<IDocDrawing> = {
+      [documentData.id]: {
+        data: initialDrawings,
+        order: [...(initialSnapshot?.drawingsOrder ?? [])],
+      },
+    }
+    drawingManagerService.registerDrawingData(
+      documentData.id,
+      initialDrawingMap,
+    )
+    docDrawingService.registerDrawingData(documentData.id, initialDrawingMap)
     if (options.readOnly) drawingManagerService.setDrawingEditable(false)
 
     adapter = createUniverYjsDocumentAdapter({
@@ -162,6 +202,15 @@ export async function createStandaloneDocument(
       drawingManagerService,
       univerAPI,
     })
+    // Docs Drawing UI wires its image renderer during the rendered lifecycle.
+    // Re-announce initial drawings after those listeners are ready so images
+    // restored from persistence are painted as well as newly inserted images.
+    drawingInitializationTimer = setTimeout(() => {
+      drawingInitializationTimer = null
+      if (!disposed) {
+        drawingManagerService?.initializeNotification(documentData.id)
+      }
+    }, 100)
     undoManager = new Y.UndoManager(
       [
         options.collaborativeDocument.content,
@@ -176,6 +225,11 @@ export async function createStandaloneDocument(
     )
     options.signal?.throwIfAborted()
   } catch (error) {
+    disposed = true
+    if (drawingInitializationTimer !== null) {
+      clearTimeout(drawingInitializationTimer)
+      drawingInitializationTimer = null
+    }
     undoManager?.destroy()
     adapter?.dispose()
     univer.dispose()
@@ -183,7 +237,6 @@ export async function createStandaloneDocument(
     throw error
   }
 
-  let disposed = false
   const getDocument = () => {
     const document = univerAPI?.getUniverDoc(documentData.id)
     if (!document) throw new Error('无法读取当前在线文档。')
@@ -291,6 +344,29 @@ export async function createStandaloneDocument(
     getDrawings() {
       return structuredClone(getDocument().getSnapshot().drawings ?? {})
     },
+    isImageRegistered(drawingId) {
+      return Boolean(
+        drawingManagerService?.getDrawingData(
+          documentData.id,
+          documentData.id,
+        )[drawingId],
+      )
+    },
+    isImageRendered(drawingId) {
+      const render = univer
+        .__getInjector()
+        .get(IRenderManagerService)
+        .getRenderById(documentData.id)
+      return Boolean(
+        render?.scene.getObject(
+          getDrawingShapeKeyByDrawingSearch({
+            unitId: documentData.id,
+            subUnitId: documentData.id,
+            drawingId,
+          }),
+        ),
+      )
+    },
     async insertImage(offset, source, width, height) {
       if (options.readOnly || !univerAPI) return ''
       const drawingId = globalThis.crypto.randomUUID()
@@ -388,6 +464,10 @@ export async function createStandaloneDocument(
     dispose() {
       if (disposed) return
       disposed = true
+      if (drawingInitializationTimer !== null) {
+        clearTimeout(drawingInitializationTimer)
+        drawingInitializationTimer = null
+      }
       undoManager?.destroy()
       undoManager = null
       adapter?.dispose()

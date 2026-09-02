@@ -566,6 +566,16 @@ test('login cookie protects the document route and authenticates WebSocket acces
   expect(wordImageId).toBeTruthy()
   await expect
     .poll(() =>
+      page.evaluate(
+        (drawingId) =>
+          window.__COLLABORATIVE_DOCUMENT_E2E__?.isImageRendered(drawingId) ??
+          false,
+        wordImageId,
+      ),
+    )
+    .toBe(true)
+  await expect
+    .poll(() =>
       richTextPage.evaluate((drawingId) => {
         const driver = window.__COLLABORATIVE_DOCUMENT_E2E__
         const drawing = driver?.getDrawings()[drawingId]
@@ -577,6 +587,16 @@ test('login cookie protects the document route and authenticates WebSocket acces
       }, wordImageId),
     )
     .toEqual({ blockId: wordImageId, height: 80, width: 120 })
+  await expect
+    .poll(() =>
+      richTextPage.evaluate(
+        (drawingId) =>
+          window.__COLLABORATIVE_DOCUMENT_E2E__?.isImageRendered(drawingId) ??
+          false,
+        wordImageId,
+      ),
+    )
+    .toBe(true)
 
   expect(
     await page.evaluate(
@@ -616,6 +636,27 @@ test('login cookie protects the document route and authenticates WebSocket acces
       }, wordImageId),
     )
     .toEqual({ blockCount: 1, height: 160, width: 240 })
+  await expect
+    .poll(() =>
+      richTextPage.evaluate(
+        (drawingId) =>
+          window.__COLLABORATIVE_DOCUMENT_E2E__?.isImageRegistered(
+            drawingId,
+          ) ?? false,
+        wordImageId,
+      ),
+    )
+    .toBe(true)
+  await expect
+    .poll(() =>
+      richTextPage.evaluate(
+        (drawingId) =>
+          window.__COLLABORATIVE_DOCUMENT_E2E__?.isImageRendered(drawingId) ??
+          false,
+        wordImageId,
+      ),
+    )
+    .toBe(true)
   await richTextPage.close()
   await page.getByRole('link', { name: '首页' }).click()
 
