@@ -1,36 +1,102 @@
-import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
-import { Pool } from 'pg'
+import {
+  createPool,
+  type ExecuteValues,
+  type Pool,
+  type PoolConnection,
+  type ResultSetHeader,
+  type RowDataPacket,
+} from 'mysql2/promise'
 
 import type { DatabaseConfig } from './config.js'
-import * as schema from './schema.js'
 
-export interface AppDatabase {
-  check(): Promise<void>
-  close(): Promise<void>
-  orm: NodePgDatabase<typeof schema>
-  pool: Pool
+export interface StatementResult {
+  affectedRows: number
+  insertId: number
 }
 
-export function createPostgresDatabase(config: DatabaseConfig): AppDatabase {
-  const pool = new Pool({
-    connectionString: config.connectionString,
-    max: config.maxConnections,
-    connectionTimeoutMillis: 5_000,
-    idleTimeoutMillis: 30_000,
-  })
+export interface DatabaseExecutor {
+  execute(sql: string, values?: readonly ExecuteValues[]): Promise<StatementResult>
+  queryRows<Row extends object>(
+    sql: string,
+    values?: readonly ExecuteValues[],
+  ): Promise<Row[]>
+}
 
-  pool.on('error', (error) => {
-    console.error('Unexpected idle PostgreSQL client error.', error)
+export interface DatabaseConnection extends DatabaseExecutor {
+  beginTransaction(): Promise<void>
+  commit(): Promise<void>
+  release(): void
+  rollback(): Promise<void>
+}
+
+export interface AppDatabase extends DatabaseExecutor {
+  check(): Promise<void>
+  close(): Promise<void>
+  getConnection(): Promise<DatabaseConnection>
+}
+
+type MySqlExecutor = Pool | PoolConnection
+
+async function queryRows<Row extends object>(
+  executor: MySqlExecutor,
+  sql: string,
+  values: readonly ExecuteValues[] = [],
+): Promise<Row[]> {
+  const [rows] = await executor.execute<RowDataPacket[]>(sql, [...values])
+  return rows as unknown as Row[]
+}
+
+async function executeStatement(
+  executor: MySqlExecutor,
+  sql: string,
+  values: readonly ExecuteValues[] = [],
+): Promise<StatementResult> {
+  const [result] = await executor.execute<ResultSetHeader>(sql, [...values])
+  return {
+    affectedRows: result.affectedRows,
+    insertId: result.insertId,
+  }
+}
+
+function wrapConnection(connection: PoolConnection): DatabaseConnection {
+  return {
+    beginTransaction: () => connection.beginTransaction(),
+    commit: () => connection.commit(),
+    execute: (sql, values) => executeStatement(connection, sql, values),
+    queryRows: (sql, values) => queryRows(connection, sql, values),
+    release: () => connection.release(),
+    rollback: () => connection.rollback(),
+  }
+}
+
+export function createMySqlDatabase(config: DatabaseConfig): AppDatabase {
+  const pool = createPool({
+    bigNumberStrings: true,
+    charset: 'utf8mb4',
+    connectionLimit: config.maxConnections,
+    database: config.database,
+    enableKeepAlive: true,
+    host: config.host,
+    password: config.password,
+    port: config.port,
+    queueLimit: 0,
+    supportBigNumbers: true,
+    timezone: 'Z',
+    user: config.user,
+    waitForConnections: true,
   })
 
   return {
     async check() {
-      await pool.query('select 1')
+      await queryRows(pool, 'select 1 as healthy')
     },
     async close() {
       await pool.end()
     },
-    orm: drizzle(pool, { schema }),
-    pool,
+    execute: (sql, values) => executeStatement(pool, sql, values),
+    async getConnection() {
+      return wrapConnection(await pool.getConnection())
+    },
+    queryRows: (sql, values) => queryRows(pool, sql, values),
   }
 }

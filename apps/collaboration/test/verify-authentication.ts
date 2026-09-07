@@ -7,17 +7,17 @@ import * as Y from 'yjs'
 
 import {
   AuthEmailAlreadyRegisteredError,
-  createPostgresAuthenticationService,
+  createMySqlAuthenticationService,
   SESSION_COOKIE_NAME,
   type AuthenticationGrant,
 } from '@weaveoffice/auth'
-import { createPostgresCollaborationPersistence } from '@weaveoffice/collaboration-core'
+import { createMySqlCollaborationPersistence } from '@weaveoffice/collaboration-core'
 import {
-  createPostgresDatabase,
+  createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createCollaborationRoomName } from '@weaveoffice/shared'
-import { createPostgresDocumentShareService } from '@weaveoffice/sharing'
+import { createMySqlDocumentShareService } from '@weaveoffice/sharing'
 
 import { createCollaborationServer } from '../src/main.js'
 import { createSessionDocumentAuthorizer } from '../src/session-document-authorizer.js'
@@ -165,7 +165,7 @@ function destroyClient(client: TestClient): void {
 async function registerTestUser(
   suffix: string,
   label: string,
-  authentication: ReturnType<typeof createPostgresAuthenticationService>,
+  authentication: ReturnType<typeof createMySqlAuthenticationService>,
 ): Promise<AuthenticationGrant> {
   return authentication.register({
     displayName: `${label} Authentication User`,
@@ -175,9 +175,9 @@ async function registerTestUser(
 }
 
 async function verify(): Promise<void> {
-  const database = createPostgresDatabase(readDatabaseConfig())
-  const authentication = createPostgresAuthenticationService(database)
-  const shares = createPostgresDocumentShareService(database)
+  const database = createMySqlDatabase(readDatabaseConfig())
+  const authentication = createMySqlAuthenticationService(database)
+  const shares = createMySqlDocumentShareService(database)
   const suffix = randomUUID()
   const collaborationKey = `auth-${suffix}`
   let server: ReturnType<typeof createCollaborationServer> | null = null
@@ -209,18 +209,16 @@ async function verify(): Promise<void> {
     assert.ok(ownerLogin)
     assert.deepEqual(await authentication.authenticate(ownerLogin.token), owner.user)
 
-    const documentResult = await database.pool.query<{ id: string }>(
-      `insert into documents (owner_id, collaboration_key, title)
-       values ($1, $2, $3)
-       returning id`,
-      [owner.user.id, collaborationKey, 'Authentication Verification'],
+    const documentId = randomUUID()
+    await database.execute(
+      `insert into documents (id, owner_id, collaboration_key, title)
+       values (?, ?, ?, ?)`,
+      [documentId, owner.user.id, collaborationKey, 'Authentication Verification'],
     )
-    const documentId = documentResult.rows[0]?.id
-    assert.ok(documentId)
-    await database.pool.query(
+    await database.execute(
       `insert into document_members (document_id, user_id, role)
-       values ($1, $2, 'owner'), ($1, $3, 'viewer')`,
-      [documentId, owner.user.id, viewer.user.id],
+       values (?, ?, 'owner'), (?, ?, 'viewer')`,
+      [documentId, owner.user.id, documentId, viewer.user.id],
     )
     const viewerShare = await shares.create(owner.user.id, documentId, {
       role: 'viewer',
@@ -248,7 +246,7 @@ async function verify(): Promise<void> {
     server = createCollaborationServer({
       host: '127.0.0.1',
       port: 0,
-      persistence: createPostgresCollaborationPersistence(database),
+      persistence: createMySqlCollaborationPersistence(database),
       authorize: createSessionDocumentAuthorizer(authentication),
     })
     const address = await server.listen()
@@ -332,13 +330,12 @@ async function verify(): Promise<void> {
 
     try {
       if (userIds.length > 0) {
-        await database.pool.query(
-          'delete from documents where owner_id = any($1::uuid[])',
-          [userIds],
-        )
-        await database.pool.query('delete from users where id = any($1::uuid[])', [
+        const placeholders = userIds.map(() => '?').join(', ')
+        await database.execute(
+          `delete from documents where owner_id in (${placeholders})`,
           userIds,
-        ])
+        )
+        await database.execute(`delete from users where id in (${placeholders})`, userIds)
       }
     } finally {
       await database.close()

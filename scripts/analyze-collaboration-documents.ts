@@ -2,11 +2,11 @@ import * as Y from 'yjs'
 
 import {
   analyzeCollaborationDocument,
-  createPostgresCollaborationPersistence,
+  createMySqlCollaborationPersistence,
   type CollaborationDocumentMetrics,
 } from '@weaveoffice/collaboration-core'
 import {
-  createPostgresDatabase,
+  createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
 
@@ -64,7 +64,7 @@ const HELP = `用法：
   --json           输出便于保存和比较的 JSON
   --help            显示帮助
 
-该命令只读取 PostgreSQL 和 Yjs 文档，不会保存、压缩或迁移数据。`
+该命令只读取 MySQL 和 Yjs 文档，不会保存、压缩或迁移数据。`
 
 function parseOptions(arguments_: string[]): CliOptions | undefined {
   const options: CliOptions = { all: false, json: false, selectors: [] }
@@ -238,26 +238,25 @@ async function main(): Promise<void> {
   const options = parseOptions(process.argv.slice(2))
   if (!options) return
 
-  const database = createPostgresDatabase(readDatabaseConfig())
-  const persistence = createPostgresCollaborationPersistence(database)
+  const database = createMySqlDatabase(readDatabaseConfig())
+  const persistence = createMySqlCollaborationPersistence(database)
 
   try {
-    const query = await database.pool.query<DocumentStorageRow>(
+    const rows = selectDocuments(await database.queryRows<DocumentStorageRow>(
       `select
          d.id,
          d.collaboration_key,
          d.title,
          d.status,
-         d.collaboration_sequence::text as sequence,
-         coalesce((select count(*) from yjs_document_snapshots s where s.document_id = d.id), 0)::text as snapshot_count,
-         coalesce((select sum(octet_length(s.snapshot)) from yjs_document_snapshots s where s.document_id = d.id), 0)::text as snapshot_bytes,
-         coalesce((select octet_length(s.snapshot) from yjs_document_snapshots s where s.document_id = d.id order by s.sequence desc limit 1), 0)::text as latest_snapshot_bytes,
-         coalesce((select count(*) from yjs_document_updates u where u.document_id = d.id), 0)::text as update_count,
-         coalesce((select sum(octet_length(u.update)) from yjs_document_updates u where u.document_id = d.id), 0)::text as update_bytes
+         d.collaboration_sequence as sequence,
+         coalesce((select count(*) from yjs_document_snapshots s where s.document_id = d.id), 0) as snapshot_count,
+         coalesce((select sum(octet_length(s.snapshot)) from yjs_document_snapshots s where s.document_id = d.id), 0) as snapshot_bytes,
+         coalesce((select octet_length(s.snapshot) from yjs_document_snapshots s where s.document_id = d.id order by s.sequence desc limit 1), 0) as latest_snapshot_bytes,
+         coalesce((select count(*) from yjs_document_updates u where u.document_id = d.id), 0) as update_count,
+         coalesce((select sum(octet_length(u.\`update\`)) from yjs_document_updates u where u.document_id = d.id), 0) as update_bytes
        from documents d
        order by d.updated_at desc, d.id`,
-    )
-    const rows = selectDocuments(query.rows, options)
+    ), options)
     const results: DocumentDiagnosticResult[] = []
 
     for (const row of rows) {

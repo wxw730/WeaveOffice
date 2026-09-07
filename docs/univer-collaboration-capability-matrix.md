@@ -62,6 +62,9 @@
 | 字体、颜色、边框、对齐、换行 | `SetStyleCommand` 及样式命令 | `cell.s` 内联样式 | 已支持 | 增加真实浏览器视觉回归 |
 | 数字、货币、百分比格式 | `SetNumfmtMutation`、数字格式命令 | `cell.s.n` | 已支持 | 增加真实浏览器视觉回归 |
 | 自动填充、上下左右复制、移动范围 | fill/copy/move/reorder commands | 最终 `sheet.cells` | 部分支持 | 对每种命令验证最终变更范围 |
+| 区域和整行排序 | sheets-sort commands / `SheetRangeSorted` | 最终 `sheet.cells` 或稳定 `rowOrder` | 未支持 | 已纳入路线图阶段 D.1；区分区域值排序与整行稳定 ID 排序，并验证并发编辑、公式和撤销重做 |
+| 共享筛选、个人筛选视图 | sheets-filter model / commands | 独立筛选 Map；个人视图保持本地 | 未支持 | 已纳入路线图阶段 D.1；只同步筛选规则，筛选临时隐藏不得覆盖显式行隐藏 |
+| 单元格批注 | sheets-note model / commands | 稳定行列 ID 锚定的 `sheet.notes` | 未支持 | 已纳入路线图阶段 D.1；首版增删改和作者时间，后续扩展回复、提及、解决状态和附件 |
 | 插入、删除行列 | `InsertRowMutation`、`RemoveRowMutation`、`InsertColMutation`、`RemoveColMutation` | `rowOrder`、`columnOrder` | 已支持 | 已覆盖双客户端离线同位置行列插入、删除、重连收敛及公式引用浏览器回归 |
 | 移动行列 | `MoveRowsMutation`、`MoveColsMutation` | 稳定 ID 顺序 | 未支持 | 设计无重复的 CRDT move 语义 |
 | 行高、列宽 | row-height / row-auto-height / col-width mutations | `rows`、`columns` | 已支持 | `h + ia=0` 保存固定行高，`ah + ia` 保存文字换行、富文本和单元格图片产生的自动行高；已覆盖自动换行双客户端同步与刷新恢复，以及鼠标缩放列宽不改变固定行高的回归；继续增加自动列宽回归 |
@@ -112,10 +115,11 @@
 
 1. P0：服务端文档持久化设计与实现；本地协作 MVP 的持续批量写入、循环写入检测、工作表生命周期、合并、冻结、隐藏、尺寸、Canvas 鼠标、键盘、公式错误值及行列离线并发均已覆盖。
 2. P0：补充持久化后的服务重启、文档恢复与数据损坏保护测试。
-3. P1：移动行列、工作表隐藏/Tab 颜色、网格线和其他共享配置。
-4. P1：定义名称、范围元数据和大工作表复制。
-5. P2：保护与权限；必须和服务端鉴权一起实施。
-6. Local/Awareness：滚动和缩放保持本地，编辑单元格状态后续进入 Awareness。
+3. P1：排序、共享/个人筛选和单元格批注；按路线图阶段 D.1 实施。
+4. P1：移动行列、工作表隐藏/Tab 颜色、网格线和其他共享配置。
+5. P1：定义名称、范围元数据和大工作表复制。
+6. P2：保护与权限；必须和服务端鉴权一起实施。
+7. Local/Awareness：滚动和缩放保持本地，编辑单元格状态后续进入 Awareness。
 
 ## 8. 公开 API 原始清单
 

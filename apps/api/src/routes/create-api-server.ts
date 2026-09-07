@@ -1,11 +1,10 @@
-import Fastify, { type FastifyInstance } from 'fastify'
-
 import type { AuthenticationService } from '@weaveoffice/auth'
 import type { DocumentService } from '@weaveoffice/documents'
 import type { DocumentImporter } from '@weaveoffice/document-import'
 import type { DocumentShareService } from '@weaveoffice/sharing'
 import type { SpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import type { SpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
+import { createExpressApiServer, type ApiServer } from './api-server.js'
 import { registerAuthRoutes } from './auth-routes.js'
 import { registerDocumentRoutes } from './document-routes.js'
 import { registerExportRoutes } from './export-routes.js'
@@ -76,11 +75,9 @@ export interface ApiDatabaseDependency {
 
 export function createApiServer(
   options: CreateApiServerOptions = {},
-): FastifyInstance {
+): ApiServer {
   const database = options.database
-  const server = Fastify({
-    logger: options.logger ?? false,
-  })
+  const server = createExpressApiServer(options.logger ?? false)
 
   if (database) {
     server.addHook('onClose', async () => {
@@ -176,6 +173,8 @@ export function createApiServer(
       })
     }
   }
+
+  server.finalize()
 
   return server
 }

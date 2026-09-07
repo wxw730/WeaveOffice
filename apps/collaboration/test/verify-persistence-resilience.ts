@@ -136,12 +136,12 @@ async function verifyDirectoryConfiguration(): Promise<void> {
     assert.equal(parseCollaborationPersistenceMode(undefined, false), 'memory')
     assert.equal(parseCollaborationPersistenceMode(undefined, true), 'leveldb')
     assert.equal(
-      parseCollaborationPersistenceMode(' POSTGRES ', false),
-      'postgres',
+      parseCollaborationPersistenceMode(' MYSQL ', false),
+      'mysql',
     )
     assert.throws(
       () => parseCollaborationPersistenceMode('unknown', false),
-      /memory, leveldb, or postgres/,
+      /memory, leveldb, or mysql/,
     )
     assert.equal(parseCollaborationCompactionThreshold(undefined), 500)
     assert.equal(parseCollaborationCompactionThreshold(' 25 '), 25)

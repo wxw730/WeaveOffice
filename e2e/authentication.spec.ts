@@ -4,11 +4,11 @@ import { loadEnvFile } from 'node:process'
 import ExcelJS from 'exceljs'
 
 import {
-  createPostgresAuthenticationService,
+  createMySqlAuthenticationService,
   SESSION_COOKIE_NAME,
 } from '@weaveoffice/auth'
 import {
-  createPostgresDatabase,
+  createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createDocxFixture } from '../packages/document-import/test/docx-fixture'
@@ -691,10 +691,13 @@ test('login cookie protects the document route and authenticates WebSocket acces
     throw new Error('The document share test requires a browser instance.')
   }
   const documentViewerContext = await documentBrowser.newContext()
+  let documentViewerDatabase: ReturnType<typeof createMySqlDatabase> | undefined
+  let documentViewerUserId: string | undefined
+
   try {
     loadEnvFile('.env')
-    const documentViewerDatabase = createPostgresDatabase(readDatabaseConfig())
-    const documentViewerAuthentication = createPostgresAuthenticationService(
+    documentViewerDatabase = createMySqlDatabase(readDatabaseConfig())
+    const documentViewerAuthentication = createMySqlAuthenticationService(
       documentViewerDatabase,
     )
     const documentViewerGrant = await documentViewerAuthentication.register({
@@ -702,6 +705,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
       email: `document-viewer-${randomUUID()}@example.test`,
       password: 'document-viewer-password',
     })
+    documentViewerUserId = documentViewerGrant.user.id
     await documentViewerContext.addCookies([
       {
         name: SESSION_COOKIE_NAME,
@@ -736,6 +740,18 @@ test('login cookie protects the document route and authenticates WebSocket acces
       .toBe(readonlyDocumentValue)
   } finally {
     await documentViewerContext.close()
+
+    if (documentViewerDatabase) {
+      try {
+        if (documentViewerUserId) {
+          await documentViewerDatabase.execute('delete from users where id = ?', [
+            documentViewerUserId,
+          ])
+        }
+      } finally {
+        await documentViewerDatabase.close()
+      }
+    }
   }
   await onlineDocumentShareDialog
     .getByRole('button', { name: '关闭分享窗口' })
@@ -788,8 +804,8 @@ test('login cookie protects the document route and authenticates WebSocket acces
   })
 
   loadEnvFile('.env')
-  const memberDatabase = createPostgresDatabase(readDatabaseConfig())
-  const memberAuthentication = createPostgresAuthenticationService(memberDatabase)
+  const memberDatabase = createMySqlDatabase(readDatabaseConfig())
+  const memberAuthentication = createMySqlAuthenticationService(memberDatabase)
   const memberGrant = await memberAuthentication.register({
     displayName: 'Browser Member',
     email: `browser-member-${randomUUID()}@example.test`,
@@ -1117,7 +1133,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
     await shareDialog.getByRole('button', { name: '关闭分享窗口' }).click()
   } finally {
     await memberContext.close()
-    await memberDatabase.pool.query('delete from users where id = $1', [
+    await memberDatabase.execute('delete from users where id = ?', [
       memberGrant.user.id,
     ])
     await memberDatabase.close()

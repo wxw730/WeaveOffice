@@ -49,24 +49,27 @@ async function verify(): Promise<void> {
   assert.deepEqual(
     readDatabaseConfig({
       DATABASE_POOL_MAX: '4',
-      DATABASE_URL: 'postgresql://user:password@127.0.0.1:5432/database',
+      DATABASE_URL: 'mysql://user:password@127.0.0.1:3306/database',
     }),
     {
-      connectionString:
-        'postgresql://user:password@127.0.0.1:5432/database',
+      database: 'database',
+      host: '127.0.0.1',
       maxConnections: 4,
+      password: 'password',
+      port: 3306,
+      user: 'user',
     },
   )
   assert.throws(() => readDatabaseConfig({}), /DATABASE_URL/)
   assert.throws(
     () => readDatabaseConfig({ DATABASE_URL: 'https://localhost/database' }),
-    /postgres/,
+    /mysql/,
   )
   assert.throws(
     () =>
       readDatabaseConfig({
         DATABASE_POOL_MAX: '0',
-        DATABASE_URL: 'postgresql://localhost/database',
+        DATABASE_URL: 'mysql://user@localhost/database',
       }),
     /DATABASE_POOL_MAX/,
   )

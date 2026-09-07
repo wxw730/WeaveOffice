@@ -12,6 +12,6 @@ export {
 } from './collaboration-room-persistence.js'
 export { createLeveldbCollaborationPersistence } from './leveldb-collaboration-persistence.js'
 export {
-  createPostgresCollaborationPersistence,
-  type PostgresCollaborationPersistenceOptions,
-} from './postgres-collaboration-persistence.js'
+  createMySqlCollaborationPersistence,
+  type MySqlCollaborationPersistenceOptions,
+} from './mysql-collaboration-persistence.js'

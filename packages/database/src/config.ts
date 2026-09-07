@@ -1,11 +1,18 @@
 export interface DatabaseConfig {
-  connectionString: string
+  database: string
+  host: string
   maxConnections: number
+  password: string
+  port: number
+  user: string
 }
 
 const DEFAULT_DATABASE_POOL_MAX = 10
+const DEFAULT_MYSQL_PORT = 3306
 
-function parseDatabaseConnectionString(value: string | undefined): string {
+function parseDatabaseUrl(
+  value: string | undefined,
+): Omit<DatabaseConfig, 'maxConnections'> {
   const connectionString = value?.trim()
 
   if (!connectionString) {
@@ -17,20 +24,35 @@ function parseDatabaseConnectionString(value: string | undefined): string {
   try {
     url = new URL(connectionString)
   } catch (error) {
-    throw new TypeError('DATABASE_URL must be a valid PostgreSQL URL.', {
+    throw new TypeError('DATABASE_URL must be a valid MySQL URL.', {
       cause: error,
     })
   }
 
-  if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') {
-    throw new TypeError('DATABASE_URL must use postgres:// or postgresql://.')
+  if (url.protocol !== 'mysql:') {
+    throw new TypeError('DATABASE_URL must use mysql://.')
   }
 
-  if (!url.hostname || !url.pathname.slice(1)) {
-    throw new TypeError('DATABASE_URL must include a host and database name.')
+  const database = decodeURIComponent(url.pathname.slice(1))
+  const port = url.port ? Number(url.port) : DEFAULT_MYSQL_PORT
+
+  if (!url.hostname || !database || !url.username) {
+    throw new TypeError(
+      'DATABASE_URL must include a host, user, and database name.',
+    )
   }
 
-  return connectionString
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new TypeError('DATABASE_URL must include a valid MySQL port.')
+  }
+
+  return {
+    database,
+    host: url.hostname,
+    password: decodeURIComponent(url.password),
+    port,
+    user: decodeURIComponent(url.username),
+  }
 }
 
 function parseDatabasePoolMax(value: string | undefined): number {
@@ -51,7 +73,7 @@ export function readDatabaseConfig(
   environment: NodeJS.ProcessEnv = process.env,
 ): DatabaseConfig {
   return {
-    connectionString: parseDatabaseConnectionString(environment.DATABASE_URL),
+    ...parseDatabaseUrl(environment.DATABASE_URL),
     maxConnections: parseDatabasePoolMax(environment.DATABASE_POOL_MAX),
   }
 }

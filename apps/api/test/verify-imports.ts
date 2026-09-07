@@ -5,19 +5,19 @@ import ExcelJS from 'exceljs'
 import * as Y from 'yjs'
 
 import {
-  createPostgresAuthenticationService,
+  createMySqlAuthenticationService,
   SESSION_COOKIE_NAME,
 } from '@weaveoffice/auth'
 import {
-  createPostgresDatabase,
+  createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
-import { createPostgresDocumentService } from '@weaveoffice/documents'
+import { createMySqlDocumentService } from '@weaveoffice/documents'
 import {
   createDocxImporter,
   DOCX_MIME_TYPE,
 } from '@weaveoffice/document-import'
-import { createPostgresCollaborationPersistence } from '@weaveoffice/collaboration-core'
+import { createMySqlCollaborationPersistence } from '@weaveoffice/collaboration-core'
 import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import {
   createSpreadsheetImporter,
@@ -43,10 +43,10 @@ async function createXlsx(): Promise<Buffer> {
 }
 
 async function verify(): Promise<void> {
-  const database = createPostgresDatabase(readDatabaseConfig())
-  const authentication = createPostgresAuthenticationService(database)
-  const documents = createPostgresDocumentService(database)
-  const exportPersistence = createPostgresCollaborationPersistence(database, {
+  const database = createMySqlDatabase(readDatabaseConfig())
+  const authentication = createMySqlAuthenticationService(database)
+  const documents = createMySqlDocumentService(database)
+  const exportPersistence = createMySqlCollaborationPersistence(database, {
     closeDatabaseOnClose: false,
   })
   const server = createApiServer({
@@ -118,26 +118,26 @@ async function verify(): Promise<void> {
     assert.deepEqual(imported.json().import.warnings, [])
 
     const documentId = imported.json().document.id as string
-    const persisted = await database.pool.query<UpdateRow>(
-      `select sequence::text as sequence, update
+    const persisted = await database.queryRows<UpdateRow>(
+      `select sequence, \`update\` as \`update\`
        from yjs_document_updates
-       where document_id = $1`,
+       where document_id = ?`,
       [documentId],
     )
-    assert.equal(persisted.rows.length, 1)
-    assert.equal(persisted.rows[0]?.sequence, '1')
+    assert.equal(persisted.length, 1)
+    assert.equal(persisted[0]?.sequence, '1')
 
-    const documentRow = await database.pool.query<{
+    const documentRow = await database.queryRows<{
       collaboration_sequence: string
     }>(
-      `select collaboration_sequence::text
+      `select collaboration_sequence
        from documents
-       where id = $1`,
+       where id = ?`,
       [documentId],
     )
-    assert.equal(documentRow.rows[0]?.collaboration_sequence, '1')
+    assert.equal(documentRow[0]?.collaboration_sequence, '1')
 
-    const update = persisted.rows[0]?.update
+    const update = persisted[0]?.update
     assert(update)
     const yDocument = new Y.Doc()
     Y.applyUpdate(yDocument, update)
@@ -174,15 +174,15 @@ async function verify(): Promise<void> {
     assert.equal(importedDocx.json().import.warningCount, 0)
 
     const importedDocxId = importedDocx.json().document.id as string
-    const persistedDocx = await database.pool.query<UpdateRow>(
-      `select sequence::text as sequence, update
+    const persistedDocx = await database.queryRows<UpdateRow>(
+      `select sequence, \`update\` as \`update\`
        from yjs_document_updates
-       where document_id = $1`,
+       where document_id = ?`,
       [importedDocxId],
     )
-    assert.equal(persistedDocx.rows.length, 1)
-    assert.equal(persistedDocx.rows[0]?.sequence, '1')
-    const docxUpdate = persistedDocx.rows[0]?.update
+    assert.equal(persistedDocx.length, 1)
+    assert.equal(persistedDocx[0]?.sequence, '1')
+    const docxUpdate = persistedDocx[0]?.update
     assert(docxUpdate)
     const yDocxDocument = new Y.Doc()
     Y.applyUpdate(yDocxDocument, docxUpdate)
@@ -231,10 +231,10 @@ async function verify(): Promise<void> {
   } finally {
     await server.close()
     if (userId) {
-      await database.pool.query('delete from documents where owner_id = $1', [
+      await database.execute('delete from documents where owner_id = ?', [
         userId,
       ])
-      await database.pool.query('delete from users where id = $1', [userId])
+      await database.execute('delete from users where id = ?', [userId])
     }
     await database.close()
   }

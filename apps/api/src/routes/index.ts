@@ -3,6 +3,7 @@ export {
   type ApiDatabaseDependency,
   type CreateApiServerOptions,
 } from './create-api-server.js'
+export type { ApiServer, InjectResponse } from './api-server.js'
 export {
   registerDocumentRoutes,
   type RegisterDocumentRoutesOptions,

@@ -48,10 +48,10 @@ Before implementing business functionality:
 This repository uses npm workspaces:
 
 - `apps/web`: Vue, Univer, and browser-side Yjs.
-- `apps/api`: Fastify HTTP API.
+- `apps/api`: Express HTTP API.
 - `apps/collaboration`: Yjs WebSocket collaboration service.
 - `packages/auth`: shared server authentication and authorization.
-- `packages/database`: PostgreSQL, Drizzle schema, and migrations.
+- `packages/database`: MySQL 8 connection, SQL migrations, and migration runner.
 - `packages/documents`: document and member domain service.
 - `packages/collaboration-core`: collaboration persistence and room lifecycle.
 - `packages/shared`: stable cross-runtime protocols.

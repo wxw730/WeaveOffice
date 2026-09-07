@@ -10,7 +10,7 @@ Univer OSS、Yjs 和 WebSocket 构建。
 API 错误格式、中文提示和前端兜底规则见
 [错误码与用户提示约定](docs/api-error-conventions.md)。
 
-当前已完成本地协作、完整结构同步、协同安全撤销重做、断线恢复、PostgreSQL 文档持久化和
+当前已完成本地协作、完整结构同步、协同安全撤销重做、断线恢复、MySQL 8 文档持久化和
 账号会话鉴权：单元格值、公式、批量粘贴和批量删除通过
 `UniverYjsAdapter` 写入稀疏 Yjs 数据模型，并由 Node.js 协作服务器按
 `sheet:{documentId}` 隔离房间。Awareness 会同步每个浏览器窗口的临时用户、当前工作表和选区；
@@ -35,11 +35,11 @@ Awareness、WebSocket/Y.Doc 的顺序释放，而且重复清理是安全的。
 ```text
 apps/
 ├── web/                    Vue 3、Univer 和 Yjs 客户端
-├── api/                    Fastify 业务 API
+├── api/                    Express 业务 API
 └── collaboration/          Yjs WebSocket 协作服务
 packages/
 ├── auth/                   账号、Cookie 会话和文档鉴权
-├── database/               PostgreSQL、Drizzle Schema 和迁移
+├── database/               MySQL 8、原生 SQL 和版本化迁移
 ├── documents/              文档、成员和权限领域服务
 ├── sharing/                分享令牌、角色、有效期和授权扩展
 ├── collaboration-core/     Yjs 持久化和房间生命周期
@@ -62,9 +62,16 @@ npm install
 开发环境要求 Node.js 20 或更高版本、npm 10 或更高版本；生产目标仍采用路线图中的
 Node.js 24 LTS。
 
-项目直接使用本机 PostgreSQL，不依赖 Docker。首次配置时，需要创建 `weave_office` 数据库，
+项目直接使用本机 MySQL 8，不依赖 Docker。首次配置时，需要创建 `weave_office` 数据库，
 并在被 Git 忽略的 `.env` 中配置 `DATABASE_URL`。`.env.example` 只包含密码占位符，不要提交
 本机密码。确认服务已启动、执行数据库迁移并创建本地 `demo` 文档：
+
+```sql
+CREATE DATABASE weave_office
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE USER 'weaveoffice'@'127.0.0.1' IDENTIFIED BY 'replace-with-password';
+GRANT ALL PRIVILEGES ON weave_office.* TO 'weaveoffice'@'127.0.0.1';
+```
 
 ```bash
 npm run db:check
@@ -75,13 +82,13 @@ npm run db:seed:local
 本地种子账号是 `local@weaveoffice.dev`，默认开发密码是 `weaveoffice-local`；可以在被忽略的
 `.env` 中用 `LOCAL_DEVELOPMENT_PASSWORD` 覆盖，然后重新执行 `npm run db:seed:local`。
 
-终端一启动 Fastify API：
+终端一启动 Express API：
 
 ```bash
 npm run dev:api
 ```
 
-终端二启动协作服务器。项目 `.env` 默认配置为 PostgreSQL 持久化和会话鉴权：
+终端二启动协作服务器。项目 `.env` 默认配置为 MySQL 持久化和会话鉴权：
 
 ```bash
 npm run dev:collaboration
@@ -95,15 +102,15 @@ npm run dev:collaboration
 COLLABORATION_PERSISTENCE=leveldb COLLABORATION_DATA_DIR=.data/collaboration npm run dev:collaboration
 ```
 
-验证数据库与 PostgreSQL 协作持久化：
+验证数据库与 MySQL 协作持久化：
 
 ```bash
 npm run verify:database
-npm run verify:postgres-persistence
+npm run verify:mysql-persistence
 ```
 
 API 默认监听 `http://localhost:3000`，提供 `/health`、`/ready` 和 `/api/v1/status`。
-PostgreSQL 正常时 `/ready` 返回 `database: connected`；未配置或不可用时返回 HTTP 503。注册、
+MySQL 正常时 `/ready` 返回 `database: connected`；未配置或不可用时返回 HTTP 503。注册、
 登录、退出和当前用户接口位于 `/api/v1/auth/*`；`GET/POST /api/v1/documents` 提供成员文档列表
 和新建，`PATCH /api/v1/documents/:documentId` 提供所有者、编辑者重命名。所有者还可以通过
 `DELETE /api/v1/documents/:documentId` 移入回收站，通过 `POST .../restore` 恢复，通过
@@ -120,9 +127,9 @@ PostgreSQL 正常时 `/ready` 返回 `database: connected`；未配置或不可�
 
 首页支持上传不超过 20 MB 的 `.xlsx` 文件并创建新的协作表格。首版导入工作表、值、公式、基础
 样式、数字格式、边框、合并区域、隐藏状态、冻结区域、行高和列宽；文档元数据、所有者成员关系
-和首个 Yjs 更新会在 PostgreSQL 同一个事务中保存。当前暂不导入 Excel 浮动图片，包含图片时会
+和首个 Yjs 更新会在 MySQL 同一个事务中保存。当前暂不导入 Excel 浮动图片，包含图片时会
 给出明确提示。上传接口为 `POST /api/v1/imports/xlsx?fileName=...`，请求体使用 XLSX 原始二进制。
-表格页面同时提供“导出 XLSX”，服务端通过当前会话或分享令牌鉴权，从 PostgreSQL 恢复 Yjs 内容
+表格页面同时提供“导出 XLSX”，服务端通过当前会话或分享令牌鉴权，从 MySQL 恢复 Yjs 内容
 后生成下载文件。导出范围与首版导入对齐；公式只保存表达式，并要求 Excel 打开时重新计算。
 
 终端三启动前端：
@@ -139,7 +146,7 @@ http://localhost:5173/
 http://localhost:5173/collaborative-sheet/demo
 ```
 
-相同 `documentId` 会同步。PostgreSQL 模式要求有效会话和 `document_members` 成员关系；非成员
+相同 `documentId` 会同步。MySQL 模式要求有效会话和 `document_members` 成员关系；非成员
 返回 403，数据库中不存在的文档不会由任意 URL 自动创建。`owner`、`editor` 可以写入，`viewer`
 的 Yjs 写入会在 WebSocket 协议层被丢弃，前端同时显示只读状态。本地种子会创建 `demo` 并把
 本地账号设为 owner。协作服务器存活检查位于
@@ -152,17 +159,17 @@ http://localhost:5173/collaborative-sheet/demo
 
 ```text
 VITE_COLLABORATION_WS_URL=wss://example.com/collaboration
-COLLABORATION_PERSISTENCE=postgres
+COLLABORATION_PERSISTENCE=mysql
 COLLABORATION_COMPACT_AFTER_UPDATES=500
 COLLABORATION_WEBSOCKET_COMPRESSION_ENABLED=true
 COLLABORATION_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES=1024
-DATABASE_URL=postgresql://user:password@host:5432/weave_office
+DATABASE_URL=mysql://user:password@host:3306/weave_office
 LOCAL_DEVELOPMENT_PASSWORD=replace-with-local-development-password
 ```
 
 服务端支持 `HOST`、`PORT`、`COLLABORATION_PERSISTENCE`、`COLLABORATION_DATA_DIR` 和
 `COLLABORATION_COMPACT_AFTER_UPDATES` 环境变量，并预留了 `authorize` 鉴权钩子。
-`COLLABORATION_PERSISTENCE` 可设为 `postgres`、`leveldb` 或 `memory`。PostgreSQL 模式把每个
+`COLLABORATION_PERSISTENCE` 可设为 `mysql`、`leveldb` 或 `memory`。MySQL 模式把每个
 Yjs 增量按文档内原子序号写入 `yjs_document_updates`；单个活跃房间默认累计 500 个更新后，
 合并为 `yjs_document_snapshots` 快照，房间空闲回收或服务关闭前还会执行最终压缩。设置阈值为
 `0` 可关闭活跃期间的自动压缩，但不会关闭空闲和退出压缩。重新进入房间或重启服务后可以
@@ -189,11 +196,11 @@ WebSocket 压缩阈值不是非负整数，或者 WebSocket 压缩开关不是 `
 `/collaboration`，这样浏览器才会自动把 `HttpOnly` 会话 Cookie 用于 WebSocket 握手。生产环境
 Cookie 会自动增加 `Secure`；服务端只保存会话令牌的 SHA-256 摘要，密码使用带随机盐的 scrypt。
 
-本地开发直接连接安装在主机上的 PostgreSQL 18，默认地址是 `127.0.0.1:5432`，项目数据库为
-`weave_office`。Fastify API 已通过 `pg`、Drizzle 连接数据库，首批用户、文档、成员、Yjs 快照
-和增量表已经纳入版本化迁移。协作 WebSocket 已由 PostgreSQL 持久化适配器接管；文档元数据
+本地开发直接连接安装在主机上的 MySQL 8，默认地址是 `127.0.0.1:3306`，项目数据库为
+`weave_office`。Express API 通过 `mysql2` 和原生参数化 SQL 连接数据库，首批用户、文档、成员、
+Yjs 快照和增量表已经纳入版本化迁移。协作 WebSocket 已由 MySQL 持久化适配器接管；文档元数据
 来自 `documents`，协作内容从最新快照和其后的有序增量恢复。LevelDB 仅保留为显式选择的
-单机兼容模式，不会自动迁移到 PostgreSQL。详细结构见
+单机兼容模式，不会自动迁移到 MySQL。详细结构见
 [数据库结构与迁移](docs/database-schema.md)。
 
 ## 验证
@@ -207,7 +214,7 @@ npm run verify:database
 npm run verify:documents
 npm run verify:imports
 npm run verify:shares
-npm run verify:postgres-persistence
+npm run verify:mysql-persistence
 npm run inventory:univer:verify
 npm run verify:model
 npm run verify:spreadsheet-import
@@ -221,19 +228,19 @@ npm run verify:browser:auth
 npm run build
 ```
 
-`verify:api` 使用 Fastify 内置请求注入验证运行配置、数据库正常/故障/未配置三种就绪状态、
-依赖清理、版本化路由、响应 Schema 和 404，不需要监听网络端口。`verify:database` 会验证真实
-PostgreSQL 连接、迁移、外键、枚举和 Yjs `BYTEA` 读写；测试数据在事务内回滚。
-`verify:postgres-persistence` 会验证两个独立适配器并发写入的原子序号、快照压缩、不存在文档
-的 HTTP 404、真实 WebSocket 写入，以及服务重启后从 PostgreSQL 恢复；测试业务数据会清理。
-`verify:authentication` 使用真实 PostgreSQL 和临时 WebSocket 服务验证注册、邮箱规范化、scrypt
+`verify:api` 使用 Express 临时回环服务验证运行配置、数据库正常/故障/未配置三种就绪状态、
+依赖清理、版本化路由、请求 Schema 和 404。`verify:database` 会验证真实 MySQL 8 连接、迁移、
+外键、枚举和 Yjs `LONGBLOB` 读写；测试数据在事务内回滚。
+`verify:mysql-persistence` 会验证两个独立适配器并发写入的原子序号、快照压缩、不存在文档
+的 HTTP 404、真实 WebSocket 写入，以及服务重启后从 MySQL 恢复；测试业务数据会清理。
+`verify:authentication` 使用真实 MySQL 和临时 WebSocket 服务验证注册、邮箱规范化、scrypt
 登录、会话、成员权限、未登录/非成员 403，以及 viewer 写入无法进入服务端 Y.Doc。
-`verify:documents` 使用真实 PostgreSQL 验证文档事务新建、UUID 协作键、有效与回收站列表、
+`verify:documents` 使用真实 MySQL 验证文档事务新建、UUID 协作键、有效与回收站列表、
 重命名权限、所有者删除恢复、永久级联删除、REST API 和输入校验，测试完成后清理临时数据。
-`verify:shares` 使用真实 PostgreSQL 验证所有者创建和查看分享链接、令牌摘要、只读/编辑角色、
+`verify:shares` 使用真实 MySQL 验证所有者创建和查看分享链接、令牌摘要、只读/编辑角色、
 正式成员权限优先、有效期失效、REST 解析和分享感知的文档授权。
 `verify:spreadsheet-import` 会生成真实 XLSX，验证值、公式、样式、合并、行列尺寸、冻结区域和
-当前 Yjs Schema 的兼容性；`verify:imports` 使用真实 PostgreSQL 验证鉴权、文件校验，以及文档、
+当前 Yjs Schema 的兼容性；`verify:imports` 使用真实 MySQL 验证鉴权、文件校验，以及文档、
 所有者成员关系和首个 Yjs 更新的原子持久化，并验证导入后从数据库导出 XLSX 的往返链路。
 `verify:spreadsheet-export` 会验证当前 Yjs Schema 解码、Excel 工作表名称兼容、值、公式、样式、
 合并、隐藏、冻结及行列尺寸导出。
@@ -291,8 +298,8 @@ Step 7  断线重连 / 生命周期 / 批量操作强化         ✓
 回归    持续批量写入 / 并发编辑 / 循环写入检测         ✓
 扩展    LevelDB 持久化 / 房间回收 / 服务重启恢复       ✓
 强化    持久化失败 / 损坏数据保护 / 配置完善            ✓
-后端    Fastify / PostgreSQL / Drizzle 基础设施        ✓
-后端    PostgreSQL 协作增量 / 快照持久化                ✓
+后端    Express / MySQL 8 / 原生 SQL 基础设施           ✓
+后端    MySQL 协作增量 / 快照持久化                     ✓
 后端    用户、Cookie 会话与 WebSocket 成员鉴权          ✓
 后端    文档列表 / 新建空白表格 / 重命名                 ✓
 后端    文档软删除 / 回收站 / 恢复 / 永久删除            ✓
@@ -300,6 +307,6 @@ Step 7  断线重连 / 生命周期 / 批量操作强化         ✓
 后端    分享链接 / 只读与编辑权限 / 有效期 / WebSocket 鉴权 ✓
 暂缓    分享访问密码 / 取消分享（扩展字段已预留）
 后端    XLSX 上传 / 导入 / 首个 Yjs 更新原子持久化  ✓
-后端    PostgreSQL Yjs 内容 / XLSX 导出下载          ✓
+后端    MySQL Yjs 内容 / XLSX 导出下载               ✓
 下一步  访问、编辑、活跃用户统计及审计日志
 ```

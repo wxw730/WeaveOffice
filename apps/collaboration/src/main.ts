@@ -13,14 +13,14 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import {
   createCollaborationRoomPersistence,
   createLeveldbCollaborationPersistence,
-  createPostgresCollaborationPersistence,
+  createMySqlCollaborationPersistence,
   DEFAULT_COLLABORATION_COMPACTION_THRESHOLD,
   CollaborationDocumentNotFoundError,
   type CollaborationPersistence,
 } from '@weaveoffice/collaboration-core'
-import { createPostgresAuthenticationService } from '@weaveoffice/auth'
+import { createMySqlAuthenticationService } from '@weaveoffice/auth'
 import {
-  createPostgresDatabase,
+  createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import {
@@ -580,22 +580,22 @@ async function startFromCommandLine(): Promise<void> {
 
     persistence = createLeveldbCollaborationPersistence(persistenceDirectory)
     persistenceDescription = `LevelDB: ${persistenceDirectory}`
-  } else if (persistenceMode === 'postgres') {
-    const database = createPostgresDatabase(readDatabaseConfig())
+  } else if (persistenceMode === 'mysql') {
+    const database = createMySqlDatabase(readDatabaseConfig())
     try {
-      await database.pool.query('select 1')
+      await database.check()
     } catch (error) {
       await database.close()
-      throw new Error('Unable to connect to PostgreSQL collaboration storage.', {
+      throw new Error('Unable to connect to MySQL collaboration storage.', {
         cause: error,
       })
     }
-    persistence = createPostgresCollaborationPersistence(database, {
+    persistence = createMySqlCollaborationPersistence(database, {
       closeDatabaseOnClose: true,
     })
-    const authentication = createPostgresAuthenticationService(database)
+    const authentication = createMySqlAuthenticationService(database)
     const authorize = createSessionDocumentAuthorizer(authentication)
-    persistenceDescription = 'PostgreSQL with session authorization'
+    persistenceDescription = 'MySQL with session authorization'
     const server = createCollaborationServer({
       host: process.env.HOST ?? DEFAULT_HOST,
       port: configuredPort,

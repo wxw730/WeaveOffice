@@ -2,23 +2,23 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 
 import {
-  createPostgresAuthenticationService,
+  createMySqlAuthenticationService,
   SESSION_COOKIE_NAME,
 } from '@weaveoffice/auth'
 import {
-  createPostgresDatabase,
+  createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
-import { createPostgresDocumentService } from '@weaveoffice/documents'
-import { createPostgresDocumentShareService } from '@weaveoffice/sharing'
+import { createMySqlDocumentService } from '@weaveoffice/documents'
+import { createMySqlDocumentShareService } from '@weaveoffice/sharing'
 
 import { createApiServer } from '../src/routes/index.js'
 
 async function verify(): Promise<void> {
-  const database = createPostgresDatabase(readDatabaseConfig())
-  const authentication = createPostgresAuthenticationService(database)
-  const documents = createPostgresDocumentService(database)
-  const shares = createPostgresDocumentShareService(database)
+  const database = createMySqlDatabase(readDatabaseConfig())
+  const authentication = createMySqlAuthenticationService(database)
+  const documents = createMySqlDocumentService(database)
+  const shares = createMySqlDocumentShareService(database)
   const suffix = randomUUID()
   const userIds: string[] = []
 
@@ -62,18 +62,18 @@ async function verify(): Promise<void> {
     assert.equal(created.share.tokenHint, created.token.slice(-8))
     assert.ok(created.token.length >= 32)
 
-    const storedShare = await database.pool.query<{
+    const storedShare = await database.queryRows<{
       password_hash: string | null
       revoked_at: Date | null
       token_hash: string
     }>(
       `select token_hash, password_hash, revoked_at
-       from document_shares where id = $1`,
+       from document_shares where id = ?`,
       [created.share.id],
     )
-    assert.notEqual(storedShare.rows[0]?.token_hash, created.token)
-    assert.equal(storedShare.rows[0]?.password_hash, null)
-    assert.equal(storedShare.rows[0]?.revoked_at, null)
+    assert.notEqual(storedShare[0]?.token_hash, created.token)
+    assert.equal(storedShare[0]?.password_hash, null)
+    assert.equal(storedShare[0]?.revoked_at, null)
 
     const resolved = await shares.resolve(created.token)
     assert.equal(resolved?.document.collaborationKey, document.collaborationKey)
@@ -109,9 +109,9 @@ async function verify(): Promise<void> {
       'Direct member permission must take precedence over a share link.',
     )
 
-    await database.pool.query(
-      'update document_shares set password_hash = $2 where id = $1',
-      [created.share.id, 'reserved-password-hash'],
+    await database.execute(
+      'update document_shares set password_hash = ? where id = ?',
+      ['reserved-password-hash', created.share.id],
     )
     assert.equal(await shares.resolve(created.token), null)
     assert.equal(
@@ -123,8 +123,8 @@ async function verify(): Promise<void> {
       null,
       'A future password-protected share must fail closed until verified.',
     )
-    await database.pool.query(
-      'update document_shares set password_hash = null where id = $1',
+    await database.execute(
+      'update document_shares set password_hash = null where id = ?',
       [created.share.id],
     )
 
@@ -211,8 +211,8 @@ async function verify(): Promise<void> {
       await apiServer.close()
     }
 
-    await database.pool.query(
-      'update document_shares set expires_at = now() - interval \'1 second\' where id = $1',
+    await database.execute(
+      'update document_shares set expires_at = utc_timestamp(3) - interval 1 second where id = ?',
       [created.share.id],
     )
     assert.equal(await shares.resolve(created.token), null)
@@ -231,13 +231,12 @@ async function verify(): Promise<void> {
   } finally {
     try {
       if (userIds.length > 0) {
-        await database.pool.query(
-          'delete from documents where owner_id = any($1::uuid[])',
-          [userIds],
-        )
-        await database.pool.query('delete from users where id = any($1::uuid[])', [
+        const placeholders = userIds.map(() => '?').join(', ')
+        await database.execute(
+          `delete from documents where owner_id in (${placeholders})`,
           userIds,
-        ])
+        )
+        await database.execute(`delete from users where id in (${placeholders})`, userIds)
       }
     } finally {
       await database.close()

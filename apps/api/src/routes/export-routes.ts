@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply } from 'fastify'
+import type { ApiReply, ApiServer } from './api-server.js'
 
 import {
   readSessionToken,
@@ -36,7 +36,7 @@ const errorResponseSchema = {
   },
 } as const
 
-function sendAuthenticationRequired(reply: FastifyReply) {
+function sendAuthenticationRequired(reply: ApiReply) {
   return reply.code(401).send({
     error: {
       code: 'AUTHENTICATION_REQUIRED',
@@ -45,7 +45,7 @@ function sendAuthenticationRequired(reply: FastifyReply) {
   })
 }
 
-function sendAccessDenied(reply: FastifyReply) {
+function sendAccessDenied(reply: ApiReply) {
   return reply.code(403).send({
     error: {
       code: 'DOCUMENT_ACCESS_DENIED',
@@ -55,7 +55,7 @@ function sendAccessDenied(reply: FastifyReply) {
 }
 
 function sendExportError(
-  reply: FastifyReply,
+  reply: ApiReply,
   error: SpreadsheetExportError | CollaborativeWorkbookDecodeError,
 ) {
   if (
@@ -98,7 +98,7 @@ export interface RegisterExportRoutesOptions {
 }
 
 export function registerExportRoutes(
-  server: FastifyInstance,
+  server: ApiServer,
   options: RegisterExportRoutesOptions,
 ): void {
   const { authentication, exporter } = options

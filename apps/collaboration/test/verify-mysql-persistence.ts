@@ -7,10 +7,10 @@ import * as Y from 'yjs'
 
 import {
   CollaborationDocumentNotFoundError,
-  createPostgresCollaborationPersistence,
+  createMySqlCollaborationPersistence,
 } from '@weaveoffice/collaboration-core'
 import {
-  createPostgresDatabase,
+  createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createCollaborationRoomName } from '@weaveoffice/shared'
@@ -32,7 +32,7 @@ function createUpdate(key: string, value: string): Uint8Array {
   document.once('update', (update: Uint8Array) => {
     capturedUpdate = Uint8Array.from(update)
   })
-  document.getMap<string>('postgres').set(key, value)
+  document.getMap<string>('mysql').set(key, value)
   document.destroy()
 
   if (!capturedUpdate) {
@@ -62,7 +62,7 @@ function waitForSync(provider: WebsocketProvider): Promise<void> {
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       cleanup()
-      reject(new Error('Timed out waiting for PostgreSQL document sync.'))
+      reject(new Error('Timed out waiting for MySQL document sync.'))
     }, VERIFY_TIMEOUT_MS)
     const handleSync = (synced: boolean): void => {
       if (synced) {
@@ -116,47 +116,45 @@ function destroyClient(client: TestClient): void {
 }
 
 async function verify(): Promise<void> {
-  const database = createPostgresDatabase(readDatabaseConfig())
+  const database = createMySqlDatabase(readDatabaseConfig())
   const suffix = randomUUID()
-  const documentKey = `postgres-${suffix}`
-  const email = `postgres-persistence-${suffix}@example.test`
+  const documentKey = `mysql-${suffix}`
+  const email = `mysql-persistence-${suffix}@example.test`
   let userId: string | null = null
   let firstServer: ReturnType<typeof createCollaborationServer> | null = null
   let secondServer: ReturnType<typeof createCollaborationServer> | null = null
   const clients = new Set<TestClient>()
 
   try {
-    const userResult = await database.pool.query<{ id: string }>(
-      `insert into users (email, display_name, password_hash)
-       values ($1, $2, $3)
-       returning id`,
-      [email, 'PostgreSQL Persistence Verification', 'not-a-real-password-hash'],
+    userId = randomUUID()
+    await database.execute(
+      `insert into users (id, email, display_name, password_hash)
+       values (?, ?, ?, ?)`,
+      [userId, email, 'MySQL Persistence Verification', 'not-a-real-password-hash'],
     )
-    userId = userResult.rows[0]?.id ?? null
-    assert.ok(userId)
-    await database.pool.query(
-      `insert into documents (owner_id, collaboration_key, title)
-       values ($1, $2, $3)`,
-      [userId, documentKey, 'PostgreSQL Persistence Verification'],
+    await database.execute(
+      `insert into documents (id, owner_id, collaboration_key, title)
+       values (?, ?, ?, ?)`,
+      [randomUUID(), userId, documentKey, 'MySQL Persistence Verification'],
     )
 
-    const firstPersistence = createPostgresCollaborationPersistence(database)
-    const concurrentPersistence = createPostgresCollaborationPersistence(database)
+    const firstPersistence = createMySqlCollaborationPersistence(database)
+    const concurrentPersistence = createMySqlCollaborationPersistence(database)
     await Promise.all([
       firstPersistence.save(documentKey, createUpdate('first', 'one')),
       concurrentPersistence.save(documentKey, createUpdate('second', 'two')),
     ])
 
-    const sequenceResult = await database.pool.query<{ sequence: string }>(
-      `select sequence::text as sequence
+    const sequenceRows = await database.queryRows<{ sequence: string }>(
+      `select sequence
        from yjs_document_updates u
        join documents d on d.id = u.document_id
-       where d.collaboration_key = $1
+       where d.collaboration_key = ?
        order by sequence`,
       [documentKey],
     )
     assert.deepEqual(
-      sequenceResult.rows.map((row) => row.sequence),
+      sequenceRows.map((row) => row.sequence),
       ['1', '2'],
     )
 
@@ -165,13 +163,13 @@ async function verify(): Promise<void> {
     assert.ok(compactedUpdate)
     const compactedDocument = new Y.Doc()
     Y.applyUpdate(compactedDocument, compactedUpdate)
-    assert.equal(compactedDocument.getMap('postgres').get('first'), 'one')
-    assert.equal(compactedDocument.getMap('postgres').get('second'), 'two')
+    assert.equal(compactedDocument.getMap('mysql').get('first'), 'one')
+    assert.equal(compactedDocument.getMap('mysql').get('second'), 'two')
     compactedDocument.destroy()
     await firstPersistence.close()
     await concurrentPersistence.close()
 
-    const missingPersistence = createPostgresCollaborationPersistence(database)
+    const missingPersistence = createMySqlCollaborationPersistence(database)
     await assert.rejects(
       missingPersistence.load(`missing-${suffix}`),
       CollaborationDocumentNotFoundError,
@@ -182,7 +180,7 @@ async function verify(): Promise<void> {
       host: '127.0.0.1',
       port: 0,
       compactAfterUpdates: 2,
-      persistence: createPostgresCollaborationPersistence(database),
+      persistence: createMySqlCollaborationPersistence(database),
     })
     const firstAddress = await firstServer.listen()
     const missingUpgradeStatus = await expectRejectedUpgrade(
@@ -195,9 +193,9 @@ async function verify(): Promise<void> {
     )
     clients.add(firstClient)
     await waitForSync(firstClient.provider)
-    assert.equal(firstClient.document.getMap('postgres').get('first'), 'one')
+    assert.equal(firstClient.document.getMap('mysql').get('first'), 'one')
     firstClient.document
-      .getMap<string>('postgres')
+      .getMap<string>('mysql')
       .set('websocket', 'saved before restart')
     await new Promise((resolve) => setTimeout(resolve, 100))
     destroyClient(firstClient)
@@ -208,7 +206,7 @@ async function verify(): Promise<void> {
     secondServer = createCollaborationServer({
       host: '127.0.0.1',
       port: 0,
-      persistence: createPostgresCollaborationPersistence(database),
+      persistence: createMySqlCollaborationPersistence(database),
     })
     const secondAddress = await secondServer.listen()
     const restoredClient = createClient(
@@ -217,31 +215,31 @@ async function verify(): Promise<void> {
     )
     clients.add(restoredClient)
     await waitForSync(restoredClient.provider)
-    const restoredMap = restoredClient.document.getMap('postgres')
+    const restoredMap = restoredClient.document.getMap('mysql')
     assert.equal(restoredMap.get('first'), 'one')
     assert.equal(restoredMap.get('second'), 'two')
     assert.equal(restoredMap.get('websocket'), 'saved before restart')
 
-    const storageResult = await database.pool.query<{
+    const storageRows = await database.queryRows<{
       snapshot_count: number
       update_count: number
     }>(
       `select
-         (select count(*)::integer
+         (select count(*)
           from yjs_document_snapshots s
           where s.document_id = d.id) as snapshot_count,
-         (select count(*)::integer
+         (select count(*)
           from yjs_document_updates u
           where u.document_id = d.id) as update_count
        from documents d
-       where d.collaboration_key = $1`,
+       where d.collaboration_key = ?`,
       [documentKey],
     )
-    assert.equal(storageResult.rows[0]?.snapshot_count, 1)
-    assert.equal(storageResult.rows[0]?.update_count, 0)
+    assert.equal(Number(storageRows[0]?.snapshot_count), 1)
+    assert.equal(Number(storageRows[0]?.update_count), 0)
 
     console.log(
-      'PostgreSQL persistence verification passed: concurrent sequencing, compaction, unknown-document rejection, WebSocket writes, and restart recovery.',
+      'MySQL persistence verification passed: concurrent sequencing, compaction, unknown-document rejection, WebSocket writes, and restart recovery.',
     )
   } finally {
     for (const client of clients) {
@@ -252,10 +250,10 @@ async function verify(): Promise<void> {
 
     try {
       if (userId) {
-        await database.pool.query('delete from documents where owner_id = $1', [
+        await database.execute('delete from documents where owner_id = ?', [
           userId,
         ])
-        await database.pool.query('delete from users where id = $1', [userId])
+        await database.execute('delete from users where id = ?', [userId])
       }
     } finally {
       await database.close()

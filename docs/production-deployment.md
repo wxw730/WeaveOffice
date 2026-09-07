@@ -7,21 +7,21 @@ Internet
   └── HTTPS / WSS :443
         └── Nginx
               ├── /                  -> dist/web 静态文件
-              ├── /api/*             -> 127.0.0.1:3000 Fastify API
+              ├── /api/*             -> 127.0.0.1:3000 Express API
               └── /collaboration/*   -> 127.0.0.1:1234 Yjs WebSocket
 
-Fastify API + Collaboration Service
-  └── PostgreSQL 127.0.0.1:5432
+Express API + Collaboration Service
+  └── MySQL 8 127.0.0.1:3306
 ```
 
-首版不引入 Docker、Redis、对象存储或多实例。API、协作服务和 PostgreSQL 不向公网开放，
+首版不引入 Docker、Redis、对象存储或多实例。API、协作服务和 MySQL 不向公网开放，
 腾讯云安全组只放行 SSH、HTTP 和 HTTPS。
 
 ## 1. 前置条件
 
 - Ubuntu Server 24.04 LTS。
 - Node.js 24 LTS、npm 10 或更高版本。
-- PostgreSQL 18（PostgreSQL 官方仓库）或系统可用的受支持版本。
+- MySQL 8。
 - Nginx、Git、Certbot。
 - 已解析到服务器公网 IP 的域名，例如 `office.example.com`。
 - 腾讯云安全组入站只开放 `22`、`80`、`443`。
@@ -54,21 +54,27 @@ sudo -u weaveoffice npm ci
 
 私有仓库需要为 `weaveoffice` 用户配置只读 Deploy Key；公开仓库可以改用 HTTPS 克隆地址。
 
-## 3. 配置 PostgreSQL
+## 3. 配置 MySQL 8
 
-进入 PostgreSQL 管理终端并创建独立账号和数据库：
+安装并启动 MySQL，然后进入管理终端：
 
 ```bash
-sudo -u postgres psql
+sudo apt update
+sudo apt install mysql-server
+sudo systemctl enable --now mysql
+sudo mysql
 ```
 
 ```sql
-CREATE ROLE weaveoffice LOGIN PASSWORD '请替换为高强度随机密码';
-CREATE DATABASE weave_office OWNER weaveoffice;
-\q
+CREATE DATABASE weave_office
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE USER 'weaveoffice'@'127.0.0.1'
+  IDENTIFIED BY '请替换为高强度随机密码';
+GRANT ALL PRIVILEGES ON weave_office.* TO 'weaveoffice'@'127.0.0.1';
+EXIT;
 ```
 
-PostgreSQL 仅监听 `127.0.0.1`，不要在腾讯云安全组开放 `5432`。
+MySQL 仅监听 `127.0.0.1`，不要在腾讯云安全组开放 `3306`。
 
 ## 4. 配置服务端环境变量
 
@@ -205,6 +211,10 @@ curl --fail https://office.example.com/api/v1/status
 cd /opt/weaveoffice/app
 sudo -u weaveoffice git pull --ff-only
 sudo -u weaveoffice npm ci
+sudo -u weaveoffice /usr/bin/node \
+  --env-file=/etc/weaveoffice/weaveoffice.env \
+  --import tsx \
+  packages/database/src/migrate.ts
 sudo -u weaveoffice env \
   VITE_COLLABORATION_WS_URL=wss://office.example.com/collaboration \
   npm run build
@@ -212,5 +222,5 @@ sudo systemctl restart weaveoffice-api weaveoffice-collaboration
 sudo systemctl reload nginx
 ```
 
-数据库迁移必须在服务重启前执行。正式上线前还需要建立 PostgreSQL 定时备份，并把备份复制到
+数据库迁移必须在服务重启前执行。正式上线前还需要建立 MySQL 定时备份，并把备份复制到
 服务器之外的位置。

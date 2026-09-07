@@ -2,21 +2,21 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 
 import {
-  createPostgresAuthenticationService,
+  createMySqlAuthenticationService,
   SESSION_COOKIE_NAME,
 } from '@weaveoffice/auth'
 import {
-  createPostgresDatabase,
+  createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
-import { createPostgresDocumentService } from '@weaveoffice/documents'
+import { createMySqlDocumentService } from '@weaveoffice/documents'
 
 import { createApiServer } from '../src/routes/index.js'
 
 async function verify(): Promise<void> {
-  const database = createPostgresDatabase(readDatabaseConfig())
-  const authentication = createPostgresAuthenticationService(database)
-  const documents = createPostgresDocumentService(database)
+  const database = createMySqlDatabase(readDatabaseConfig())
+  const authentication = createMySqlAuthenticationService(database)
+  const documents = createMySqlDocumentService(database)
   const suffix = randomUUID()
   const userIds: string[] = []
 
@@ -51,9 +51,9 @@ async function verify(): Promise<void> {
       [created.id],
     )
 
-    await database.pool.query(
+    await database.execute(
       `insert into document_members (document_id, user_id, role)
-       values ($1, $2, 'viewer')`,
+       values (?, ?, 'viewer')`,
       [created.id, viewer.user.id],
     )
     assert.equal((await documents.list(viewer.user.id))[0]?.role, 'viewer')
@@ -376,22 +376,23 @@ async function verify(): Promise<void> {
         headers: { cookie: ownerCookie },
       })
       assert.equal(secondTrashResponse.statusCode, 200)
-      await database.pool.query(
+      await database.execute(
         `insert into yjs_document_snapshots
            (document_id, sequence, snapshot, state_vector)
-         values ($1, 0, $2, $3)`,
+         values (?, 0, ?, ?)`,
         [apiDocument.id, Buffer.from([0]), Buffer.from([0])],
       )
-      await database.pool.query(
-        `insert into yjs_document_updates (document_id, sequence, update)
-         values ($1, 1, $2)`,
+      await database.execute(
+        `insert into yjs_document_updates (document_id, sequence, \`update\`)
+         values (?, 1, ?)`,
         [apiDocument.id, Buffer.from([1])],
       )
-      await database.pool.query(
+      await database.execute(
         `insert into document_shares
-           (document_id, created_by, token_hash, token_hint, role)
-         values ($1, $2, $3, $4, 'viewer')`,
+           (id, document_id, created_by, token_hash, token_hint, role)
+         values (?, ?, ?, ?, ?, 'viewer')`,
         [
+          randomUUID(),
           apiDocument.id,
           owner.user.id,
           randomUUID().replaceAll('-', '').padEnd(64, '0'),
@@ -405,17 +406,17 @@ async function verify(): Promise<void> {
         headers: { cookie: ownerCookie },
       })
       assert.equal(permanentDeleteResponse.statusCode, 204)
-      const cascadeResult = await database.pool.query<{ count: string }>(
+      const cascadeResult = await database.queryRows<{ count: string }>(
         `select (
-           (select count(*) from document_members where document_id = $1) +
-           (select count(*) from document_shares where document_id = $1) +
-           (select count(*) from yjs_document_snapshots where document_id = $1) +
-           (select count(*) from yjs_document_updates where document_id = $1) +
-           (select count(*) from documents where id = $1)
-         )::text as count`,
-        [apiDocument.id],
+           (select count(*) from document_members where document_id = ?) +
+           (select count(*) from document_shares where document_id = ?) +
+           (select count(*) from yjs_document_snapshots where document_id = ?) +
+           (select count(*) from yjs_document_updates where document_id = ?) +
+           (select count(*) from documents where id = ?)
+         ) as count`,
+        Array(5).fill(apiDocument.id),
       )
-      assert.equal(cascadeResult.rows[0]?.count, '0')
+      assert.equal(Number(cascadeResult[0]?.count), 0)
 
       const repeatedPermanentDelete = await apiServer.inject({
         method: 'DELETE',
@@ -448,13 +449,12 @@ async function verify(): Promise<void> {
   } finally {
     try {
       if (userIds.length > 0) {
-        await database.pool.query(
-          'delete from documents where owner_id = any($1::uuid[])',
-          [userIds],
-        )
-        await database.pool.query('delete from users where id = any($1::uuid[])', [
+        const placeholders = userIds.map(() => '?').join(', ')
+        await database.execute(
+          `delete from documents where owner_id in (${placeholders})`,
           userIds,
-        ])
+        )
+        await database.execute(`delete from users where id in (${placeholders})`, userIds)
       }
     } finally {
       await database.close()

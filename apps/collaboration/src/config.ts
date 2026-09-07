@@ -18,7 +18,7 @@ export const DEFAULT_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES = 1024
 export type CollaborationPersistenceMode =
   | 'memory'
   | 'leveldb'
-  | 'postgres'
+  | 'mysql'
 
 export function parseCollaborationPersistenceMode(
   configuredMode: string | undefined,
@@ -30,9 +30,9 @@ export function parseCollaborationPersistenceMode(
 
   const mode = configuredMode.trim().toLowerCase()
 
-  if (mode !== 'memory' && mode !== 'leveldb' && mode !== 'postgres') {
+  if (mode !== 'memory' && mode !== 'leveldb' && mode !== 'mysql') {
     throw new TypeError(
-      'COLLABORATION_PERSISTENCE must be memory, leveldb, or postgres.',
+      'COLLABORATION_PERSISTENCE must be memory, leveldb, or mysql.',
     )
   }
 

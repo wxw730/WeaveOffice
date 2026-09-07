@@ -1,8 +1,10 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 
-import type { PoolClient, QueryResult, QueryResultRow } from 'pg'
-
-import type { AppDatabase } from '@weaveoffice/database'
+import type {
+  AppDatabase,
+  DatabaseConnection,
+  DatabaseExecutor,
+} from '@weaveoffice/database'
 import {
   hashDocumentShareToken,
   isValidDocumentShareToken,
@@ -33,14 +35,7 @@ interface AccessRow extends UserRow {
   type: DocumentAccess['document']['type']
 }
 
-interface Queryable {
-  query<T extends QueryResultRow>(
-    query: string,
-    values?: unknown[],
-  ): Promise<QueryResult<T>>
-}
-
-export interface PostgresAuthenticationServiceOptions {
+export interface MySqlAuthenticationServiceOptions {
   sessionTtlMs?: number
 }
 
@@ -69,38 +64,38 @@ function isUniqueViolation(error: unknown): boolean {
     typeof error === 'object' &&
     error !== null &&
     'code' in error &&
-    error.code === '23505'
+    error.code === 'ER_DUP_ENTRY'
   )
 }
 
-async function rollbackQuietly(client: PoolClient): Promise<void> {
+async function rollbackQuietly(connection: DatabaseConnection): Promise<void> {
   try {
-    await client.query('rollback')
+    await connection.rollback()
   } catch {
     // Preserve the original transaction error.
   }
 }
 
 async function insertSession(
-  queryable: Queryable,
+  executor: DatabaseExecutor,
   user: AuthenticatedUser,
   sessionTtlMs: number,
 ): Promise<AuthenticationGrant> {
   const token = createSessionToken()
   const expiresAt = new Date(Date.now() + sessionTtlMs)
 
-  await queryable.query(
-    `insert into sessions (user_id, token_hash, expires_at)
-     values ($1, $2, $3)`,
-    [user.id, hashSessionToken(token), expiresAt],
+  await executor.execute(
+    `insert into sessions (id, user_id, token_hash, expires_at)
+     values (?, ?, ?, ?)`,
+    [randomUUID(), user.id, hashSessionToken(token), expiresAt],
   )
 
   return { expiresAt, token, user }
 }
 
-export function createPostgresAuthenticationService(
+export function createMySqlAuthenticationService(
   database: AppDatabase,
-  options: PostgresAuthenticationServiceOptions = {},
+  options: MySqlAuthenticationServiceOptions = {},
 ): AuthenticationService {
   const sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS
 
@@ -116,32 +111,26 @@ export function createPostgresAuthenticationService(
         throw new TypeError('displayName must contain a non-whitespace character.')
       }
 
-      const client = await database.pool.connect()
+      const connection = await database.getConnection()
       const passwordHash = await hashPassword(input.password)
+      const user: AuthenticatedUser = {
+        id: randomUUID(),
+        displayName,
+        email: normalizeEmail(input.email),
+      }
 
       try {
-        await client.query('begin')
-        const result = await client.query<UserRow>(
-          `insert into users (email, display_name, password_hash)
-           values ($1, $2, $3)
-           returning id, email, display_name, password_hash`,
-          [normalizeEmail(input.email), displayName, passwordHash],
+        await connection.beginTransaction()
+        await connection.execute(
+          `insert into users (id, email, display_name, password_hash)
+           values (?, ?, ?, ?)`,
+          [user.id, user.email, user.displayName, passwordHash],
         )
-        const row = result.rows[0]
-
-        if (!row) {
-          throw new Error('Failed to create the registered user.')
-        }
-
-        const grant = await insertSession(
-          client,
-          toAuthenticatedUser(row),
-          sessionTtlMs,
-        )
-        await client.query('commit')
+        const grant = await insertSession(connection, user, sessionTtlMs)
+        await connection.commit()
         return grant
       } catch (error) {
-        await rollbackQuietly(client)
+        await rollbackQuietly(connection)
 
         if (isUniqueViolation(error)) {
           throw new AuthEmailAlreadyRegisteredError()
@@ -149,18 +138,18 @@ export function createPostgresAuthenticationService(
 
         throw error
       } finally {
-        client.release()
+        connection.release()
       }
     },
 
     async login(email, password) {
-      const result = await database.pool.query<UserRow>(
+      const rows = await database.queryRows<UserRow>(
         `select id, email, display_name, password_hash
          from users
-         where email = $1`,
+         where email = ?`,
         [normalizeEmail(email)],
       )
-      const row = result.rows[0]
+      const row = rows[0]
       const passwordMatches = await verifyPassword(
         password,
         row?.password_hash ?? '',
@@ -170,40 +159,48 @@ export function createPostgresAuthenticationService(
         return null
       }
 
-      return insertSession(database.pool, toAuthenticatedUser(row), sessionTtlMs)
+      return insertSession(database, toAuthenticatedUser(row), sessionTtlMs)
     },
 
     async authenticate(token) {
-      const result = await database.pool.query<UserRow>(
-        `update sessions s
-         set last_seen_at = now()
-         from users u
-         where s.user_id = u.id
-           and s.token_hash = $1
-           and s.expires_at > now()
-         returning u.id, u.email, u.display_name, u.password_hash`,
-        [hashSessionToken(token)],
+      const tokenHash = hashSessionToken(token)
+      const updated = await database.execute(
+        `update sessions
+         set last_seen_at = utc_timestamp(3)
+         where token_hash = ? and expires_at > utc_timestamp(3)`,
+        [tokenHash],
       )
-      const row = result.rows[0]
 
-      return row ? toAuthenticatedUser(row) : null
+      if (updated.affectedRows === 0) {
+        return null
+      }
+
+      const rows = await database.queryRows<UserRow>(
+        `select u.id, u.email, u.display_name, u.password_hash
+         from sessions s
+         join users u on u.id = s.user_id
+         where s.token_hash = ? and s.expires_at > utc_timestamp(3)`,
+        [tokenHash],
+      )
+      return rows[0] ? toAuthenticatedUser(rows[0]) : null
     },
 
     async authorizeDocument(token, collaborationKey, shareToken) {
-      const memberResult = await database.pool.query<AccessRow>(
+      const tokenHash = hashSessionToken(token)
+      const memberRows = await database.queryRows<AccessRow>(
         `select u.id, u.email, u.display_name, u.password_hash, m.role,
                 d.id as document_id, d.title, d.type
          from sessions s
          join users u on u.id = s.user_id
          join document_members m on m.user_id = u.id
          join documents d on d.id = m.document_id
-         where s.token_hash = $1
-           and s.expires_at > now()
-           and d.collaboration_key = $2
+         where s.token_hash = ?
+           and s.expires_at > utc_timestamp(3)
+           and d.collaboration_key = ?
            and d.status = 'active'`,
-        [hashSessionToken(token), collaborationKey],
+        [tokenHash, collaborationKey],
       )
-      const memberRow = memberResult.rows[0]
+      const memberRow = memberRows[0]
 
       if (memberRow) {
         return {
@@ -221,27 +218,23 @@ export function createPostgresAuthenticationService(
         return null
       }
 
-      const shareResult = await database.pool.query<AccessRow>(
-        `select u.id, u.email, u.display_name, u.password_hash, s.role,
+      const shareRows = await database.queryRows<AccessRow>(
+        `select u.id, u.email, u.display_name, u.password_hash, ds.role,
                 d.id as document_id, d.title, d.type
          from sessions session
          join users u on u.id = session.user_id
-         join documents d on d.collaboration_key = $2
-         join document_shares s on s.document_id = d.id
-         where session.token_hash = $1
-           and session.expires_at > now()
-           and s.token_hash = $3
-           and s.revoked_at is null
-           and s.password_hash is null
-           and (s.expires_at is null or s.expires_at > now())
+         join documents d on d.collaboration_key = ?
+         join document_shares ds on ds.document_id = d.id
+         where session.token_hash = ?
+           and session.expires_at > utc_timestamp(3)
+           and ds.token_hash = ?
+           and ds.revoked_at is null
+           and ds.password_hash is null
+           and (ds.expires_at is null or ds.expires_at > utc_timestamp(3))
            and d.status = 'active'`,
-        [
-          hashSessionToken(token),
-          collaborationKey,
-          hashDocumentShareToken(shareToken),
-        ],
+        [collaborationKey, tokenHash, hashDocumentShareToken(shareToken)],
       )
-      const shareRow = shareResult.rows[0]
+      const shareRow = shareRows[0]
 
       return shareRow
         ? {
@@ -257,7 +250,7 @@ export function createPostgresAuthenticationService(
     },
 
     async logout(token) {
-      await database.pool.query('delete from sessions where token_hash = $1', [
+      await database.execute('delete from sessions where token_hash = ?', [
         hashSessionToken(token),
       ])
     },

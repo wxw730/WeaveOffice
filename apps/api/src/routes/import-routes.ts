@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import type { ApiReply, ApiRequest, ApiServer } from './api-server.js'
 
 import {
   readSessionToken,
@@ -127,14 +127,14 @@ const documentImportResponseSchema = {
 } as const
 
 async function authenticateRequest(
-  request: FastifyRequest,
+  request: ApiRequest,
   authentication: AuthenticationService,
 ): Promise<AuthenticatedUser | null> {
   const token = readSessionToken(request.headers.cookie)
   return token ? authentication.authenticate(token) : null
 }
 
-function sendAuthenticationRequired(reply: FastifyReply) {
+function sendAuthenticationRequired(reply: ApiReply) {
   return reply.code(401).send({
     error: {
       code: 'AUTHENTICATION_REQUIRED',
@@ -144,7 +144,7 @@ function sendAuthenticationRequired(reply: FastifyReply) {
 }
 
 function sendDocumentImportError(
-  reply: FastifyReply,
+  reply: ApiReply,
   error: DocumentImportError,
 ) {
   const status =
@@ -158,7 +158,7 @@ function sendDocumentImportError(
   })
 }
 
-function sendImportError(reply: FastifyReply, error: SpreadsheetImportError) {
+function sendImportError(reply: ApiReply, error: SpreadsheetImportError) {
   const status =
     error.code === 'XLSX_FILE_TOO_LARGE' ||
     error.code === 'XLSX_WORKBOOK_TOO_LARGE'
@@ -178,7 +178,7 @@ export interface RegisterImportRoutesOptions {
 }
 
 export function registerImportRoutes(
-  server: FastifyInstance,
+  server: ApiServer,
   options: RegisterImportRoutesOptions,
 ): void {
   const {

@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import type { ApiReply, ApiRequest, ApiServer } from './api-server.js'
 
 import {
   readSessionToken,
@@ -107,7 +107,7 @@ const resolvedShareResponseSchema = {
   },
 } as const
 
-function sendAuthenticationRequired(reply: FastifyReply) {
+function sendAuthenticationRequired(reply: ApiReply) {
   return reply.code(401).send({
     error: {
       code: 'AUTHENTICATION_REQUIRED',
@@ -116,7 +116,7 @@ function sendAuthenticationRequired(reply: FastifyReply) {
   })
 }
 
-function sendShareError(reply: FastifyReply, error: DocumentShareError) {
+function sendShareError(reply: ApiReply, error: DocumentShareError) {
   const statusCode =
     error.code === 'DOCUMENT_SHARE_NOT_FOUND'
       ? 404
@@ -130,7 +130,7 @@ function sendShareError(reply: FastifyReply, error: DocumentShareError) {
 }
 
 async function authenticateRequest(
-  request: FastifyRequest,
+  request: ApiRequest,
   authentication: AuthenticationService,
 ): Promise<AuthenticatedUser | null> {
   const token = readSessionToken(request.headers.cookie)
@@ -144,7 +144,7 @@ export interface RegisterShareRoutesOptions {
 }
 
 export function registerShareRoutes(
-  server: FastifyInstance,
+  server: ApiServer,
   options: RegisterShareRoutesOptions,
 ): void {
   const { authentication, shares } = options

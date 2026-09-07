@@ -1,14 +1,14 @@
 import { pathToFileURL } from 'node:url'
 
-import { createPostgresAuthenticationService } from '@weaveoffice/auth'
-import { createPostgresCollaborationPersistence } from '@weaveoffice/collaboration-core'
+import { createMySqlAuthenticationService } from '@weaveoffice/auth'
+import { createMySqlCollaborationPersistence } from '@weaveoffice/collaboration-core'
 import {
-  createPostgresDatabase,
+  createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
-import { createPostgresDocumentService } from '@weaveoffice/documents'
+import { createMySqlDocumentService } from '@weaveoffice/documents'
 import { createDocxImporter } from '@weaveoffice/document-import'
-import { createPostgresDocumentShareService } from '@weaveoffice/sharing'
+import { createMySqlDocumentShareService } from '@weaveoffice/sharing'
 import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import { createSpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
 
@@ -17,14 +17,14 @@ import { createApiServer } from './routes/index.js'
 
 async function startFromCommandLine(): Promise<void> {
   const config = readApiServerRuntimeConfig()
-  const database = createPostgresDatabase(readDatabaseConfig())
-  const authentication = createPostgresAuthenticationService(database)
-  const documents = createPostgresDocumentService(database)
+  const database = createMySqlDatabase(readDatabaseConfig())
+  const authentication = createMySqlAuthenticationService(database)
+  const documents = createMySqlDocumentService(database)
   const documentImporter = createDocxImporter()
-  const shares = createPostgresDocumentShareService(database)
+  const shares = createMySqlDocumentShareService(database)
   const spreadsheetImporter = createSpreadsheetImporter()
   const spreadsheetExporter = createSpreadsheetExporter(
-    createPostgresCollaborationPersistence(database, {
+    createMySqlCollaborationPersistence(database, {
       closeDatabaseOnClose: false,
     }),
   )

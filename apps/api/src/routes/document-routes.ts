@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import type { ApiReply, ApiRequest, ApiServer } from './api-server.js'
 
 import {
   readSessionToken,
@@ -154,7 +154,7 @@ const titleSchema = {
   pattern: '.*\\S.*',
 } as const
 
-function sendAuthenticationRequired(reply: FastifyReply) {
+function sendAuthenticationRequired(reply: ApiReply) {
   return reply.code(401).send({
     error: {
       code: 'AUTHENTICATION_REQUIRED',
@@ -163,7 +163,7 @@ function sendAuthenticationRequired(reply: FastifyReply) {
   })
 }
 
-function sendDocumentMemberError(reply: FastifyReply, error: DocumentMemberError) {
+function sendDocumentMemberError(reply: ApiReply, error: DocumentMemberError) {
   const statusCode =
     error.code === 'DOCUMENT_USER_NOT_FOUND' ||
     error.code === 'DOCUMENT_MEMBER_NOT_FOUND'
@@ -183,7 +183,7 @@ function sendDocumentMemberError(reply: FastifyReply, error: DocumentMemberError
 }
 
 async function authenticateRequest(
-  request: FastifyRequest,
+  request: ApiRequest,
   authentication: AuthenticationService,
 ): Promise<AuthenticatedUser | null> {
   const token = readSessionToken(request.headers.cookie)
@@ -197,7 +197,7 @@ export interface RegisterDocumentRoutesOptions {
 }
 
 export function registerDocumentRoutes(
-  server: FastifyInstance,
+  server: ApiServer,
   options: RegisterDocumentRoutesOptions,
 ): void {
   const { authentication, documents } = options

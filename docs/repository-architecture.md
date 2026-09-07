@@ -12,20 +12,20 @@
 | 目录 | 进程 | 职责 | 默认端口 |
 | --- | --- | --- | --- |
 | `apps/web` | Vite 开发服务；生产为静态文件 | Vue、Univer、Yjs 客户端和产品界面 | 5173 |
-| `apps/api` | Node.js / Fastify | 登录、文档、成员、后续分享上传统计 | 3000 |
+| `apps/api` | Node.js / Express | 登录、文档、成员、后续分享上传统计 | 3000 |
 | `apps/collaboration` | Node.js / WebSocket | Y.Doc 房间、Awareness、实时同步和持久化 | 1234 |
 
-本地 PostgreSQL 默认使用 5432，它是三个应用依赖的基础设施，不属于应用源码目录。
+本地 MySQL 8 默认使用 3306，它是三个应用依赖的基础设施，不属于应用源码目录。
 
 ## 共享包
 
 | 目录 | 责任 |
 | --- | --- |
 | `packages/auth` | 密码、会话、用户和文档授权 |
-| `packages/database` | PostgreSQL 连接、Drizzle Schema 和迁移 |
+| `packages/database` | MySQL 8 连接、原生 SQL 迁移和轻量迁移器 |
 | `packages/documents` | 文档、回收站、成员角色和所有权转让 |
-| `packages/sharing` | 分享令牌、角色、有效期和 PostgreSQL 分享领域服务 |
-| `packages/collaboration-core` | 持久化接口、LevelDB/PostgreSQL 适配器和房间生命周期 |
+| `packages/sharing` | 分享令牌、角色、有效期和 MySQL 分享领域服务 |
+| `packages/collaboration-core` | 持久化接口、LevelDB/MySQL 适配器和房间生命周期 |
 | `packages/spreadsheet-import` | XLSX 解析、Univer 工作簿转换和初始 Yjs 更新编码 |
 | `packages/spreadsheet-export` | 当前 Yjs Schema 解码、Univer 工作簿恢复和 XLSX 生成 |
 | `packages/document-import` | DOCX 校验与 OOXML 解析、Word 数据构建和初始 Yjs 更新编码 |

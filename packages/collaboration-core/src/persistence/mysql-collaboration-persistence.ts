@@ -1,7 +1,9 @@
-import type { PoolClient } from 'pg'
 import * as Y from 'yjs'
 
-import type { AppDatabase } from '@weaveoffice/database'
+import type {
+  AppDatabase,
+  DatabaseConnection,
+} from '@weaveoffice/database'
 import {
   CollaborationDocumentNotFoundError,
   type CollaborationPersistence,
@@ -9,65 +11,65 @@ import {
 
 interface DocumentRow {
   id: string
-  sequence: string
+  sequence: number | string
 }
 
 interface PersistedUpdateRow {
-  sequence: string
+  sequence: number | string
   update: Buffer
 }
 
 interface PersistedSnapshotRow {
-  sequence: string
+  sequence: number | string
   snapshot: Buffer
 }
 
-export interface PostgresCollaborationPersistenceOptions {
+export interface MySqlCollaborationPersistenceOptions {
   closeDatabaseOnClose?: boolean
 }
 
-function parseSequence(value: string): number {
+function parseSequence(value: number | string): number {
   const sequence = Number(value)
 
   if (!Number.isSafeInteger(sequence) || sequence < 0) {
-    throw new Error(`Invalid collaboration sequence stored in PostgreSQL: ${value}`)
+    throw new Error(`Invalid collaboration sequence stored in MySQL: ${value}`)
   }
 
   return sequence
 }
 
-async function rollbackQuietly(client: PoolClient): Promise<void> {
+async function rollbackQuietly(connection: DatabaseConnection): Promise<void> {
   try {
-    await client.query('rollback')
+    await connection.rollback()
   } catch {
     // Preserve the original transaction error.
   }
 }
 
-export function createPostgresCollaborationPersistence(
+export function createMySqlCollaborationPersistence(
   database: AppDatabase,
-  options: PostgresCollaborationPersistenceOptions = {},
+  options: MySqlCollaborationPersistenceOptions = {},
 ): CollaborationPersistence {
   let closed = false
 
   const assertOpen = (): void => {
     if (closed) {
-      throw new Error('PostgreSQL collaboration persistence is already closed.')
+      throw new Error('MySQL collaboration persistence is already closed.')
     }
   }
 
   const findLockedDocument = async (
-    client: PoolClient,
+    connection: DatabaseConnection,
     documentId: string,
   ): Promise<DocumentRow> => {
-    const result = await client.query<DocumentRow>(
-      `select id, collaboration_sequence::text as sequence
+    const rows = await connection.queryRows<DocumentRow>(
+      `select id, collaboration_sequence as sequence
        from documents
-       where collaboration_key = $1
+       where collaboration_key = ?
        for update`,
       [documentId],
     )
-    const document = result.rows[0]
+    const document = rows[0]
 
     if (!document) {
       throw new CollaborationDocumentNotFoundError(documentId)
@@ -79,42 +81,45 @@ export function createPostgresCollaborationPersistence(
   return {
     async load(documentId) {
       assertOpen()
-      const client = await database.pool.connect()
+      const connection = await database.getConnection()
 
       try {
-        await client.query('begin isolation level repeatable read read only')
-        const documentResult = await client.query<DocumentRow>(
-          `select id, collaboration_sequence::text as sequence
+        await connection.execute(
+          'set transaction isolation level repeatable read',
+        )
+        await connection.beginTransaction()
+        const documentRows = await connection.queryRows<DocumentRow>(
+          `select id, collaboration_sequence as sequence
            from documents
-           where collaboration_key = $1`,
+           where collaboration_key = ?`,
           [documentId],
         )
-        const document = documentResult.rows[0]
+        const document = documentRows[0]
 
         if (!document) {
           throw new CollaborationDocumentNotFoundError(documentId)
         }
 
-        const snapshotResult = await client.query<PersistedSnapshotRow>(
-          `select sequence::text as sequence, snapshot
+        const snapshotRows = await connection.queryRows<PersistedSnapshotRow>(
+          `select sequence, snapshot
            from yjs_document_snapshots
-           where document_id = $1
+           where document_id = ?
            order by sequence desc
            limit 1`,
           [document.id],
         )
-        const snapshot = snapshotResult.rows[0]
+        const snapshot = snapshotRows[0]
         const snapshotSequence = snapshot ? parseSequence(snapshot.sequence) : -1
-        const updateResult = await client.query<PersistedUpdateRow>(
-          `select sequence::text as sequence, update
+        const updateRows = await connection.queryRows<PersistedUpdateRow>(
+          `select sequence, \`update\` as \`update\`
            from yjs_document_updates
-           where document_id = $1 and sequence > $2
+           where document_id = ? and sequence > ?
            order by sequence`,
           [document.id, snapshotSequence],
         )
 
-        if (!snapshot && updateResult.rows.length === 0) {
-          await client.query('commit')
+        if (!snapshot && updateRows.length === 0) {
+          await connection.commit()
           return null
         }
 
@@ -125,86 +130,79 @@ export function createPostgresCollaborationPersistence(
             Y.applyUpdate(yDocument, snapshot.snapshot)
           }
 
-          for (const persistedUpdate of updateResult.rows) {
+          for (const persistedUpdate of updateRows) {
             parseSequence(persistedUpdate.sequence)
             Y.applyUpdate(yDocument, persistedUpdate.update)
           }
 
           const mergedUpdate = Y.encodeStateAsUpdate(yDocument)
-          await client.query('commit')
+          await connection.commit()
           return mergedUpdate
         } finally {
           yDocument.destroy()
         }
       } catch (error) {
-        await rollbackQuietly(client)
+        await rollbackQuietly(connection)
         throw error
       } finally {
-        client.release()
+        connection.release()
       }
     },
 
     async save(documentId, update) {
       assertOpen()
-      const client = await database.pool.connect()
+      const connection = await database.getConnection()
 
       try {
-        await client.query('begin')
-        const documentResult = await client.query<DocumentRow>(
+        await connection.beginTransaction()
+        const document = await findLockedDocument(connection, documentId)
+        const sequence = parseSequence(document.sequence) + 1
+        await connection.execute(
           `update documents
-           set collaboration_sequence = collaboration_sequence + 1,
-               updated_at = now()
-           where collaboration_key = $1
-           returning id, collaboration_sequence::text as sequence`,
-          [documentId],
+           set collaboration_sequence = ?, updated_at = utc_timestamp(3)
+           where id = ?`,
+          [sequence, document.id],
         )
-        const document = documentResult.rows[0]
-
-        if (!document) {
-          throw new CollaborationDocumentNotFoundError(documentId)
-        }
-
-        const sequence = parseSequence(document.sequence)
-        await client.query(
-          `insert into yjs_document_updates (document_id, sequence, update)
-           values ($1, $2, $3)`,
+        await connection.execute(
+          `insert into yjs_document_updates (document_id, sequence, \`update\`)
+           values (?, ?, ?)`,
           [document.id, sequence, Buffer.from(update)],
         )
-        await client.query('commit')
+        await connection.commit()
       } catch (error) {
-        await rollbackQuietly(client)
+        await rollbackQuietly(connection)
         throw error
       } finally {
-        client.release()
+        connection.release()
       }
     },
 
     async compact(documentId) {
       assertOpen()
-      const client = await database.pool.connect()
+      const connection = await database.getConnection()
 
       try {
-        await client.query('begin')
-        const document = await findLockedDocument(client, documentId)
+        await connection.beginTransaction()
+        const document = await findLockedDocument(connection, documentId)
         const currentSequence = parseSequence(document.sequence)
-        const snapshotResult = await client.query<PersistedSnapshotRow>(
-          `select sequence::text as sequence, snapshot
+        const snapshotRows = await connection.queryRows<PersistedSnapshotRow>(
+          `select sequence, snapshot
            from yjs_document_snapshots
-           where document_id = $1
+           where document_id = ?
            order by sequence desc
            limit 1`,
           [document.id],
         )
-        const previousSnapshot = snapshotResult.rows[0]
+        const previousSnapshot = snapshotRows[0]
         const previousSequence = previousSnapshot
           ? parseSequence(previousSnapshot.sequence)
           : -1
-        const updateResult = await client.query<PersistedUpdateRow>(
-          `select sequence::text as sequence, update
+        const updateRows = await connection.queryRows<PersistedUpdateRow>(
+          `select sequence, \`update\` as \`update\`
            from yjs_document_updates
-           where document_id = $1
-             and sequence > $2
-             and sequence <= $3
+           where document_id = ?
+             and sequence > ?
+             and sequence <= ?
            order by sequence`,
           [document.id, previousSequence, currentSequence],
         )
@@ -215,18 +213,17 @@ export function createPostgresCollaborationPersistence(
             Y.applyUpdate(yDocument, previousSnapshot.snapshot)
           }
 
-          for (const persistedUpdate of updateResult.rows) {
+          for (const persistedUpdate of updateRows) {
             parseSequence(persistedUpdate.sequence)
             Y.applyUpdate(yDocument, persistedUpdate.update)
           }
 
-          await client.query(
+          await connection.execute(
             `insert into yjs_document_snapshots
                (document_id, sequence, snapshot, state_vector)
-             values ($1, $2, $3, $4)
-             on conflict (document_id, sequence)
-             do update set snapshot = excluded.snapshot,
-                           state_vector = excluded.state_vector`,
+             values (?, ?, ?, ?)
+             on duplicate key update snapshot = values(snapshot),
+                                     state_vector = values(state_vector)`,
             [
               document.id,
               currentSequence,
@@ -238,22 +235,22 @@ export function createPostgresCollaborationPersistence(
           yDocument.destroy()
         }
 
-        await client.query(
+        await connection.execute(
           `delete from yjs_document_updates
-           where document_id = $1 and sequence <= $2`,
+           where document_id = ? and sequence <= ?`,
           [document.id, currentSequence],
         )
-        await client.query(
+        await connection.execute(
           `delete from yjs_document_snapshots
-           where document_id = $1 and sequence < $2`,
+           where document_id = ? and sequence < ?`,
           [document.id, currentSequence],
         )
-        await client.query('commit')
+        await connection.commit()
       } catch (error) {
-        await rollbackQuietly(client)
+        await rollbackQuietly(connection)
         throw error
       } finally {
-        client.release()
+        connection.release()
       }
     },
 

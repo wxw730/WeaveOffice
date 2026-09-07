@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import type { ApiReply, ApiRequest, ApiServer } from './api-server.js'
 
 import {
   AuthEmailAlreadyRegisteredError,
@@ -105,7 +105,7 @@ const registerBodySchema = {
   },
 } as const
 
-function sendAuthenticationRequired(reply: FastifyReply) {
+function sendAuthenticationRequired(reply: ApiReply) {
   return reply.code(401).send({
     error: {
       code: 'AUTHENTICATION_REQUIRED',
@@ -115,7 +115,7 @@ function sendAuthenticationRequired(reply: FastifyReply) {
 }
 
 function setSessionCookie(
-  reply: FastifyReply,
+  reply: ApiReply,
   grant: { expiresAt: Date; token: string },
   secureCookies: boolean,
 ): void {
@@ -126,7 +126,7 @@ function setSessionCookie(
 }
 
 async function authenticateRequest(
-  request: FastifyRequest,
+  request: ApiRequest,
   authentication: AuthenticationService,
 ): Promise<AuthenticatedUser | null> {
   const token = readSessionToken(request.headers.cookie)
@@ -140,7 +140,7 @@ export interface RegisterAuthRoutesOptions {
 }
 
 export function registerAuthRoutes(
-  server: FastifyInstance,
+  server: ApiServer,
   options: RegisterAuthRoutesOptions,
 ): void {
   const { authentication, secureCookies } = options
