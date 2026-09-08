@@ -16,6 +16,7 @@ import {
 } from '../features/auth'
 import type { CollaborationAwarenessSnapshot } from '../features/collaborative-sheet/collaboration'
 import CollaborationPresenceBar from '../features/collaborative-sheet/components/CollaborationPresenceBar.vue'
+import { exportDocxDocument } from '../features/documents'
 import {
   toErrorPresentation,
   type ErrorPresentation,
@@ -34,6 +35,7 @@ const access = ref<DocumentAccess | null>(null)
 const loading = ref(true)
 const errorPresentation = ref<ErrorPresentation | null>(null)
 const errorMessage = useErrorMessage()
+const exporting = ref(false)
 const awarenessSnapshot = ref<CollaborationAwarenessSnapshot>({
   connections: [],
   connectionStatus: 'connecting',
@@ -97,6 +99,35 @@ async function handleLogout(): Promise<void> {
   await router.replace('/login')
 }
 
+async function handleExport(): Promise<void> {
+  if (exporting.value || !access.value) return
+  exporting.value = true
+  errorMessage.close()
+
+  try {
+    const file = await exportDocxDocument(
+      documentId.value,
+      access.value.document.title,
+      shareToken.value,
+    )
+    const url = URL.createObjectURL(file.blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = file.fileName
+    document.body.append(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  } catch (error) {
+    errorMessage.show(toErrorPresentation(error, {
+      title: '导出失败',
+      message: '暂时无法生成 DOCX 文件，请稍后重试。',
+    }))
+  } finally {
+    exporting.value = false
+  }
+}
+
 watch([documentId, shareToken], () => void loadDocument(), { immediate: true })
 onBeforeUnmount(() => {
   requestSequence += 1
@@ -118,6 +149,16 @@ onBeforeUnmount(() => {
         :snapshot="awarenessSnapshot"
       />
       <span class="document-page__user">{{ currentUser?.displayName }}</span>
+      <el-button
+        v-if="access"
+        type="primary"
+        size="small"
+        :loading="exporting"
+        :disabled="exporting"
+        @click="handleExport"
+      >
+        {{ exporting ? '导出中…' : '导出 DOCX' }}
+      </el-button>
       <el-button size="small" @click="handleLogout">退出</el-button>
     </header>
 

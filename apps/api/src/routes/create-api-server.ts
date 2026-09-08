@@ -1,5 +1,6 @@
 import type { AuthenticationService } from '@weaveoffice/auth'
 import type { DocumentService } from '@weaveoffice/documents'
+import type { DocumentExporter } from '@weaveoffice/document-export'
 import type { DocumentImporter } from '@weaveoffice/document-import'
 import type { DocumentShareService } from '@weaveoffice/sharing'
 import type { SpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
@@ -61,6 +62,7 @@ export interface CreateApiServerOptions {
   database?: ApiDatabaseDependency
   documents?: DocumentService
   documentImporter?: DocumentImporter
+  documentExporter?: DocumentExporter
   shares?: DocumentShareService
   spreadsheetImporter?: SpreadsheetImporter
   spreadsheetExporter?: SpreadsheetExporter
@@ -166,10 +168,11 @@ export function createApiServer(
       })
     }
 
-    if (options.spreadsheetExporter) {
+    if (options.spreadsheetExporter || options.documentExporter) {
       registerExportRoutes(server, {
         authentication: options.authentication,
-        exporter: options.spreadsheetExporter,
+        documentExporter: options.documentExporter,
+        spreadsheetExporter: options.spreadsheetExporter,
       })
     }
   }

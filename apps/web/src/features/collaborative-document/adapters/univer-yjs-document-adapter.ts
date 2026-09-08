@@ -460,6 +460,11 @@ export class UniverYjsDocumentAdapter {
         targetSnapshot.lists ?? {},
       )
       appendReplacement(
+        ['documentStyle'],
+        updatedSnapshot.documentStyle,
+        targetSnapshot.documentStyle,
+      )
+      appendReplacement(
         ['tableSource'],
         updatedSnapshot.tableSource ?? {},
         targetSnapshot.tableSource ?? {},

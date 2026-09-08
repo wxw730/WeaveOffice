@@ -11,6 +11,7 @@ import {
   createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
+import { createDocxImporter } from '@weaveoffice/document-import'
 import { createDocxFixture } from '../packages/document-import/test/docx-fixture'
 
 test.skip(
@@ -1240,6 +1241,28 @@ test('imports DOCX into the collaborative Word model and survives refresh', asyn
       ),
     )
     .toBe(true)
+
+  const downloadPromise = page.waitForEvent('download')
+  const exportButton = page.getByRole('button', { name: '导出 DOCX' })
+  await expect(exportButton).toHaveClass(/el-button/u)
+  await exportButton.click()
+  const download = await downloadPromise
+  expect(download.suggestedFilename()).toBe(`${docxImportTitle}.docx`)
+  const downloadStream = await download.createReadStream()
+  if (!downloadStream) {
+    throw new Error('The exported DOCX download stream is unavailable.')
+  }
+  const chunks: Buffer[] = []
+  for await (const chunk of downloadStream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+  }
+  const exportedDocument = await createDocxImporter().importDocx(
+    Buffer.concat(chunks),
+    { fileName: '浏览器导出.docx' },
+  )
+  expect(exportedDocument.document.body?.dataStream).toContain('导入标题')
+  expect(exportedDocument.stats.tableCount).toBe(1)
+  expect(exportedDocument.stats.imageCount).toBe(1)
 
   await page.getByRole('link', { name: '首页' }).click()
   const importedWordDocument = page.locator('.document-card').filter({

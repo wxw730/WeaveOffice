@@ -17,6 +17,7 @@ import {
   DOCUMENT_CONTENT_KEY,
   DOCUMENT_CUSTOM_BLOCK_ATTRIBUTE as CUSTOM_BLOCK_ATTRIBUTE,
   DOCUMENT_CUSTOM_BLOCK_TOKEN as CUSTOM_BLOCK_TOKEN,
+  DOCUMENT_DOCUMENT_STYLE_KEY,
   DOCUMENT_DRAWING_FIELD_PREFIX as DRAWING_FIELD_PREFIX,
   DOCUMENT_DRAWING_ORDER_KEY,
   DOCUMENT_DRAWINGS_KEY,
@@ -783,6 +784,14 @@ export function createLocalCollaborativeDocument(
       if (properties.get(DOCUMENT_LISTS_KEY) !== serializedLists) {
         properties.set(DOCUMENT_LISTS_KEY, serializedLists)
       }
+      const serializedDocumentStyle = JSON.stringify(
+        normalizeJsonValue(documentData.documentStyle),
+      )
+      if (
+        properties.get(DOCUMENT_DOCUMENT_STYLE_KEY) !== serializedDocumentStyle
+      ) {
+        properties.set(DOCUMENT_DOCUMENT_STYLE_KEY, serializedDocumentStyle)
+      }
       reconcileTables(tables, documentData.tableSource ?? {})
       reconcileDrawings(drawings, documentData.drawings ?? {})
       reconcileDrawingOrder(
@@ -825,9 +834,14 @@ export function createLocalCollaborativeDocument(
     toDocumentData(initialDocument) {
       const serializedLists = properties.get(DOCUMENT_LISTS_KEY)
       const parsedLists = parseAttribute<DocumentLists>(serializedLists)
+      const parsedDocumentStyle = parseAttribute<IDocumentData['documentStyle']>(
+        properties.get(DOCUMENT_DOCUMENT_STYLE_KEY),
+      )
 
       return {
         ...structuredClone(initialDocument),
+        documentStyle:
+          parsedDocumentStyle ?? structuredClone(initialDocument.documentStyle),
         body: createBody(content),
         lists: parsedLists ?? {},
         tableSource: readTables(tables),

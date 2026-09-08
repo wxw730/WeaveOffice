@@ -14,6 +14,7 @@ export const DOCUMENT_DRAWING_ORDER_KEY = 'documentDrawingOrder'
 export const DOCUMENT_SCHEMA_VERSION_KEY = 'schemaVersion'
 export const DOCUMENT_KIND_KEY = 'kind'
 export const DOCUMENT_LISTS_KEY = 'lists'
+export const DOCUMENT_DOCUMENT_STYLE_KEY = 'documentStyle'
 
 export const DOCUMENT_INLINE_RUN_ATTRIBUTE = 'weave:inline-run'
 export const DOCUMENT_PARAGRAPH_ATTRIBUTE = 'weave:paragraph'

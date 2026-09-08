@@ -13,6 +13,7 @@ import {
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createMySqlDocumentService } from '@weaveoffice/documents'
+import { createDocumentExporter } from '@weaveoffice/document-export'
 import {
   createDocxImporter,
   DOCX_MIME_TYPE,
@@ -53,6 +54,7 @@ async function verify(): Promise<void> {
     authentication,
     documents,
     documentImporter: createDocxImporter(),
+    documentExporter: createDocumentExporter(exportPersistence),
     spreadsheetImporter: createSpreadsheetImporter(),
     spreadsheetExporter: createSpreadsheetExporter(exportPersistence),
   })
@@ -195,6 +197,42 @@ async function verify(): Promise<void> {
     assert.equal(yDocxDocument.getMap('documentDrawings').size, 1)
     yDocxDocument.destroy()
 
+    const unauthenticatedDocxExport = await server.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${importedDocxId}/export/docx`,
+    })
+    assert.equal(unauthenticatedDocxExport.statusCode, 401)
+
+    const wrongDocxExport = await server.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${documentId}/export/docx`,
+      headers: { cookie },
+    })
+    assert.equal(wrongDocxExport.statusCode, 409)
+    assert.equal(
+      wrongDocxExport.json().error.code,
+      'DOCUMENT_EXPORT_TYPE_MISMATCH',
+    )
+
+    const exportedDocxResponse = await server.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${importedDocxId}/export/docx`,
+      headers: { cookie },
+    })
+    assert.equal(exportedDocxResponse.statusCode, 200, exportedDocxResponse.body)
+    assert.equal(exportedDocxResponse.headers['content-type'], DOCX_MIME_TYPE)
+    assert.match(
+      exportedDocxResponse.headers['content-disposition'] ?? '',
+      /%E9%A1%B9%E7%9B%AE%E8%AF%B4%E6%98%8E\.docx/u,
+    )
+    const exportedDocx = await createDocxImporter().importDocx(
+      exportedDocxResponse.rawPayload,
+      { fileName: '导出文.docx' },
+    )
+    assert.match(exportedDocx.document.body?.dataStream ?? '', /导入标题/u)
+    assert.equal(exportedDocx.stats.tableCount, 1)
+    assert.equal(exportedDocx.stats.imageCount, 1)
+
     const unauthenticatedExport = await server.inject({
       method: 'GET',
       url: `/api/v1/documents/${documentId}/export/xlsx`,
@@ -226,7 +264,7 @@ async function verify(): Promise<void> {
     )
 
     console.log(
-      'Document import/export API verification passed: XLSX and DOCX authentication, validation, atomic Yjs persistence, and downloadable XLSX content.',
+      'Document import/export API verification passed: XLSX and DOCX authentication, validation, atomic Yjs persistence, type safety, and downloadable content.',
     )
   } finally {
     await server.close()

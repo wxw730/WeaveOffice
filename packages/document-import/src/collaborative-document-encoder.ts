@@ -13,6 +13,7 @@ import {
   COLLABORATIVE_DOCUMENT_SCHEMA_VERSION,
   DOCUMENT_CONTENT_KEY,
   DOCUMENT_CUSTOM_BLOCK_ATTRIBUTE,
+  DOCUMENT_DOCUMENT_STYLE_KEY,
   DOCUMENT_DRAWING_FIELD_PREFIX,
   DOCUMENT_DRAWING_ORDER_KEY,
   DOCUMENT_DRAWINGS_KEY,
@@ -230,6 +231,10 @@ export function encodeInitialDocumentUpdate(
     properties.set(
       DOCUMENT_LISTS_KEY,
       JSON.stringify(normalizeJsonValue(documentData.lists ?? {})),
+    )
+    properties.set(
+      DOCUMENT_DOCUMENT_STYLE_KEY,
+      JSON.stringify(normalizeJsonValue(documentData.documentStyle)),
     )
     for (const [tableId, table] of Object.entries(
       documentData.tableSource ?? {},

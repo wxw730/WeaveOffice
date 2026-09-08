@@ -62,10 +62,12 @@ export interface DocumentImportResponse {
   import: DocumentImportSummary
 }
 
-export interface SpreadsheetExportFile {
+export interface DocumentExportFile {
   blob: Blob
   fileName: string
 }
+
+export type SpreadsheetExportFile = DocumentExportFile
 
 interface DocumentListResponse {
   documents: DocumentSummary[]
@@ -239,6 +241,7 @@ export async function importDocxDocument(
 function readDownloadFileName(
   response: Response,
   fallbackTitle: string,
+  extension: 'docx' | 'xlsx',
 ): string {
   const disposition = response.headers.get('content-disposition') ?? ''
   const encodedName = /filename\*=UTF-8''([^;]+)/iu.exec(disposition)?.[1]
@@ -251,7 +254,7 @@ function readDownloadFileName(
     }
   }
 
-  return `${fallbackTitle || 'WeaveOffice'}.xlsx`
+  return `${fallbackTitle || 'WeaveOffice'}.${extension}`
 }
 
 export async function exportXlsxDocument(
@@ -272,7 +275,29 @@ export async function exportXlsxDocument(
 
   return {
     blob: await response.blob(),
-    fileName: readDownloadFileName(response, title),
+    fileName: readDownloadFileName(response, title, 'xlsx'),
+  }
+}
+
+export async function exportDocxDocument(
+  collaborationKey: string,
+  title: string,
+  shareToken?: string,
+): Promise<DocumentExportFile> {
+  const query = shareToken
+    ? `?shareToken=${encodeURIComponent(shareToken)}`
+    : ''
+  const response = await requestApi(
+    `/api/v1/documents/${encodeURIComponent(collaborationKey)}/export/docx${query}`,
+  )
+
+  if (!response.ok) {
+    throw await readApiError(response)
+  }
+
+  return {
+    blob: await response.blob(),
+    fileName: readDownloadFileName(response, title, 'docx'),
   }
 }
 

@@ -107,6 +107,26 @@ const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
     title: '文档规模过大',
     message: '该 DOCX 超过当前导入规模限制，请精简后重试。',
   },
+  DOCX_EXPORT_CONTENT_EMPTY: {
+    title: '暂时无法导出',
+    message: '文档尚未初始化，请等待加载完成后重试。',
+  },
+  DOCX_EXPORT_FAILED: {
+    title: '导出失败',
+    message: '暂时无法生成 DOCX 文件，请稍后重试。',
+  },
+  DOCX_EXPORT_IMAGE_UNSUPPORTED: {
+    title: '图片暂不支持导出',
+    message: '文档中存在当前无法写入 DOCX 的图片，请调整图片后重试。',
+  },
+  DOCX_EXPORT_SCHEMA_UNSUPPORTED: {
+    title: '暂时无法导出',
+    message: '请重新打开文档完成数据升级后再导出。',
+  },
+  DOCUMENT_EXPORT_TYPE_MISMATCH: {
+    title: '导出格式不匹配',
+    message: '请选择与当前文档类型匹配的导出格式。',
+  },
   XLSX_FILE_INVALID: {
     title: '无法导入表格',
     message: '请选择未损坏、未加密的 .xlsx 文件后重试。',

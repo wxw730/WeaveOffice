@@ -7,6 +7,7 @@ import {
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createMySqlDocumentService } from '@weaveoffice/documents'
+import { createDocumentExporter } from '@weaveoffice/document-export'
 import { createDocxImporter } from '@weaveoffice/document-import'
 import { createMySqlDocumentShareService } from '@weaveoffice/sharing'
 import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
@@ -23,16 +24,17 @@ async function startFromCommandLine(): Promise<void> {
   const documentImporter = createDocxImporter()
   const shares = createMySqlDocumentShareService(database)
   const spreadsheetImporter = createSpreadsheetImporter()
-  const spreadsheetExporter = createSpreadsheetExporter(
-    createMySqlCollaborationPersistence(database, {
-      closeDatabaseOnClose: false,
-    }),
-  )
+  const exportPersistence = createMySqlCollaborationPersistence(database, {
+    closeDatabaseOnClose: false,
+  })
+  const documentExporter = createDocumentExporter(exportPersistence)
+  const spreadsheetExporter = createSpreadsheetExporter(exportPersistence)
   const server = createApiServer({
     authentication,
     database,
     documents,
     documentImporter,
+    documentExporter,
     shares,
     spreadsheetImporter,
     spreadsheetExporter,

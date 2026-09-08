@@ -5,17 +5,22 @@ import {
   type AuthenticationService,
 } from '@weaveoffice/auth'
 import {
+  CollaborativeDocumentDecodeError,
+  DocumentExportError,
+  type DocumentExporter,
+} from '@weaveoffice/document-export'
+import {
   CollaborativeWorkbookDecodeError,
   SpreadsheetExportError,
   type SpreadsheetExporter,
 } from '@weaveoffice/spreadsheet-export'
-import { XLSX_MIME_TYPE } from '@weaveoffice/shared'
+import { DOCX_MIME_TYPE, XLSX_MIME_TYPE } from '@weaveoffice/shared'
 
-interface ExportXlsxParams {
+interface ExportParams {
   collaborationKey: string
 }
 
-interface ExportXlsxQuery {
+interface ExportQuery {
   shareToken?: string
 }
 
@@ -40,7 +45,7 @@ function sendAuthenticationRequired(reply: ApiReply) {
   return reply.code(401).send({
     error: {
       code: 'AUTHENTICATION_REQUIRED',
-      message: '请先登录后再导出表格。',
+      message: '请先登录后再导出文档。',
     },
   })
 }
@@ -87,60 +92,100 @@ function sendExportError(
   })
 }
 
-function createContentDisposition(title: string): string {
-  const encoded = encodeURIComponent(`${title}.xlsx`).replaceAll("'", '%27')
-  return `attachment; filename="WeaveOffice.xlsx"; filename*=UTF-8''${encoded}`
+function sendDocumentExportError(
+  reply: ApiReply,
+  error: DocumentExportError | CollaborativeDocumentDecodeError,
+) {
+  if (
+    error instanceof DocumentExportError &&
+    (error.code === 'DOCX_EXPORT_CONTENT_EMPTY' ||
+      error.code === 'DOCX_EXPORT_IMAGE_UNSUPPORTED')
+  ) {
+    return reply.code(409).send({
+      error: { code: error.code, message: error.message },
+    })
+  }
+
+  if (
+    error instanceof CollaborativeDocumentDecodeError &&
+    error.code === 'COLLABORATIVE_DOCUMENT_SCHEMA_UNSUPPORTED'
+  ) {
+    return reply.code(409).send({
+      error: {
+        code: 'DOCX_EXPORT_SCHEMA_UNSUPPORTED',
+        message: '当前文档数据版本暂不支持导出，请先重新打开文档完成升级。',
+      },
+    })
+  }
+
+  return reply.code(500).send({
+    error: {
+      code: 'DOCX_EXPORT_FAILED',
+      message: '生成 DOCX 文件失败，请稍后重试。',
+    },
+  })
+}
+
+function createContentDisposition(
+  title: string,
+  extension: 'docx' | 'xlsx',
+): string {
+  const encoded = encodeURIComponent(`${title}.${extension}`).replaceAll("'", '%27')
+  return `attachment; filename="WeaveOffice.${extension}"; filename*=UTF-8''${encoded}`
 }
 
 export interface RegisterExportRoutesOptions {
   authentication: AuthenticationService
-  exporter: SpreadsheetExporter
+  documentExporter?: DocumentExporter
+  spreadsheetExporter?: SpreadsheetExporter
 }
 
 export function registerExportRoutes(
   server: ApiServer,
   options: RegisterExportRoutesOptions,
 ): void {
-  const { authentication, exporter } = options
+  const { authentication, documentExporter, spreadsheetExporter } = options
 
-  server.get<{
-    Params: ExportXlsxParams
-    Querystring: ExportXlsxQuery
-  }>(
-    '/api/v1/documents/:collaborationKey/export/xlsx',
-    {
-      schema: {
-        params: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['collaborationKey'],
-          properties: {
-            collaborationKey: {
-              type: 'string',
-              minLength: 1,
-              maxLength: 128,
-            },
+  const routeOptions = {
+    schema: {
+      params: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['collaborationKey'],
+        properties: {
+          collaborationKey: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 128,
           },
-        },
-        querystring: {
-          type: 'object',
-          additionalProperties: false,
-          properties: {
-            shareToken: {
-              type: 'string',
-              minLength: 32,
-              maxLength: 128,
-            },
-          },
-        },
-        response: {
-          401: errorResponseSchema,
-          403: errorResponseSchema,
-          409: errorResponseSchema,
-          500: errorResponseSchema,
         },
       },
+      querystring: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          shareToken: {
+            type: 'string',
+            minLength: 32,
+            maxLength: 128,
+          },
+        },
+      },
+      response: {
+        401: errorResponseSchema,
+        403: errorResponseSchema,
+        409: errorResponseSchema,
+        500: errorResponseSchema,
+      },
     },
+  } as const
+
+  if (spreadsheetExporter) server.get<{
+    Params: ExportParams
+    Querystring: ExportQuery
+  }>(
+    '/api/v1/documents/:collaborationKey/export/xlsx',
+    routeOptions,
     async (request, reply) => {
       const token = readSessionToken(request.headers.cookie)
       if (!token || !(await authentication.authenticate(token))) {
@@ -153,16 +198,24 @@ export function registerExportRoutes(
         request.query.shareToken,
       )
       if (!access) return sendAccessDenied(reply)
+      if (access.document.type !== 'spreadsheet') {
+        return reply.code(409).send({
+          error: {
+            code: 'DOCUMENT_EXPORT_TYPE_MISMATCH',
+            message: '在线文档不能导出为 XLSX，请使用 DOCX 导出。',
+          },
+        })
+      }
 
       try {
-        const data = await exporter.exportXlsx(
+        const data = await spreadsheetExporter.exportXlsx(
           request.params.collaborationKey,
         )
         return reply
           .header('cache-control', 'no-store')
           .header(
             'content-disposition',
-            createContentDisposition(access.document.title),
+            createContentDisposition(access.document.title, 'xlsx'),
           )
           .type(XLSX_MIME_TYPE)
           .send(Buffer.from(data))
@@ -172,6 +225,57 @@ export function registerExportRoutes(
           error instanceof CollaborativeWorkbookDecodeError
         ) {
           return sendExportError(reply, error)
+        }
+        throw error
+      }
+    },
+  )
+
+  if (documentExporter) server.get<{
+    Params: ExportParams
+    Querystring: ExportQuery
+  }>(
+    '/api/v1/documents/:collaborationKey/export/docx',
+    routeOptions,
+    async (request, reply) => {
+      const token = readSessionToken(request.headers.cookie)
+      if (!token || !(await authentication.authenticate(token))) {
+        return sendAuthenticationRequired(reply)
+      }
+
+      const access = await authentication.authorizeDocument(
+        token,
+        request.params.collaborationKey,
+        request.query.shareToken,
+      )
+      if (!access) return sendAccessDenied(reply)
+      if (access.document.type !== 'document') {
+        return reply.code(409).send({
+          error: {
+            code: 'DOCUMENT_EXPORT_TYPE_MISMATCH',
+            message: '在线表格不能导出为 DOCX，请使用 XLSX 导出。',
+          },
+        })
+      }
+
+      try {
+        const data = await documentExporter.exportDocx(
+          request.params.collaborationKey,
+        )
+        return reply
+          .header('cache-control', 'no-store')
+          .header(
+            'content-disposition',
+            createContentDisposition(access.document.title, 'docx'),
+          )
+          .type(DOCX_MIME_TYPE)
+          .send(Buffer.from(data))
+      } catch (error) {
+        if (
+          error instanceof DocumentExportError ||
+          error instanceof CollaborativeDocumentDecodeError
+        ) {
+          return sendDocumentExportError(reply, error)
         }
         throw error
       }
