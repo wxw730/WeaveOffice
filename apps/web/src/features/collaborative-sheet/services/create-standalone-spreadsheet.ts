@@ -1,5 +1,11 @@
 import type { IFreeze, IStyleData, IWorkbookData } from '@univerjs/core'
-import { ImageSourceType, LocaleType, mergeLocales, Univer } from '@univerjs/core'
+import {
+  ICommandService,
+  ImageSourceType,
+  LocaleType,
+  mergeLocales,
+  Univer,
+} from '@univerjs/core'
 import { FUniver } from '@univerjs/core/facade'
 import { UniverDocsPlugin } from '@univerjs/docs'
 import { UniverDocsUIPlugin } from '@univerjs/docs-ui'
@@ -10,16 +16,24 @@ import {
   IRenderManagerService,
   UniverRenderEnginePlugin,
 } from '@univerjs/engine-render'
-import { UniverSheetsPlugin } from '@univerjs/sheets'
+import { ReorderRangeMutation, UniverSheetsPlugin } from '@univerjs/sheets'
 import {
   ISheetDrawingService,
   UniverSheetsDrawingPlugin,
 } from '@univerjs/sheets-drawing'
 import { UniverSheetsDrawingUIPlugin } from '@univerjs/sheets-drawing-ui'
+import { UniverSheetsFilterPlugin } from '@univerjs/sheets-filter'
+import { UniverSheetsFilterUIPlugin } from '@univerjs/sheets-filter-ui'
 import { UniverSheetsFormulaPlugin } from '@univerjs/sheets-formula'
 import { UniverSheetsFormulaUIPlugin } from '@univerjs/sheets-formula-ui'
 import { UniverSheetsNumfmtPlugin } from '@univerjs/sheets-numfmt'
 import { UniverSheetsNumfmtUIPlugin } from '@univerjs/sheets-numfmt-ui'
+import {
+  SortRangeCommand,
+  SortType,
+  UniverSheetsSortPlugin,
+} from '@univerjs/sheets-sort'
+import { UniverSheetsSortUIPlugin } from '@univerjs/sheets-sort-ui'
 import {
   ISheetSelectionRenderService,
   SheetScrollManagerService,
@@ -35,16 +49,21 @@ import DocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN'
 import DrawingUIZhCN from '@univerjs/drawing-ui/locale/zh-CN'
 import SheetsZhCN from '@univerjs/sheets/locale/zh-CN'
 import SheetsDrawingUIZhCN from '@univerjs/sheets-drawing-ui/locale/zh-CN'
+import SheetsFilterZhCN from '@univerjs/sheets-filter/locale/zh-CN'
+import SheetsFilterUIZhCN from '@univerjs/sheets-filter-ui/locale/zh-CN'
 import SheetsFormulaUIZhCN from '@univerjs/sheets-formula-ui/locale/zh-CN'
 import SheetsNumfmtUIZhCN from '@univerjs/sheets-numfmt-ui/locale/zh-CN'
+import SheetsSortUIZhCN from '@univerjs/sheets-sort-ui/locale/zh-CN'
 import SheetsUIZhCN from '@univerjs/sheets-ui/locale/zh-CN'
 import UIZhCN from '@univerjs/ui/locale/zh-CN'
 
 import '@univerjs/sheets/facade'
 import '@univerjs/sheets-drawing/facade'
 import '@univerjs/sheets-drawing-ui/facade'
+import '@univerjs/sheets-filter/facade'
 import '@univerjs/sheets-formula/facade'
 import '@univerjs/sheets-numfmt/facade'
+import '@univerjs/sheets-sort/facade'
 import '@univerjs/sheets-ui/facade'
 import '@univerjs/ui/facade'
 
@@ -53,9 +72,11 @@ import {
   createUniverYjsAdapter,
   createUniverYjsDimensionAdapter,
   createUniverYjsDrawingAdapter,
+  createUniverYjsFilterAdapter,
   createUniverYjsFreezeAdapter,
   createUniverYjsMergeAdapter,
   createUniverYjsRemoteApplyGuard,
+  createUniverYjsSortAdapter,
   createUniverYjsStructureAdapter,
   createUniverYjsUndoRedoAdapter,
   createUniverYjsVisibilityAdapter,
@@ -64,8 +85,10 @@ import {
   type UniverYjsAdapter,
   type UniverYjsDimensionAdapter,
   type UniverYjsDrawingAdapter,
+  type UniverYjsFilterAdapter,
   type UniverYjsFreezeAdapter,
   type UniverYjsMergeAdapter,
+  type UniverYjsSortAdapter,
   type UniverYjsStructureAdapter,
   type UniverYjsUndoRedoAdapter,
   type UniverYjsVisibilityAdapter,
@@ -124,6 +147,8 @@ export interface StandaloneSpreadsheetTestDriver {
   getColumnVisible(sheetId: string, column: number): boolean
   getColumnWidth(sheetId: string, column: number): number
   getFreeze(sheetId: string): IFreeze
+  getFilteredOutRows(sheetId: string): number[]
+  getSharedFilterRange(sheetId: string): SpreadsheetRangeSnapshot | null
   getMergedRanges(sheetId: string): SpreadsheetRangeSnapshot[]
   getRowCount(sheetId: string): number
   getRowHeight(sheetId: string, row: number): number
@@ -143,6 +168,13 @@ export interface StandaloneSpreadsheetTestDriver {
     height: number,
   ): Promise<string>
   insertSheet(name: string): string
+  createSharedFilter(
+    sheetId: string,
+    row: number,
+    column: number,
+    rowCount: number,
+    columnCount: number,
+  ): void
   mergeCells(
     sheetId: string,
     row: number,
@@ -152,6 +184,7 @@ export interface StandaloneSpreadsheetTestDriver {
   ): void
   moveSheet(sheetId: string, index: number): void
   renameSheet(sheetId: string, name: string): void
+  removeSharedFilter(sheetId: string): void
   setActiveSheet(sheetId: string): void
   setColumnWidth(sheetId: string, column: number, width: number): void
   setFreeze(sheetId: string, freeze: IFreeze): void
@@ -162,6 +195,22 @@ export interface StandaloneSpreadsheetTestDriver {
     height: number,
   ): Promise<boolean>
   setRowHeight(sheetId: string, row: number, height: number): void
+  setSharedFilterValues(
+    sheetId: string,
+    column: number,
+    values: string[],
+    includeBlank?: boolean,
+  ): void
+  sortRange(
+    sheetId: string,
+    row: number,
+    column: number,
+    rowCount: number,
+    columnCount: number,
+    sortColumn: number,
+    ascending: boolean,
+    hasTitle?: boolean,
+  ): void
   setCellValue(
     sheetId: string,
     row: number,
@@ -239,9 +288,12 @@ export async function createStandaloneSpreadsheet(
     DrawingUIZhCN,
     SheetsZhCN,
     SheetsDrawingUIZhCN,
+    SheetsFilterZhCN,
+    SheetsFilterUIZhCN,
     SheetsUIZhCN,
     SheetsFormulaUIZhCN,
     SheetsNumfmtUIZhCN,
+    SheetsSortUIZhCN,
   )
 
   const univer = new Univer({
@@ -255,8 +307,10 @@ export async function createStandaloneSpreadsheet(
   let adapter: UniverYjsAdapter | null = null
   let dimensionAdapter: UniverYjsDimensionAdapter | null = null
   let drawingAdapter: UniverYjsDrawingAdapter | null = null
+  let filterAdapter: UniverYjsFilterAdapter | null = null
   let freezeAdapter: UniverYjsFreezeAdapter | null = null
   let mergeAdapter: UniverYjsMergeAdapter | null = null
+  let sortAdapter: UniverYjsSortAdapter | null = null
   let structureAdapter: UniverYjsStructureAdapter | null = null
   let visibilityAdapter: UniverYjsVisibilityAdapter | null = null
   let worksheetAdapter: UniverYjsWorksheetAdapter | null = null
@@ -332,10 +386,16 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(UniverDocsUIPlugin)
     univer.registerPlugin(UniverSheetsPlugin)
     univer.registerPlugin(UniverSheetsUIPlugin)
+    univer.registerPlugin(UniverSheetsFilterPlugin, {
+      enableSyncSwitch: false,
+    })
+    univer.registerPlugin(UniverSheetsFilterUIPlugin)
     univer.registerPlugin(UniverSheetsFormulaPlugin)
     univer.registerPlugin(UniverSheetsFormulaUIPlugin)
     univer.registerPlugin(UniverSheetsNumfmtPlugin)
     univer.registerPlugin(UniverSheetsNumfmtUIPlugin)
+    univer.registerPlugin(UniverSheetsSortPlugin)
+    univer.registerPlugin(UniverSheetsSortUIPlugin)
     univer.registerPlugin(UniverSheetsDrawingPlugin)
     univer.registerPlugin(UniverSheetsDrawingUIPlugin)
 
@@ -360,6 +420,14 @@ export async function createStandaloneSpreadsheet(
         workbookId: workbookData.id,
       })
       adapter = createUniverYjsAdapter({
+        collaborativeWorkbook: options.collaborativeWorkbook,
+        ignoredValueChangeCommandIds: new Set([ReorderRangeMutation.id]),
+        remoteApplyGuard,
+        univerAPI,
+        workbookId: workbookData.id,
+      })
+      sortAdapter = createUniverYjsSortAdapter({
+        cellTransactionOrigin: adapter.getTransactionOrigin(),
         collaborativeWorkbook: options.collaborativeWorkbook,
         remoteApplyGuard,
         univerAPI,
@@ -399,6 +467,12 @@ export async function createStandaloneSpreadsheet(
         univerAPI,
         workbookId: workbookData.id,
       })
+      filterAdapter = createUniverYjsFilterAdapter({
+        collaborativeWorkbook: options.collaborativeWorkbook,
+        remoteApplyGuard,
+        univerAPI,
+        workbookId: workbookData.id,
+      })
       collaborativeUndoManager = createCollaborativeUndoManager(
         options.collaborativeWorkbook.document,
         {
@@ -411,6 +485,7 @@ export async function createStandaloneSpreadsheet(
             structureAdapter.getTransactionOrigin(),
             freezeAdapter.getTransactionOrigin(),
             mergeAdapter.getTransactionOrigin(),
+            filterAdapter.getTransactionOrigin(),
           ],
         },
       )
@@ -437,7 +512,9 @@ export async function createStandaloneSpreadsheet(
     awarenessAdapter?.dispose()
     undoRedoAdapter?.dispose()
     collaborativeUndoManager?.dispose()
+    filterAdapter?.dispose()
     mergeAdapter?.dispose()
+    sortAdapter?.dispose()
     freezeAdapter?.dispose()
     structureAdapter?.dispose()
     visibilityAdapter?.dispose()
@@ -587,6 +664,13 @@ export async function createStandaloneSpreadsheet(
     getFreeze(sheetId) {
       return { ...getSheet(sheetId).getFreeze() }
     },
+    getFilteredOutRows(sheetId) {
+      return getSheet(sheetId).getFilter()?.getFilteredOutRows() ?? []
+    },
+    getSharedFilterRange(sheetId) {
+      const range = getSheet(sheetId).getFilter()?.getRange().getRange()
+      return range ? { ...range } : null
+    },
     getMergedRanges(sheetId) {
       return getSheet(sheetId)
         .getMergedRanges()
@@ -658,6 +742,21 @@ export async function createStandaloneSpreadsheet(
     insertSheet(name) {
       return getWorkbook().insertSheet(name).getSheetId()
     },
+    createSharedFilter(
+      sheetId,
+      row,
+      column,
+      rowCount,
+      columnCount,
+    ) {
+      const filter = getSheet(sheetId)
+        .getRange(row, column, rowCount, columnCount)
+        .createFilter()
+
+      if (!filter) {
+        throw new Error('Spreadsheet shared filter already exists.')
+      }
+    },
     mergeCells(sheetId, row, column, rowCount, columnCount) {
       getSheet(sheetId)
         .getRange(row, column, rowCount, columnCount)
@@ -668,6 +767,13 @@ export async function createStandaloneSpreadsheet(
     },
     renameSheet(sheetId, name) {
       getSheet(sheetId).setName(name)
+    },
+    removeSharedFilter(sheetId) {
+      const filter = getSheet(sheetId).getFilter()
+
+      if (filter && !filter.remove()) {
+        throw new Error('Spreadsheet shared filter removal failed.')
+      }
     },
     setActiveSheet(sheetId) {
       getWorkbook().setActiveSheet(sheetId)
@@ -684,6 +790,62 @@ export async function createStandaloneSpreadsheet(
     },
     setRowHeight(sheetId, row, height) {
       getSheet(sheetId).setRowHeight(row, height)
+    },
+    setSharedFilterValues(
+      sheetId,
+      column,
+      values,
+      includeBlank = false,
+    ) {
+      const filter = getSheet(sheetId).getFilter()
+
+      if (!filter) {
+        throw new Error('Spreadsheet shared filter does not exist.')
+      }
+
+      filter.setColumnFilterCriteria(column, {
+        colId: column,
+        filters: {
+          ...(includeBlank ? { blank: true } : {}),
+          filters: [...values],
+        },
+      })
+    },
+    sortRange(
+      sheetId,
+      row,
+      column,
+      rowCount,
+      columnCount,
+      sortColumn,
+      ascending,
+      hasTitle = false,
+    ) {
+      const worksheet = getSheet(sheetId)
+      const result = worksheet.getInject().get(ICommandService).syncExecuteCommand(
+        SortRangeCommand.id,
+        {
+          unitId: workbookData.id,
+          subUnitId: sheetId,
+          range: {
+            startRow: row,
+            endRow: row + rowCount - 1,
+            startColumn: column,
+            endColumn: column + columnCount - 1,
+          },
+          orderRules: [
+            {
+              colIndex: sortColumn,
+              type: ascending ? SortType.ASC : SortType.DESC,
+            },
+          ],
+          hasTitle,
+        },
+      )
+
+      if (!result) {
+        throw new Error('Spreadsheet range sort failed.')
+      }
     },
     setCellValue(sheetId, row, column, value) {
       getSheet(sheetId).getRange(row, column).setValue(value)
@@ -755,8 +917,12 @@ export async function createStandaloneSpreadsheet(
         undoRedoAdapter = null
         collaborativeUndoManager?.dispose()
         collaborativeUndoManager = null
+        filterAdapter?.dispose()
+        filterAdapter = null
         mergeAdapter?.dispose()
         mergeAdapter = null
+        sortAdapter?.dispose()
+        sortAdapter = null
         freezeAdapter?.dispose()
         freezeAdapter = null
         structureAdapter?.dispose()

@@ -60,6 +60,7 @@ function isObject(value: unknown): value is object {
 
 export interface UniverYjsAdapterOptions {
   collaborativeWorkbook: LocalCollaborativeWorkbook
+  ignoredValueChangeCommandIds?: ReadonlySet<string>
   remoteApplyGuard: UniverYjsRemoteApplyGuard
   univerAPI: FUniver
   workbookId: string
@@ -79,6 +80,7 @@ export class UniverYjsAdapter {
   private readonly univerBeforeCommandListener: IDisposable
   private readonly univerValueChangedListener: IDisposable
   private readonly formulaResultParams = new WeakSet<object>()
+  private readonly ignoredValueChangeParams = new WeakSet<object>()
   private applyingYjsChanges = 0
   private disposed = false
 
@@ -97,6 +99,13 @@ export class UniverYjsAdapter {
     this.univerBeforeCommandListener = options.univerAPI.addEvent(
       options.univerAPI.Event.BeforeCommandExecute,
       (event) => {
+        if (
+          isObject(event.params) &&
+          options.ignoredValueChangeCommandIds?.has(event.id)
+        ) {
+          this.ignoredValueChangeParams.add(event.params)
+        }
+
         if (
           isObject(event.params) &&
           (event.options?.fromFormula === true ||
@@ -143,6 +152,13 @@ export class UniverYjsAdapter {
     if (
       isObject(event.payload.params) &&
       this.formulaResultParams.delete(event.payload.params)
+    ) {
+      return
+    }
+
+    if (
+      isObject(event.payload.params) &&
+      this.ignoredValueChangeParams.delete(event.payload.params)
     ) {
       return
     }

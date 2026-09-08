@@ -19,6 +19,11 @@ export {
   type UniverYjsFreezeAdapterOptions,
 } from './univer-yjs-freeze-adapter'
 export {
+  createUniverYjsFilterAdapter,
+  UniverYjsFilterAdapter,
+  type UniverYjsFilterAdapterOptions,
+} from './univer-yjs-filter-adapter'
+export {
   createUniverYjsMergeAdapter,
   UniverYjsMergeAdapter,
   type UniverYjsMergeAdapterOptions,
@@ -32,6 +37,11 @@ export {
   UniverYjsStructureAdapter,
   type UniverYjsStructureAdapterOptions,
 } from './univer-yjs-structure-adapter'
+export {
+  createUniverYjsSortAdapter,
+  UniverYjsSortAdapter,
+  type UniverYjsSortAdapterOptions,
+} from './univer-yjs-sort-adapter'
 export {
   createUniverYjsWorksheetAdapter,
   UniverYjsWorksheetAdapter,

@@ -105,6 +105,135 @@ async function setCellValues(
   )
 }
 
+async function sortRange(
+  page: Page,
+  row: number,
+  column: number,
+  rowCount: number,
+  columnCount: number,
+  sortColumn: number,
+  ascending: boolean,
+  hasTitle = false,
+): Promise<void> {
+  await page.evaluate(
+    ({
+      sheetId,
+      row,
+      column,
+      rowCount,
+      columnCount,
+      sortColumn,
+      ascending,
+      hasTitle,
+    }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      driver.sortRange(
+        sheetId,
+        row,
+        column,
+        rowCount,
+        columnCount,
+        sortColumn,
+        ascending,
+        hasTitle,
+      )
+    },
+    {
+      sheetId: INITIAL_SHEET_ID,
+      row,
+      column,
+      rowCount,
+      columnCount,
+      sortColumn,
+      ascending,
+      hasTitle,
+    },
+  )
+}
+
+async function createSharedFilter(
+  page: Page,
+  row: number,
+  column: number,
+  rowCount: number,
+  columnCount: number,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, row, column, rowCount, columnCount }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      driver.createSharedFilter(
+        sheetId,
+        row,
+        column,
+        rowCount,
+        columnCount,
+      )
+    },
+    { sheetId: INITIAL_SHEET_ID, row, column, rowCount, columnCount },
+  )
+}
+
+async function setSharedFilterValues(
+  page: Page,
+  column: number,
+  values: string[],
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, column, values }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      driver.setSharedFilterValues(sheetId, column, values)
+    },
+    { sheetId: INITIAL_SHEET_ID, column, values },
+  )
+}
+
+async function removeSharedFilter(page: Page): Promise<void> {
+  await page.evaluate((sheetId) => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+    if (!driver) {
+      throw new Error('Spreadsheet E2E driver is not ready.')
+    }
+
+    driver.removeSharedFilter(sheetId)
+  }, INITIAL_SHEET_ID)
+}
+
+async function getSharedFilterRange(
+  page: Page,
+): Promise<{ startRow: number; endRow: number; startColumn: number; endColumn: number } | null> {
+  return page.evaluate((sheetId) => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+    if (!driver) {
+      throw new Error('Spreadsheet E2E driver is not ready.')
+    }
+
+    return driver.getSharedFilterRange(sheetId)
+  }, INITIAL_SHEET_ID)
+}
+
+async function getFilteredOutRows(page: Page): Promise<number[]> {
+  return page.evaluate((sheetId) => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+    if (!driver) {
+      throw new Error('Spreadsheet E2E driver is not ready.')
+    }
+
+    return driver.getFilteredOutRows(sheetId)
+  }, INITIAL_SHEET_ID)
+}
+
 async function applyRangeStyle(
   page: Page,
   sheetId: string,
@@ -678,6 +807,335 @@ test('two clients synchronize mouse and keyboard edits, formula errors, and loca
       .toContain('25')
     await expect.poll(() => getSheetIds(secondPage)).toContain(insertedSheetId)
     expect(await getActiveSheetId(secondPage)).toBe(INITIAL_SHEET_ID)
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('range sorting synchronizes values and formulas and survives refresh', async ({
+  browser,
+}) => {
+  const roomId = `sort-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await sortRange(firstPage, 1, 0, 3, 4, 1, true)
+
+    await expect
+      .poll(() => getColumnValues(secondPage, 0, 1, 3))
+      .toEqual(['测试', '设计', '开发'])
+    await expect
+      .poll(() => getColumnValues(secondPage, 1, 1, 3))
+      .toEqual(['¥800.00', '¥1,200.00', '¥2,200.00'])
+    await expect.poll(() => getCellFormula(secondPage, 1, 3)).toBe('=B2*C2')
+    await expect.poll(() => getCellFormula(secondPage, 2, 3)).toBe('=B3*C3')
+    await expect.poll(() => getCellFormula(secondPage, 3, 3)).toBe('=B4*C4')
+    await expect
+      .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 3))
+      .toContain('20,800')
+
+    await setCellValue(secondPage, INITIAL_SHEET_ID, 6, 5, '远端修改应保留')
+    await expect
+      .poll(() => getCellValue(firstPage, INITIAL_SHEET_ID, 6, 5))
+      .toBe('远端修改应保留')
+
+    await firstPage.keyboard.press('ControlOrMeta+z')
+    await expect
+      .poll(() => getColumnValues(secondPage, 0, 1, 3))
+      .toEqual(['设计', '开发', '测试'])
+    expect(await getCellValue(firstPage, INITIAL_SHEET_ID, 6, 5)).toBe(
+      '远端修改应保留',
+    )
+
+    await firstPage.keyboard.press('ControlOrMeta+y')
+    await expect
+      .poll(() => getColumnValues(secondPage, 0, 1, 3))
+      .toEqual(['测试', '设计', '开发'])
+
+    await sortRange(firstPage, 0, 0, 4, 4, 1, false, true)
+    await expect
+      .poll(() => getColumnValues(secondPage, 0, 0, 4))
+      .toEqual(['项目', '开发', '设计', '测试'])
+    await expect.poll(() => getCellFormula(secondPage, 1, 3)).toBe('=B2*C2')
+    await expect.poll(() => getCellFormula(secondPage, 2, 3)).toBe('=B3*C3')
+    await expect.poll(() => getCellFormula(secondPage, 3, 3)).toBe('=B4*C4')
+
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    await expect
+      .poll(() => getColumnValues(secondPage, 0, 1, 3))
+      .toEqual(['开发', '设计', '测试'])
+    expect(await getColumnValues(firstPage, 0, 1, 3)).toEqual([
+      '开发',
+      '设计',
+      '测试',
+    ])
+    expect(await getCellValue(secondPage, INITIAL_SHEET_ID, 6, 5)).toBe(
+      '远端修改应保留',
+    )
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('offline sort and concurrent cell edit converge without update loops', async ({
+  browser,
+}) => {
+  const roomId = `sort-concurrent-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await Promise.all([disconnect(firstPage), disconnect(secondPage)])
+    await Promise.all([
+      sortRange(firstPage, 1, 0, 3, 4, 1, true),
+      setCellValue(secondPage, INITIAL_SHEET_ID, 1, 0, '离线并发编辑'),
+    ])
+    await Promise.all([reconnect(firstPage), reconnect(secondPage)])
+
+    await expect
+      .poll(() => getCollaborationStateVector(secondPage))
+      .toBe(await getCollaborationStateVector(firstPage))
+    await expect
+      .poll(() => getColumnValues(secondPage, 0, 1, 3))
+      .toEqual(await getColumnValues(firstPage, 0, 1, 3))
+
+    const firstFormulas = await Promise.all(
+      [1, 2, 3].map((row) => getCellFormula(firstPage, row, 3)),
+    )
+    await expect
+      .poll(() =>
+        Promise.all(
+          [1, 2, 3].map((row) => getCellFormula(secondPage, row, 3)),
+        ),
+      )
+      .toEqual(firstFormulas)
+
+    const settledStateVector = await getCollaborationStateVector(firstPage)
+
+    for (let sample = 0; sample < 4; sample += 1) {
+      await firstPage.waitForTimeout(100)
+      expect(await getCollaborationStateVector(firstPage)).toBe(
+        settledStateVector,
+      )
+      expect(await getCollaborationStateVector(secondPage)).toBe(
+        settledStateVector,
+      )
+    }
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('shared filter synchronizes, recalculates, preserves manual hiding, and survives refresh', async ({
+  browser,
+}) => {
+  const roomId = `shared-filter-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+  const expectedRange = {
+    startRow: 0,
+    endRow: 3,
+    startColumn: 0,
+    endColumn: 3,
+  }
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await createSharedFilter(firstPage, 0, 0, 4, 4)
+    await setSharedFilterValues(firstPage, 0, ['设计', '测试'])
+
+    await expect.poll(() => getSharedFilterRange(secondPage)).toEqual(
+      expectedRange,
+    )
+    await expect.poll(() => getFilteredOutRows(firstPage)).toEqual([2])
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([2])
+
+    await secondPage.evaluate((sheetId) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.hideRows(sheetId, 3, 1)
+    }, INITIAL_SHEET_ID)
+    await expect
+      .poll(async () => (await getLayoutSnapshot(firstPage, 3, 0))?.rowVisible)
+      .toBe(false)
+
+    await firstPage.keyboard.press('ControlOrMeta+z')
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([])
+    expect(await getSharedFilterRange(secondPage)).toEqual(expectedRange)
+    expect((await getLayoutSnapshot(firstPage, 3, 0))?.rowVisible).toBe(false)
+
+    await firstPage.keyboard.press('ControlOrMeta+y')
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([2])
+
+    await setCellValue(secondPage, INITIAL_SHEET_ID, 2, 0, '设计')
+    await expect.poll(() => getFilteredOutRows(firstPage)).toEqual([])
+    await setCellValue(secondPage, INITIAL_SHEET_ID, 2, 0, '开发')
+    await expect.poll(() => getFilteredOutRows(firstPage)).toEqual([2])
+
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    await expect.poll(() => getSharedFilterRange(secondPage)).toEqual(
+      expectedRange,
+    )
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([2])
+    expect((await getLayoutSnapshot(secondPage, 3, 0))?.rowVisible).toBe(false)
+
+    await removeSharedFilter(firstPage)
+    await expect.poll(() => getSharedFilterRange(secondPage)).toBeNull()
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([])
+    expect((await getLayoutSnapshot(secondPage, 3, 0))?.rowVisible).toBe(false)
+
+    const settledStateVector = await getCollaborationStateVector(firstPage)
+    await firstPage.waitForTimeout(400)
+    expect(await getCollaborationStateVector(firstPage)).toBe(
+      settledStateVector,
+    )
+    expect(await getCollaborationStateVector(secondPage)).toBe(
+      settledStateVector,
+    )
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('shared filter keeps stable anchors through row and column changes', async ({
+  browser,
+}) => {
+  const roomId = `filter-structure-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await createSharedFilter(firstPage, 0, 0, 4, 4)
+    await setSharedFilterValues(firstPage, 0, ['设计', '测试'])
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([2])
+
+    await firstPage.evaluate((sheetId) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.insertRows(sheetId, 2, 1)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getSharedFilterRange(secondPage)).toEqual({
+      startRow: 0,
+      endRow: 4,
+      startColumn: 0,
+      endColumn: 3,
+    })
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([2, 3])
+
+    await firstPage.evaluate((sheetId) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.insertColumns(sheetId, 0, 1)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getSharedFilterRange(secondPage)).toEqual({
+      startRow: 0,
+      endRow: 4,
+      startColumn: 1,
+      endColumn: 4,
+    })
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([2, 3])
+
+    await secondPage.evaluate((sheetId) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.deleteColumns(sheetId, 0, 1)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getSharedFilterRange(firstPage)).toEqual({
+      startRow: 0,
+      endRow: 4,
+      startColumn: 0,
+      endColumn: 3,
+    })
+
+    await secondPage.evaluate((sheetId) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.deleteRows(sheetId, 1, 1)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getSharedFilterRange(firstPage)).toEqual({
+      startRow: 0,
+      endRow: 3,
+      startColumn: 0,
+      endColumn: 3,
+    })
+    await expect.poll(() => getFilteredOutRows(firstPage)).toEqual([1, 2])
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('offline shared filter criteria on different columns merge and converge', async ({
+  browser,
+}) => {
+  const roomId = `filter-concurrent-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await Promise.all([disconnect(firstPage), disconnect(secondPage)])
+    await Promise.all([
+      (async () => {
+        await createSharedFilter(firstPage, 0, 0, 4, 4)
+        await setSharedFilterValues(firstPage, 0, ['设计'])
+      })(),
+      (async () => {
+        await createSharedFilter(secondPage, 0, 0, 4, 4)
+        await setSharedFilterValues(secondPage, 2, ['3', '26'])
+      })(),
+    ])
+    await Promise.all([reconnect(firstPage), reconnect(secondPage)])
+
+    await expect.poll(() => getFilteredOutRows(firstPage)).toEqual([2, 3])
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([2, 3])
+    await expect
+      .poll(() => getCollaborationStateVector(secondPage))
+      .toBe(await getCollaborationStateVector(firstPage))
+
+    const settledStateVector = await getCollaborationStateVector(firstPage)
+    await firstPage.waitForTimeout(400)
+    expect(await getCollaborationStateVector(firstPage)).toBe(
+      settledStateVector,
+    )
+    expect(await getCollaborationStateVector(secondPage)).toBe(
+      settledStateVector,
+    )
   } finally {
     await firstContext.close()
     await secondContext.close()

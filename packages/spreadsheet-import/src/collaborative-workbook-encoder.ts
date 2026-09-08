@@ -33,6 +33,7 @@ const MERGES_KEY = 'merges'
 const SHEET_CONFIG_KEY = 'config'
 const SHEET_FREEZE_KEY = 'freeze'
 const SHEET_DRAWINGS_KEY = 'drawings'
+const SHEET_SHARED_FILTER_KEY = 'sharedFilter'
 
 interface CollaborativeMergeData {
   startRowId: string
@@ -251,6 +252,10 @@ function populateWorksheetRoot(
   root.set(SHEET_CONFIG_KEY, config)
   root.set(SHEET_FREEZE_KEY, freezeMap)
   root.set(SHEET_DRAWINGS_KEY, new Y.Map())
+  const sharedFilter = new Y.Map<unknown>()
+  sharedFilter.set('scope', 'shared')
+  sharedFilter.set('criteria', new Y.Map())
+  root.set(SHEET_SHARED_FILTER_KEY, sharedFilter)
 
   const {
     id = sheetId,

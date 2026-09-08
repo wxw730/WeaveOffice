@@ -7,10 +7,14 @@
 - `@univerjs/core`
 - `@univerjs/sheets`
 - `@univerjs/sheets-ui`
+- `@univerjs/sheets-filter`
+- `@univerjs/sheets-filter-ui`
 - `@univerjs/sheets-formula`
 - `@univerjs/sheets-formula-ui`
 - `@univerjs/sheets-numfmt`
 - `@univerjs/sheets-numfmt-ui`
+- `@univerjs/sheets-sort`
+- `@univerjs/sheets-sort-ui`
 
 文末原始 API 清单由 `scripts/verify-univer-capability-inventory.mjs` 从已安装包的公开类型入口和 Facade 事件声明中提取。升级 Univer 后必须重新生成并人工评审能力矩阵，不能只更新版本号。
 
@@ -40,6 +44,8 @@
 | `BeforeCommandExecute` | 识别命令来源、公式计算结果和未来权限拦截 | 不直接写 Yjs | 已用于过滤公式派生结果 |
 | `CommandExecuted` | 捕获底层 mutation | 按 mutation 路由到对应适配器 | 已支持部分持久化操作 |
 | `SheetValueChanged` | 值、公式、清空、粘贴及单元格样式最终结果 | 写入稀疏 `cells` | 已支持 |
+| `SheetBeforeRangeSort`、`SheetRangeSorted` | 排序生命周期通知 | UI/业务监听；协同源使用底层 `ReorderRangeMutation` | 已支持 |
+| `SheetBeforeRangeFilter*`、`SheetRangeFilter*` | 筛选生命周期通知 | UI/业务监听；协同源使用底层 filter mutations | 已支持 |
 | `ActiveSheetChanged` | 当前工作表 | Awareness | 已支持 |
 | `SelectionChanged` | 当前选区 | Awareness | 已支持 |
 | `SheetCreated/Deleted/Moved/NameChanged` | 工作表生命周期通知 | 当前使用底层 mutation，事件仅用于业务 UI | mutation 已支持 |
@@ -62,8 +68,9 @@
 | 字体、颜色、边框、对齐、换行 | `SetStyleCommand` 及样式命令 | `cell.s` 内联样式 | 已支持 | 增加真实浏览器视觉回归 |
 | 数字、货币、百分比格式 | `SetNumfmtMutation`、数字格式命令 | `cell.s.n` | 已支持 | 增加真实浏览器视觉回归 |
 | 自动填充、上下左右复制、移动范围 | fill/copy/move/reorder commands | 最终 `sheet.cells` | 部分支持 | 对每种命令验证最终变更范围 |
-| 区域和整行排序 | sheets-sort commands / `SheetRangeSorted` | 最终 `sheet.cells` 或稳定 `rowOrder` | 未支持 | 已纳入路线图阶段 D.1；区分区域值排序与整行稳定 ID 排序，并验证并发编辑、公式和撤销重做 |
-| 共享筛选、个人筛选视图 | sheets-filter model / commands | 独立筛选 Map；个人视图保持本地 | 未支持 | 已纳入路线图阶段 D.1；只同步筛选规则，筛选临时隐藏不得覆盖显式行隐藏 |
+| 区域和整行排序 | sheets-sort commands / `ReorderRangeMutation` | 一个事务内的最终 `sheet.cells` | 已支持 | 已覆盖升降序、标题行、公式相对引用校正、货币格式、刷新、协同安全撤销重做及离线并发收敛；首版不对 `rowOrder` 做 CRDT move |
+| 共享筛选 | sheets-filter model / filter mutations | `sheet.sharedFilter`：稳定范围锚点及按 columnId 拆分的条件 Map | 已支持 | 已覆盖同步、刷新、撤销重做、远端值重算、结构变化、离线不同列条件合并和手动隐藏隔离；派生隐藏行不持久化；当前 XLSX 导入导出暂不保留筛选条件 |
+| 个人筛选视图 | sheets-filter sync switch / 本地用户状态 | 不进入公共 Y.Doc | 未支持（已预留） | 当前产品范围暂不实现；以后复用相同条件序列化结构，按 `userId + documentId + sheetId` 本地或服务端保存 |
 | 单元格批注 | sheets-note model / commands | 稳定行列 ID 锚定的 `sheet.notes` | 未支持 | 已纳入路线图阶段 D.1；首版增删改和作者时间，后续扩展回复、提及、解决状态和附件 |
 | 插入、删除行列 | `InsertRowMutation`、`RemoveRowMutation`、`InsertColMutation`、`RemoveColMutation` | `rowOrder`、`columnOrder` | 已支持 | 已覆盖双客户端离线同位置行列插入、删除、重连收敛及公式引用浏览器回归 |
 | 移动行列 | `MoveRowsMutation`、`MoveColsMutation` | 稳定 ID 顺序 | 未支持 | 设计无重复的 CRDT move 语义 |
@@ -102,6 +109,8 @@
 | `UniverYjsAdapter` | 单元格值、公式、清空、批量范围和内联样式 |
 | `UniverYjsDimensionAdapter` | 固定行高、内容/图片自动撑高状态和列宽 |
 | `UniverYjsStructureAdapter` | 插入和删除行列 |
+| `UniverYjsSortAdapter` | 捕获成功的范围排序、校正随行移动的相对公式，并将最终单元格状态作为一个 Yjs 事务提交 |
+| `UniverYjsFilterAdapter` | 同步共享筛选范围和列条件、回放远端 mutation、触发远端值变化后的本地重算，并保持手动隐藏独立 |
 | `UniverYjsVisibilityAdapter` | 隐藏和取消隐藏行列 |
 | `UniverYjsFreezeAdapter` | 冻结和取消冻结行列；结构变化后按稳定 ID 还原坐标 |
 | `UniverYjsMergeAdapter` | 合并和取消合并 |
@@ -115,7 +124,7 @@
 
 1. P0：服务端文档持久化设计与实现；本地协作 MVP 的持续批量写入、循环写入检测、工作表生命周期、合并、冻结、隐藏、尺寸、Canvas 鼠标、键盘、公式错误值及行列离线并发均已覆盖。
 2. P0：补充持久化后的服务重启、文档恢复与数据损坏保护测试。
-3. P1：排序、共享/个人筛选和单元格批注；按路线图阶段 D.1 实施。
+3. P1：排序和共享筛选已完成；个人筛选已预留，继续实现单元格批注。
 4. P1：移动行列、工作表隐藏/Tab 颜色、网格线和其他共享配置。
 5. P1：定义名称、范围元数据和大工作表复制。
 6. P2：保护与权限；必须和服务端鉴权一起实施。
@@ -126,7 +135,7 @@
 下面的区块是机器校验区，不要手工调整排序。
 
 <!-- generated-univer-api-inventory:start -->
-Inventory version: Univer OSS 0.25.1; 260 public command-like exports; 61 facade events.
+Inventory version: Univer OSS 0.25.1; 284 public command-like exports; 67 facade events.
 
 ### @univerjs/core
 
@@ -471,6 +480,48 @@ SheetSkeletonChanged
 SheetZoomChanged
 ```
 
+### @univerjs/sheets-filter
+
+Commands / mutations / operations (10):
+
+```text
+ClearSheetsFilterCriteriaCommand
+ReCalcSheetsFilterCommand
+ReCalcSheetsFilterMutation
+RemoveSheetFilterCommand
+RemoveSheetsFilterMutation
+SetSheetFilterRangeCommand
+SetSheetsFilterCriteriaCommand
+SetSheetsFilterCriteriaMutation
+SetSheetsFilterRangeMutation
+SmartToggleSheetsFilterCommand
+```
+
+Facade events (4):
+
+```text
+SheetBeforeRangeFilter
+SheetBeforeRangeFilterClear
+SheetRangeFilterCleared
+SheetRangeFiltered
+```
+
+### @univerjs/sheets-filter-ui
+
+Commands / mutations / operations (3):
+
+```text
+ChangeFilterByOperation
+CloseFilterPanelOperation
+OpenFilterPanelOperation
+```
+
+Facade events (0):
+
+```text
+(none)
+```
+
 ### @univerjs/sheets-formula
 
 Commands / mutations / operations (2):
@@ -530,6 +581,44 @@ Commands / mutations / operations (0):
 
 ```text
 (none)
+```
+
+Facade events (0):
+
+```text
+(none)
+```
+
+### @univerjs/sheets-sort
+
+Commands / mutations / operations (1):
+
+```text
+SortRangeCommand
+```
+
+Facade events (2):
+
+```text
+SheetBeforeRangeSort
+SheetRangeSorted
+```
+
+### @univerjs/sheets-sort-ui
+
+Commands / mutations / operations (10):
+
+```text
+SortRangeAscCommand
+SortRangeAscExtCommand
+SortRangeAscExtInCtxMenuCommand
+SortRangeAscInCtxMenuCommand
+SortRangeCustomCommand
+SortRangeCustomInCtxMenuCommand
+SortRangeDescCommand
+SortRangeDescExtCommand
+SortRangeDescExtInCtxMenuCommand
+SortRangeDescInCtxMenuCommand
 ```
 
 Facade events (0):

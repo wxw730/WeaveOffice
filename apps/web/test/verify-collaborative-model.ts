@@ -412,6 +412,90 @@ function verifyNewSchema(): void {
   peerWorkbook.destroy()
 }
 
+function verifySharedFilterModelAndMigration(): void {
+  const sourceDocument = new Y.Doc()
+  const sourceWorkbook = createLocalCollaborativeWorkbook(
+    initialWorkbook,
+    sourceDocument,
+  )
+  const sourceSheet = sourceWorkbook.getSheet('sheet-1')
+
+  assert(sourceSheet)
+  sourceDocument.transact(() => {
+    sourceSheet.setSharedFilterRange({
+      startRow: 0,
+      endRow: 2,
+      startColumn: 0,
+      endColumn: 2,
+    })
+    sourceSheet.setSharedFilterCriteria(1, {
+      filters: { filters: ['6', '12'] },
+    })
+  }, 'verify-shared-filter')
+
+  const peerDocument = new Y.Doc()
+  Y.applyUpdate(peerDocument, Y.encodeStateAsUpdate(sourceDocument))
+  const peerWorkbook = createLocalCollaborativeWorkbook(undefined, peerDocument)
+  const peerSheet = peerWorkbook.getSheet('sheet-1')
+
+  assert(peerSheet)
+  assert.deepEqual(peerSheet.getSharedFilterRange(), {
+    startRow: 0,
+    endRow: 2,
+    startColumn: 0,
+    endColumn: 2,
+  })
+  assert.deepEqual(
+    peerSheet.sharedFilterCriteria.get(peerSheet.getColumnId(1) as string),
+    { filters: { filters: ['6', '12'] } },
+  )
+
+  peerDocument.transact(() => {
+    peerSheet.insertRows(1, 1)
+    peerSheet.insertColumns(0, 1)
+  }, 'verify-shared-filter-stable-anchors')
+  assert.deepEqual(peerSheet.getSharedFilterRange(), {
+    startRow: 0,
+    endRow: 3,
+    startColumn: 1,
+    endColumn: 3,
+  })
+  assert.equal(
+    peerSheet.sharedFilterCriteria.has(peerSheet.getColumnId(2) as string),
+    true,
+  )
+
+  const migrationDocument = new Y.Doc()
+  Y.applyUpdate(migrationDocument, Y.encodeStateAsUpdate(sourceDocument))
+  const collaborationMeta = migrationDocument.getMap<unknown>(
+    'collaborationMeta',
+  )
+  const legacySheetRoot = migrationDocument
+    .getMap<Y.Map<unknown>>('sheets')
+    .get('sheet-1')
+  assert(legacySheetRoot)
+  collaborationMeta.set('schemaVersion', 6)
+  legacySheetRoot.delete('sharedFilter')
+
+  const migratedWorkbook = createLocalCollaborativeWorkbook(
+    undefined,
+    migrationDocument,
+  )
+  const migratedSheet = migratedWorkbook.getSheet('sheet-1')
+  assert(migratedSheet)
+  assert.equal(
+    migratedWorkbook.getSchemaVersion(),
+    CURRENT_COLLABORATION_SCHEMA_VERSION,
+  )
+  assert.equal(migratedSheet.getSharedFilterRange(), undefined)
+  assert.equal(migratedSheet.sharedFilterCriteria.size, 0)
+  assert.equal(migratedSheet.sharedFilter.get('scope'), 'shared')
+
+  sourceWorkbook.destroy()
+  peerWorkbook.destroy()
+  migratedWorkbook.destroy()
+}
+
 function verifyLegacyMigration(): void {
   const document = new Y.Doc()
   const workbookMeta = document.getMap<unknown>('workbookMeta')
@@ -1205,6 +1289,7 @@ verifyCompleteCellStyleConvergence()
 verifyLogicalEmptyCellNormalization()
 verifyRepeatedStyleCompression()
 verifyNewSchema()
+verifySharedFilterModelAndMigration()
 verifyLegacyMigration()
 verifyVersionTwoMergeMigration()
 verifyVersionFourExplicitHeightMigration()
@@ -1218,5 +1303,5 @@ verifyCollaborativeUndoRedoIsolation()
 verifyRemoteOnlyChangesCannotBeUndone()
 verifyFloatingImageConvergenceAndMigration()
 console.log(
-  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, shared style catalog compression, complete cell styles, conservative empty-cell normalization, rich text, fixed and automatic row dimensions, formula normalization, merge and freeze migration, floating image resize data, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
+  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, shared style catalog compression, complete cell styles, conservative empty-cell normalization, rich text, fixed and automatic row dimensions, formula normalization, merge and freeze migration, shared filter state and migration, floating image resize data, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
 )

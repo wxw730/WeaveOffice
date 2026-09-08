@@ -10,10 +10,14 @@ const PACKAGE_NAMES = [
   'core',
   'sheets',
   'sheets-ui',
+  'sheets-filter',
+  'sheets-filter-ui',
   'sheets-formula',
   'sheets-formula-ui',
   'sheets-numfmt',
   'sheets-numfmt-ui',
+  'sheets-sort',
+  'sheets-sort-ui',
 ]
 
 const repositoryRoot = path.resolve(

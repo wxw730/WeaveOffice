@@ -8,6 +8,12 @@ import type {
 } from '@univerjs/core'
 import type { ISheetImage } from '@univerjs/sheets-drawing'
 
+export type {
+  CollaborativeSpreadsheetFilterColumn,
+  CollaborativeSpreadsheetFilterRange,
+  CollaborativeSpreadsheetFilterScope,
+} from '@weaveoffice/shared'
+
 export type CollaborativeWorkbookMeta = Omit<
   IWorkbookData,
   'sheets' | 'sheetOrder'

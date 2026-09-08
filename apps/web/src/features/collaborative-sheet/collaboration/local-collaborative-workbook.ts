@@ -10,6 +10,7 @@ import * as Y from 'yjs'
 
 import {
   CURRENT_COLLABORATION_SCHEMA_VERSION,
+  SHARED_SPREADSHEET_FILTER_SCOPE,
   createCollaborativeStyleId,
   isCollaborativeCellDataLogicallyEmpty,
   isCollaborativeStyleEqual,
@@ -33,6 +34,8 @@ import type {
   CollaborativeFreezeData,
   CollaborativeMergeData,
   CollaborativeRowData,
+  CollaborativeSpreadsheetFilterColumn,
+  CollaborativeSpreadsheetFilterRange,
   CollaborativeWorkbookMeta,
   CollaborativeWorksheetConfig,
   CollaborativeWorksheetMeta,
@@ -55,6 +58,10 @@ const MERGES_KEY = 'merges'
 const SHEET_CONFIG_KEY = 'config'
 const SHEET_FREEZE_KEY = 'freeze'
 const SHEET_DRAWINGS_KEY = 'drawings'
+const SHEET_SHARED_FILTER_KEY = 'sharedFilter'
+const SHARED_FILTER_CRITERIA_KEY = 'criteria'
+const SHARED_FILTER_RANGE_KEY = 'range'
+const SHARED_FILTER_SCOPE_KEY = 'scope'
 
 export { CURRENT_COLLABORATION_SCHEMA_VERSION } from '@weaveoffice/shared'
 const BOOLEAN_FALSE: BooleanNumber = 0
@@ -291,6 +298,8 @@ export class LocalCollaborativeSheet {
   readonly config: Y.Map<unknown>
   readonly freeze: Y.Map<unknown>
   readonly drawings: Y.Map<CollaborativeDrawingData>
+  readonly sharedFilter: Y.Map<unknown>
+  readonly sharedFilterCriteria: Y.Map<CollaborativeSpreadsheetFilterColumn>
 
   constructor(
     private readonly document: Y.Doc,
@@ -307,6 +316,11 @@ export class LocalCollaborativeSheet {
     this.config = getRequiredMap(root, SHEET_CONFIG_KEY)
     this.freeze = getRequiredMap(root, SHEET_FREEZE_KEY)
     this.drawings = getRequiredMap(root, SHEET_DRAWINGS_KEY)
+    this.sharedFilter = getRequiredMap(root, SHEET_SHARED_FILTER_KEY)
+    this.sharedFilterCriteria = getRequiredMap(
+      this.sharedFilter,
+      SHARED_FILTER_CRITERIA_KEY,
+    )
   }
 
   getMeta(): CollaborativeWorksheetMeta {
@@ -357,6 +371,82 @@ export class LocalCollaborativeSheet {
 
   deleteDrawing(drawingId: string): void {
     this.drawings.delete(drawingId)
+  }
+
+  getSharedFilterRangeData():
+    | CollaborativeSpreadsheetFilterRange
+    | undefined {
+    const data = this.sharedFilter.get(SHARED_FILTER_RANGE_KEY)
+
+    if (
+      typeof data !== 'object' ||
+      data === null ||
+      typeof (data as CollaborativeSpreadsheetFilterRange).startRowId !==
+        'string' ||
+      typeof (data as CollaborativeSpreadsheetFilterRange).endRowId !==
+        'string' ||
+      typeof (data as CollaborativeSpreadsheetFilterRange).startColumnId !==
+        'string' ||
+      typeof (data as CollaborativeSpreadsheetFilterRange).endColumnId !==
+        'string'
+    ) {
+      return undefined
+    }
+
+    return cloneValue(data as CollaborativeSpreadsheetFilterRange)
+  }
+
+  getSharedFilterRange(): IRange | undefined {
+    const data = this.getSharedFilterRangeData()
+
+    if (!data) {
+      return undefined
+    }
+
+    const startRow = this.getRowIndex(data.startRowId)
+    const endRow = this.getRowIndex(data.endRowId)
+    const startColumn = this.getColumnIndex(data.startColumnId)
+    const endColumn = this.getColumnIndex(data.endColumnId)
+
+    return startRow === undefined ||
+      endRow === undefined ||
+      startColumn === undefined ||
+      endColumn === undefined ||
+      startRow > endRow ||
+      startColumn > endColumn
+      ? undefined
+      : { startRow, endRow, startColumn, endColumn }
+  }
+
+  setSharedFilterRange(range: IRange): void {
+    this.sharedFilter.set(
+      SHARED_FILTER_SCOPE_KEY,
+      SHARED_SPREADSHEET_FILTER_SCOPE,
+    )
+    this.sharedFilter.set(SHARED_FILTER_RANGE_KEY, {
+      startRowId: this.getRequiredRowId(range.startRow),
+      endRowId: this.getRequiredRowId(range.endRow),
+      startColumnId: this.getRequiredColumnId(range.startColumn),
+      endColumnId: this.getRequiredColumnId(range.endColumn),
+    } satisfies CollaborativeSpreadsheetFilterRange)
+  }
+
+  setSharedFilterCriteria(
+    column: number,
+    criteria: CollaborativeSpreadsheetFilterColumn | null,
+  ): void {
+    const columnId = this.getRequiredColumnId(column)
+
+    if (criteria === null) {
+      this.sharedFilterCriteria.delete(columnId)
+    } else {
+      this.sharedFilterCriteria.set(columnId, cloneValue(criteria))
+    }
+  }
+
+  clearSharedFilter(): void {
+    this.sharedFilter.delete(SHARED_FILTER_RANGE_KEY)
+    this.sharedFilterCriteria.clear()
   }
 
   setFreeze(freeze: IFreeze | undefined): void {
@@ -1108,6 +1198,16 @@ export class LocalCollaborativeWorkbook {
     root.set(SHEET_CONFIG_KEY, new Y.Map<unknown>())
     root.set(SHEET_FREEZE_KEY, new Y.Map<unknown>())
     root.set(SHEET_DRAWINGS_KEY, new Y.Map<CollaborativeDrawingData>())
+    const sharedFilter = new Y.Map<unknown>()
+    sharedFilter.set(
+      SHARED_FILTER_SCOPE_KEY,
+      SHARED_SPREADSHEET_FILTER_SCOPE,
+    )
+    sharedFilter.set(
+      SHARED_FILTER_CRITERIA_KEY,
+      new Y.Map<CollaborativeSpreadsheetFilterColumn>(),
+    )
+    root.set(SHEET_SHARED_FILTER_KEY, sharedFilter)
     this.sheets.set(sheetId, root)
 
     const sheet = new LocalCollaborativeSheet(
@@ -1309,6 +1409,12 @@ export class LocalCollaborativeWorkbook {
         }
       }
 
+      if (currentVersion < 7) {
+        for (const root of this.sheets.values()) {
+          this.migrateSheetSharedFilter(root)
+        }
+      }
+
       if (currentVersion < 2) {
         for (const root of this.sheets.values()) {
           this.migrateSheetToStableDimensionIds(root)
@@ -1436,6 +1542,40 @@ export class LocalCollaborativeWorkbook {
     if (!(root.get(SHEET_DRAWINGS_KEY) instanceof Y.Map)) {
       root.set(SHEET_DRAWINGS_KEY, new Y.Map<CollaborativeDrawingData>())
     }
+  }
+
+  private migrateSheetSharedFilter(root: Y.Map<unknown>): void {
+    if (root.get(SHEET_SHARED_FILTER_KEY) instanceof Y.Map) {
+      const sharedFilter = getRequiredMap<unknown>(
+        root,
+        SHEET_SHARED_FILTER_KEY,
+      )
+
+      if (
+        !(sharedFilter.get(SHARED_FILTER_CRITERIA_KEY) instanceof Y.Map)
+      ) {
+        sharedFilter.set(
+          SHARED_FILTER_CRITERIA_KEY,
+          new Y.Map<CollaborativeSpreadsheetFilterColumn>(),
+        )
+      }
+      sharedFilter.set(
+        SHARED_FILTER_SCOPE_KEY,
+        SHARED_SPREADSHEET_FILTER_SCOPE,
+      )
+      return
+    }
+
+    const sharedFilter = new Y.Map<unknown>()
+    sharedFilter.set(
+      SHARED_FILTER_SCOPE_KEY,
+      SHARED_SPREADSHEET_FILTER_SCOPE,
+    )
+    sharedFilter.set(
+      SHARED_FILTER_CRITERIA_KEY,
+      new Y.Map<CollaborativeSpreadsheetFilterColumn>(),
+    )
+    root.set(SHEET_SHARED_FILTER_KEY, sharedFilter)
   }
 
   private migrateSheetMergesToStableIds(root: Y.Map<unknown>): void {
