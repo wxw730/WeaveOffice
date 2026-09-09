@@ -9,6 +9,7 @@
   "dependencies": {
     "@univerjs/core": "0.25.1",
     "exceljs": "4.4.0",
+    "jszip": "3.10.1",
     "yjs": "13.6.32"
   }
 }

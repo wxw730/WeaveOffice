@@ -16,6 +16,11 @@ import {
   initializeCurrentSpreadsheetSheetAdditiveStructures,
   isCollaborativeCellDataLogicallyEmpty,
   isCollaborativeStyleEqual,
+  type CollaborativeSpreadsheetFilterColumn,
+  type CollaborativeSpreadsheetFilterRange,
+  type CollaborativeSpreadsheetNote,
+  type SpreadsheetInterchangeFeatures,
+  type SpreadsheetInterchangeSheetFeatures,
 } from '@weaveoffice/shared'
 
 const COLLABORATION_META_KEY = 'collaborationMeta'
@@ -33,6 +38,7 @@ const COLUMN_ORDER_KEY = 'columnOrder'
 const MERGES_KEY = 'merges'
 const SHEET_CONFIG_KEY = 'config'
 const SHEET_FREEZE_KEY = 'freeze'
+const SHARED_FILTER_RANGE_KEY = 'range'
 
 interface CollaborativeMergeData {
   startRowId: string
@@ -224,6 +230,7 @@ function populateWorksheetRoot(
   sheetId: string,
   worksheet: Partial<IWorksheetData>,
   styleCatalog: Y.Map<IStyleData>,
+  features: SpreadsheetInterchangeSheetFeatures | undefined,
 ): Y.Map<unknown> {
   const root = new Y.Map<unknown>()
   const meta = new Y.Map<unknown>()
@@ -250,7 +257,8 @@ function populateWorksheetRoot(
   root.set(MERGES_KEY, merges)
   root.set(SHEET_CONFIG_KEY, config)
   root.set(SHEET_FREEZE_KEY, freezeMap)
-  initializeCurrentSpreadsheetSheetAdditiveStructures(root)
+  const additiveStructures =
+    initializeCurrentSpreadsheetSheetAdditiveStructures(root)
 
   const {
     id = sheetId,
@@ -308,12 +316,54 @@ function populateWorksheetRoot(
     }
   }
 
+  const sharedFilter = additiveStructures.sharedFilter
+  const notes = additiveStructures.notes
+  if (features?.sharedFilter) {
+    const range = features.sharedFilter.range
+    const rangeData: CollaborativeSpreadsheetFilterRange | undefined =
+      rowIds[range.startRow] &&
+      rowIds[range.endRow] &&
+      columnIds[range.startColumn] &&
+      columnIds[range.endColumn]
+        ? {
+            startRowId: rowIds[range.startRow],
+            endRowId: rowIds[range.endRow],
+            startColumnId: columnIds[range.startColumn],
+            endColumnId: columnIds[range.endColumn],
+          }
+        : undefined
+    if (rangeData) {
+      sharedFilter.set(SHARED_FILTER_RANGE_KEY, rangeData)
+      const criteria = additiveStructures.sharedFilterCriteria as Y.Map<CollaborativeSpreadsheetFilterColumn>
+      for (const entry of features.sharedFilter.columns) {
+        const columnId = columnIds[entry.column]
+        if (columnId) {
+          criteria.set(columnId, cloneValue(entry.criteria))
+        }
+      }
+    }
+  }
+
+  if (features?.notes) {
+    for (const entry of features.notes) {
+      const rowId = rowIds[entry.row]
+      const columnId = columnIds[entry.column]
+      if (rowId && columnId) {
+        ;(notes as Y.Map<CollaborativeSpreadsheetNote>).set(
+          createCellKey(rowId, columnId),
+          cloneValue(entry.note),
+        )
+      }
+    }
+  }
+
   return root
 }
 
 /** Encodes an imported workbook directly into the current sparse Yjs schema. */
 export function encodeInitialWorkbookUpdate(
   workbook: IWorkbookData,
+  features?: SpreadsheetInterchangeFeatures,
 ): Uint8Array {
   const document = new Y.Doc()
 
@@ -352,7 +402,12 @@ export function encodeInitialWorkbookUpdate(
         if (worksheet) {
           sheets.set(
             sheetId,
-            populateWorksheetRoot(sheetId, worksheet, styleCatalog),
+            populateWorksheetRoot(
+              sheetId,
+              worksheet,
+              styleCatalog,
+              features?.sheets[sheetId],
+            ),
           )
           sheetOrder.push([sheetId])
         }

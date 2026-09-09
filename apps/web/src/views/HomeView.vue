@@ -24,6 +24,7 @@ import {
   ElMenu,
   ElMenuItem,
   ElMessage,
+  ElMessageBox,
   ElResult,
   ElSkeleton,
   ElTable,
@@ -49,6 +50,7 @@ import 'element-plus/es/components/main/style/css'
 import 'element-plus/es/components/menu/style/css'
 import 'element-plus/es/components/menu-item/style/css'
 import 'element-plus/es/components/message/style/css'
+import 'element-plus/es/components/message-box/style/css'
 import 'element-plus/es/components/result/style/css'
 import 'element-plus/es/components/skeleton/style/css'
 import 'element-plus/es/components/table/style/css'
@@ -499,17 +501,26 @@ async function saveRename(document: DocumentSummary): Promise<void> {
 }
 
 async function handleTrash(document: DocumentSummary): Promise<void> {
-  if (
-    operatingDocumentId.value ||
-    !window.confirm(`确定将“${document.title}”移到回收站吗？`)
-  ) {
-    return
-  }
+  if (operatingDocumentId.value) return
 
   operatingDocumentId.value = document.id
-  clearHomeError()
 
   try {
+    try {
+      await ElMessageBox.confirm(
+        `确定将“${document.title}”移到回收站吗？`,
+        '移到回收站',
+        {
+          type: 'warning',
+          confirmButtonText: '确定',
+          cancelButtonText: '取消',
+        },
+      )
+    } catch {
+      return
+    }
+
+    clearHomeError()
     await trashDocument(document.id)
     documents.value = documents.value.filter((item) => item.id !== document.id)
   } catch (error) {

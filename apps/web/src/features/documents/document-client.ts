@@ -67,7 +67,9 @@ export interface DocumentExportFile {
   fileName: string
 }
 
-export type SpreadsheetExportFile = DocumentExportFile
+export interface SpreadsheetExportFile extends DocumentExportFile {
+  warnings: string[]
+}
 
 interface DocumentListResponse {
   documents: DocumentSummary[]
@@ -273,9 +275,23 @@ export async function exportXlsxDocument(
     throw await readApiError(response)
   }
 
+  let warnings: string[] = []
+  const encodedWarnings = response.headers.get('x-weaveoffice-export-warnings')
+  if (encodedWarnings) {
+    try {
+      const value: unknown = JSON.parse(decodeURIComponent(encodedWarnings))
+      if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+        warnings = value
+      }
+    } catch {
+      // A malformed optional warning header must not block the download.
+    }
+  }
+
   return {
     blob: await response.blob(),
     fileName: readDownloadFileName(response, title, 'xlsx'),
+    warnings,
   }
 }
 

@@ -22,23 +22,36 @@ function ensureMap(root: Y.Map<unknown>, key: string): Y.Map<unknown> {
   return map
 }
 
-function createSharedFilter(): Y.Map<unknown> {
+function createSharedFilter(): {
+  criteria: Y.Map<unknown>
+  sharedFilter: Y.Map<unknown>
+} {
   const sharedFilter = new Y.Map<unknown>()
+  const criteria = new Y.Map<unknown>()
   sharedFilter.set(
     SHARED_FILTER_SCOPE_KEY,
     SHARED_SPREADSHEET_FILTER_SCOPE,
   )
-  sharedFilter.set(SHARED_FILTER_CRITERIA_KEY, new Y.Map<unknown>())
-  return sharedFilter
+  sharedFilter.set(SHARED_FILTER_CRITERIA_KEY, criteria)
+  return { criteria, sharedFilter }
+}
+
+export interface InitializedSpreadsheetSheetAdditiveStructures {
+  notes: Y.Map<unknown>
+  sharedFilter: Y.Map<unknown>
+  sharedFilterCriteria: Y.Map<unknown>
 }
 
 /** Initializes additive structures on a brand-new, not-yet-integrated sheet. */
 export function initializeCurrentSpreadsheetSheetAdditiveStructures(
   root: Y.Map<unknown>,
-): void {
+): InitializedSpreadsheetSheetAdditiveStructures {
+  const notes = new Y.Map<unknown>()
+  const { criteria, sharedFilter } = createSharedFilter()
   root.set(SHEET_DRAWINGS_KEY, new Y.Map<unknown>())
-  root.set(SHEET_NOTES_KEY, new Y.Map<unknown>())
-  root.set(SHEET_SHARED_FILTER_KEY, createSharedFilter())
+  root.set(SHEET_NOTES_KEY, notes)
+  root.set(SHEET_SHARED_FILTER_KEY, sharedFilter)
+  return { notes, sharedFilter, sharedFilterCriteria: criteria }
 }
 
 /**
@@ -61,7 +74,7 @@ export function ensureCurrentSpreadsheetSheetAdditiveStructures(
   const sharedFilter: Y.Map<unknown> =
     currentSharedFilter instanceof Y.Map
       ? (currentSharedFilter as Y.Map<unknown>)
-      : createSharedFilter()
+      : createSharedFilter().sharedFilter
   if (sharedFilter !== currentSharedFilter) {
     root.set(SHEET_SHARED_FILTER_KEY, sharedFilter)
   }

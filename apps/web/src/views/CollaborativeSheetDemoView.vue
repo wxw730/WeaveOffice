@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ElButton } from 'element-plus'
+import { ElButton, ElMessage } from 'element-plus'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import 'element-plus/es/components/base/style/css'
 import 'element-plus/es/components/button/style/css'
+import 'element-plus/es/components/message/style/css'
 
 import { currentUser, logout } from '../features/auth'
 import type { CollaborationAwarenessSnapshot } from '../features/collaborative-sheet/collaboration'
@@ -89,6 +90,13 @@ const handleExport = async (): Promise<void> => {
     link.click()
     link.remove()
     URL.revokeObjectURL(url)
+    if (file.warnings.length > 0) {
+      ElMessage.warning({
+        message: file.warnings.join('；'),
+        duration: 6000,
+        showClose: true,
+      })
+    }
   } catch (error) {
     errorMessage.show(toErrorPresentation(error, {
       title: '导出失败',

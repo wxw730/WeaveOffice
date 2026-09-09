@@ -28,7 +28,14 @@ import ExcelJS, {
   type Font,
   type Worksheet,
 } from 'exceljs'
-import { MAX_XLSX_FILE_SIZE_BYTES } from '@weaveoffice/shared'
+import JSZip from 'jszip'
+import {
+  MAX_XLSX_FILE_SIZE_BYTES,
+  type CollaborativeSpreadsheetFilterColumn,
+  type SpreadsheetInterchangeFeatures,
+  type SpreadsheetInterchangeSheetFeatures,
+  type SpreadsheetInterchangeSharedFilter,
+} from '@weaveoffice/shared'
 
 export { MAX_XLSX_FILE_SIZE_BYTES, XLSX_MIME_TYPE } from '@weaveoffice/shared'
 
@@ -87,6 +94,7 @@ export interface SpreadsheetImportStats {
 
 export interface SpreadsheetImportResult {
   workbook: IWorkbookData
+  features: SpreadsheetInterchangeFeatures
   stats: SpreadsheetImportStats
   warnings: string[]
 }
@@ -108,6 +116,31 @@ interface CellPosition {
   row: number
   column: number
 }
+
+interface WorksheetModelWithRows {
+  rows?: Array<{ cells: Array<{ address: string }> }>
+}
+
+interface RawWorksheetFilterResult {
+  filter?: SpreadsheetInterchangeSharedFilter
+  notes?: NonNullable<SpreadsheetInterchangeSheetFeatures['notes']>
+  warnings: string[]
+}
+
+const IMPORTED_NOTE_AUTHOR = {
+  userId: 'xlsx-import',
+  displayName: 'Excel 导入',
+} as const
+const DEFAULT_NOTE_WIDTH = 160
+const DEFAULT_NOTE_HEIGHT = 72
+const SUPPORTED_CUSTOM_FILTER_OPERATORS = new Set([
+  'equal',
+  'greaterThan',
+  'greaterThanOrEqual',
+  'lessThan',
+  'lessThanOrEqual',
+  'notEqual',
+])
 
 function normalizeWorkbookTitle(options: ImportXlsxOptions): string {
   const requestedTitle = options.title?.trim()
@@ -366,6 +399,317 @@ function parseMerge(range: string): IRange | undefined {
     : undefined
 }
 
+function decodeXmlText(value: string): string {
+  return value
+    .replaceAll('&quot;', '"')
+    .replaceAll('&apos;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&')
+}
+
+function readXmlAttributes(source: string): Record<string, string> {
+  const attributes: Record<string, string> = {}
+  const expression = /([\w:-]+)\s*=\s*(["'])(.*?)\2/gu
+  for (const match of source.matchAll(expression)) {
+    if (match[1] && match[3] !== undefined) {
+      attributes[match[1]] = decodeXmlText(match[3])
+    }
+  }
+  return attributes
+}
+
+function resolveZipPath(sourcePath: string, target: string): string {
+  const normalized = target.replaceAll('\\', '/')
+  if (normalized.startsWith('/')) return normalized.slice(1)
+  if (normalized.startsWith('xl/')) return normalized
+  const parts = [...sourcePath.split('/').slice(0, -1), ...normalized.split('/')]
+  const resolved: string[] = []
+  for (const part of parts) {
+    if (!part || part === '.') continue
+    if (part === '..') resolved.pop()
+    else resolved.push(part)
+  }
+  return resolved.join('/')
+}
+
+async function readWorksheetXmlPaths(
+  zip: JSZip,
+): Promise<Array<string | undefined>> {
+  const workbookXml = await zip.file('xl/workbook.xml')?.async('string')
+  const relationshipsXml = await zip
+    .file('xl/_rels/workbook.xml.rels')
+    ?.async('string')
+  if (!workbookXml || !relationshipsXml) return []
+
+  const relationships = new Map<string, string>()
+  for (const match of relationshipsXml.matchAll(/<Relationship\b([^>]*)\/?\s*>/gu)) {
+    const attributes = readXmlAttributes(match[1] ?? '')
+    if (
+      attributes.Id &&
+      attributes.Target &&
+      (attributes.Type?.endsWith('/worksheet') ?? false)
+    ) {
+      relationships.set(
+        attributes.Id,
+        resolveZipPath('xl/workbook.xml', attributes.Target),
+      )
+    }
+  }
+
+  const paths: Array<string | undefined> = []
+  for (const match of workbookXml.matchAll(/<sheet\b([^>]*)\/?\s*>/gu)) {
+    const attributes = readXmlAttributes(match[1] ?? '')
+    paths.push(attributes['r:id'] ? relationships.get(attributes['r:id']) : undefined)
+  }
+  return paths
+}
+
+function parseFilterRange(value: string): IRange | undefined {
+  return parseMerge(value)
+}
+
+function parseRawFilterColumn(
+  source: string,
+): { criteria?: CollaborativeSpreadsheetFilterColumn; warning?: string } {
+  const valueFiltersMatch = /<filters\b([^>]*)>([\s\S]*?)<\/filters>/u.exec(source)
+  if (valueFiltersMatch) {
+    const attributes = readXmlAttributes(valueFiltersMatch[1] ?? '')
+    const filters = Array.from(
+      (valueFiltersMatch[2] ?? '').matchAll(/<filter\b([^>]*)\/?\s*>/gu),
+      (match) => readXmlAttributes(match[1] ?? '').val,
+    ).filter((value): value is string => value !== undefined)
+    return {
+      criteria: {
+        filters: {
+          ...(attributes.blank === '1' ? { blank: true as const } : {}),
+          ...(filters.length > 0 ? { filters } : {}),
+        },
+      },
+    }
+  }
+
+  const customFiltersMatch = /<customFilters\b([^>]*)>([\s\S]*?)<\/customFilters>/u.exec(source)
+  if (customFiltersMatch) {
+    const attributes = readXmlAttributes(customFiltersMatch[1] ?? '')
+    const customFilters = Array.from(
+      (customFiltersMatch[2] ?? '').matchAll(/<customFilter\b([^>]*)\/?\s*>/gu),
+      (match) => readXmlAttributes(match[1] ?? ''),
+    )
+    if (
+      customFilters.length < 1 ||
+      customFilters.length > 2 ||
+      customFilters.some(
+        (entry) =>
+          entry.val === undefined ||
+          (entry.operator !== undefined &&
+            !SUPPORTED_CUSTOM_FILTER_OPERATORS.has(entry.operator)),
+      )
+    ) {
+      return { warning: '包含当前版本无法表达的自定义筛选条件。' }
+    }
+    return {
+      criteria: {
+        customFilters: {
+          ...(attributes.and === '1' ? { and: 1 as const } : {}),
+          customFilters: customFilters.map((entry) => ({
+            val: entry.val ?? '',
+            ...(entry.operator ? { operator: entry.operator } : {}),
+          })),
+        },
+      },
+    }
+  }
+
+  return source.trim().length > 0
+    ? { warning: '包含动态、颜色、图标、日期分组或前十项等暂不支持的筛选条件。' }
+    : {}
+}
+
+function parseRawWorksheetFilter(
+  xml: string,
+  worksheetName: string,
+): RawWorksheetFilterResult {
+  const match = /<autoFilter\b([^>]*?)(?:\/>|>([\s\S]*?)<\/autoFilter>)/u.exec(xml)
+  if (!match) return { warnings: [] }
+
+  const reference = readXmlAttributes(match[1] ?? '').ref
+  const range = reference ? parseFilterRange(reference) : undefined
+  if (!range) {
+    return { warnings: [`工作表“${worksheetName}”的筛选范围无效，已跳过。`] }
+  }
+
+  const columns: SpreadsheetInterchangeSharedFilter['columns'] = []
+  const warnings: string[] = []
+  for (const columnMatch of (match[2] ?? '').matchAll(
+    /<filterColumn\b([^>]*?)(?:\/>|>([\s\S]*?)<\/filterColumn>)/gu,
+  )) {
+    const relativeColumn = Number(readXmlAttributes(columnMatch[1] ?? '').colId)
+    if (!Number.isSafeInteger(relativeColumn) || relativeColumn < 0) {
+      warnings.push(`工作表“${worksheetName}”包含无效的筛选列，已跳过。`)
+      continue
+    }
+    const parsed = parseRawFilterColumn(columnMatch[2] ?? '')
+    if (parsed.criteria) {
+      columns.push({
+        column: range.startColumn + relativeColumn,
+        criteria: parsed.criteria,
+      })
+    }
+    if (parsed.warning) {
+      warnings.push(`工作表“${worksheetName}”${parsed.warning}`)
+    }
+  }
+
+  return { filter: { range, columns }, warnings }
+}
+
+function readXmlTextNodes(source: string): string {
+  return Array.from(source.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gu), (match) =>
+    decodeXmlText((match[1] ?? '').replace(/<[^>]+>/gu, '')),
+  ).join('')
+}
+
+async function readRawWorksheetNotes(
+  zip: JSZip,
+  worksheetPath: string,
+  worksheetName: string,
+): Promise<{
+  notes: NonNullable<SpreadsheetInterchangeSheetFeatures['notes']>
+  warnings: string[]
+}> {
+  const fileName = worksheetPath.split('/').at(-1)
+  if (!fileName) return { notes: [], warnings: [] }
+  const relationshipPath = `${worksheetPath.slice(0, -fileName.length)}_rels/${fileName}.rels`
+  const relationshipsXml = await zip.file(relationshipPath)?.async('string')
+  if (!relationshipsXml) return { notes: [], warnings: [] }
+
+  let commentsPath: string | undefined
+  for (const match of relationshipsXml.matchAll(/<Relationship\b([^>]*)\/?\s*>/gu)) {
+    const attributes = readXmlAttributes(match[1] ?? '')
+    if (
+      attributes.Target &&
+      (attributes.Type?.endsWith('/comments') ?? false)
+    ) {
+      commentsPath = resolveZipPath(worksheetPath, attributes.Target)
+      break
+    }
+  }
+  const commentsXml = commentsPath
+    ? await zip.file(commentsPath)?.async('string')
+    : undefined
+  if (!commentsXml) return { notes: [], warnings: [] }
+
+  const authorsSection = /<authors\b[^>]*>([\s\S]*?)<\/authors>/u.exec(commentsXml)?.[1] ?? ''
+  const authors = Array.from(
+    authorsSection.matchAll(/<author\b[^>]*>([\s\S]*?)<\/author>/gu),
+    (match) => decodeXmlText((match[1] ?? '').replace(/<[^>]+>/gu, '')),
+  )
+  const notes: NonNullable<SpreadsheetInterchangeSheetFeatures['notes']> = []
+  let hasRichText = false
+  for (const match of commentsXml.matchAll(/<comment\b([^>]*)>([\s\S]*?)<\/comment>/gu)) {
+    const attributes = readXmlAttributes(match[1] ?? '')
+    const position = attributes.ref ? parseCellPosition(attributes.ref) : undefined
+    if (!position) continue
+    const body = match[2] ?? ''
+    const content = readXmlTextNodes(body)
+    const authorIndex = Number(attributes.authorId)
+    const authorName = Number.isSafeInteger(authorIndex)
+      ? authors[authorIndex]?.trim()
+      : undefined
+    const author = authorName
+      ? { userId: `xlsx-author-${authorIndex}`, displayName: authorName.slice(0, 120) }
+      : IMPORTED_NOTE_AUTHOR
+    if (/<rPr\b/u.test(body)) hasRichText = true
+    notes.push({
+      row: position.row,
+      column: position.column,
+      note: {
+        id: randomUUID(),
+        content,
+        width: DEFAULT_NOTE_WIDTH,
+        height: DEFAULT_NOTE_HEIGHT,
+        createdAt: 0,
+        createdBy: author,
+        updatedAt: 0,
+        updatedBy: author,
+      },
+    })
+  }
+  const warnings = notes.length > 0
+    ? [
+        `工作表“${worksheetName}”的 Excel 批注正文和作者显示名已导入；时间与批注框尺寸暂不能无损保留${hasRichText ? '，富文本样式已转换为纯文本' : ''}。`,
+      ]
+    : []
+  return { notes, warnings }
+}
+
+async function readRawWorksheetFilters(
+  data: Uint8Array,
+  worksheets: readonly Worksheet[],
+): Promise<RawWorksheetFilterResult[]> {
+  try {
+    const zip = await JSZip.loadAsync(data)
+    const paths = await readWorksheetXmlPaths(zip)
+    return Promise.all(
+      worksheets.map(async (worksheet, index) => {
+        const path = paths[index]
+        const xml = path ? await zip.file(path)?.async('string') : undefined
+        if (!xml || !path) return { warnings: [] }
+        const filterResult = parseRawWorksheetFilter(xml, worksheet.name)
+        const noteResult = await readRawWorksheetNotes(
+          zip,
+          path,
+          worksheet.name,
+        )
+        return {
+          ...filterResult,
+          ...(noteResult.notes.length > 0 ? { notes: noteResult.notes } : {}),
+          warnings: [...filterResult.warnings, ...noteResult.warnings],
+        }
+      }),
+    )
+  } catch {
+    return [{ warnings: ['未能读取 XLSX 的筛选元数据，筛选信息已跳过。'] }]
+  }
+}
+
+function readNoteContent(cell: Cell): string | undefined {
+  if (typeof cell.note === 'string') return cell.note
+  return cell.note?.texts?.map((part) => part.text).join('')
+}
+
+function mapWorksheetNotes(
+  worksheet: Worksheet,
+): NonNullable<SpreadsheetInterchangeSheetFeatures['notes']> {
+  const notes: NonNullable<SpreadsheetInterchangeSheetFeatures['notes']> = []
+  const model = worksheet.model as unknown as WorksheetModelWithRows
+  for (const row of model.rows ?? []) {
+    for (const cellModel of row.cells) {
+      const position = parseCellPosition(cellModel.address)
+      if (!position) continue
+      const cell = worksheet.getCell(cellModel.address)
+      const content = readNoteContent(cell)
+      if (content === undefined) continue
+      notes.push({
+        row: position.row,
+        column: position.column,
+        note: {
+          id: randomUUID(),
+          content,
+          width: DEFAULT_NOTE_WIDTH,
+          height: DEFAULT_NOTE_HEIGHT,
+          createdAt: 0,
+          createdBy: IMPORTED_NOTE_AUTHOR,
+          updatedAt: 0,
+          updatedBy: IMPORTED_NOTE_AUTHOR,
+        },
+      })
+    }
+  }
+  return notes
+}
+
 function pointsToPixels(points: number): number {
   return Math.max(1, Math.round((points * 96) / 72))
 }
@@ -536,10 +880,15 @@ export async function importXlsxWorkbook(
 
   const sheetOrder: string[] = []
   const sheets: IWorkbookData['sheets'] = {}
+  const featureSheets: SpreadsheetInterchangeFeatures['sheets'] = {}
   const populatedCellCount = { value: 0 }
   const date1904 = source.properties.date1904 === true
+  const rawFilters = await readRawWorksheetFilters(data, source.worksheets)
+  const warnings: string[] = rawFilters.flatMap((result) => result.warnings)
 
-  for (const worksheet of source.worksheets) {
+  for (let index = 0; index < source.worksheets.length; index += 1) {
+    const worksheet = source.worksheets[index]
+    if (!worksheet) continue
     const sheetId = `sheet-${randomUUID()}`
     sheetOrder.push(sheetId)
     sheets[sheetId] = mapWorksheet(
@@ -548,13 +897,25 @@ export async function importXlsxWorkbook(
       date1904,
       populatedCellCount,
     )
+    const rawNotes = rawFilters[index]?.notes
+    const notes = rawNotes ?? mapWorksheetNotes(worksheet)
+    if (!rawNotes && notes.length > 0) {
+      warnings.push(
+        `工作表“${worksheet.name}”的 Excel 批注正文已导入；原作者、时间、富文本样式和批注框尺寸暂不能无损保留。`,
+      )
+    }
+    const filter = rawFilters[index]?.filter
+    if (filter || notes.length > 0) {
+      featureSheets[sheetId] = {
+        ...(filter ? { sharedFilter: filter } : {}),
+        ...(notes.length > 0 ? { notes } : {}),
+      }
+    }
   }
 
-  const warnings: string[] = []
   if (source.worksheets.some((worksheet) => worksheet.getImages().length > 0)) {
     warnings.push('当前版本暂不导入 Excel 中的浮动图片。')
   }
-
   return {
     workbook: {
       id: options.workbookId ?? randomUUID(),
@@ -565,6 +926,7 @@ export async function importXlsxWorkbook(
       sheetOrder,
       sheets,
     },
+    features: { sheets: featureSheets },
     stats: {
       sheetCount: sheetOrder.length,
       populatedCellCount: populatedCellCount.value,

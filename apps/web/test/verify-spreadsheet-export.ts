@@ -2,11 +2,13 @@ import assert from 'node:assert/strict'
 
 import type { IWorkbookData, LocaleType } from '@univerjs/core'
 import ExcelJS from 'exceljs'
+import JSZip from 'jszip'
 import * as Y from 'yjs'
 
 import {
   createSpreadsheetExporter,
   decodeCollaborativeWorkbookUpdate,
+  decodeCollaborativeWorkbookUpdateWithFeatures,
   SpreadsheetExportError,
 } from '@weaveoffice/spreadsheet-export'
 import { encodeInitialWorkbookUpdate } from '@weaveoffice/spreadsheet-import'
@@ -65,7 +67,50 @@ const workbook: IWorkbookData = {
 }
 
 async function verify(): Promise<void> {
-  const update = encodeInitialWorkbookUpdate(workbook)
+  const features = {
+    sheets: {
+      'sheet-1': {
+        sharedFilter: {
+          range: { startRow: 0, endRow: 19, startColumn: 0, endColumn: 3 },
+          columns: [
+            {
+              column: 0,
+              criteria: { filters: { blank: true as const, filters: ['设计'] } },
+            },
+            {
+              column: 1,
+              criteria: {
+                customFilters: {
+                  customFilters: [{ operator: 'greaterThan', val: 10 }],
+                },
+              },
+            },
+            {
+              column: 2,
+              criteria: { colorFilters: { cellTextColors: ['#FF0000'] } },
+            },
+          ],
+        },
+        notes: [
+          {
+            row: 1,
+            column: 0,
+            note: {
+              id: 'note-1',
+              content: '导出批注',
+              width: 160,
+              height: 72,
+              createdAt: 1,
+              createdBy: { userId: 'user-1', displayName: '测试用户' },
+              updatedAt: 1,
+              updatedBy: { userId: 'user-1', displayName: '测试用户' },
+            },
+          },
+        ],
+      },
+    },
+  }
+  const update = encodeInitialWorkbookUpdate(workbook, features)
   const decoded = decodeCollaborativeWorkbookUpdate(update)
   assert.equal(decoded.sheets['sheet-1']?.cellData?.[1]?.[1]?.v, 25)
   assert.equal(decoded.sheets['sheet-1']?.cellData?.[1]?.[3]?.f, '=B2*C2')
@@ -75,6 +120,8 @@ async function verify(): Promise<void> {
     startColumn: 1,
     xSplit: 1,
   })
+  const decodedWithFeatures = decodeCollaborativeWorkbookUpdateWithFeatures(update)
+  assert.deepEqual(decodedWithFeatures.features, features)
 
   const legacyDocument = new Y.Doc()
   Y.applyUpdate(legacyDocument, update)
@@ -90,7 +137,11 @@ async function verify(): Promise<void> {
       return collaborationKey === 'available' ? update : null
     },
   })
-  const data = await exporter.exportXlsx('available')
+  const result = await exporter.exportXlsx('available')
+  const data = result.data
+  assert.equal(result.warnings.length, 2)
+  assert.equal(result.warnings.some((warning) => /批注正文/u.test(warning)), true)
+  assert.equal(result.warnings.some((warning) => /颜色筛选/u.test(warning)), true)
   const exported = new ExcelJS.Workbook()
   const arrayBuffer = new ArrayBuffer(data.byteLength)
   new Uint8Array(arrayBuffer).set(data)
@@ -107,6 +158,8 @@ async function verify(): Promise<void> {
   assert.equal(budget.getCell('B2').value, 25)
   assert.equal(budget.getCell('D2').formula, 'B2*C2')
   assert.equal(budget.getCell('D2').numFmt, '¥#,##0.00')
+  assert.equal(budget.getCell('A2').note, '导出批注')
+  assert.equal(budget.autoFilter, 'A1:D20')
   assert.equal(budget.getCell('A1').font.bold, true)
   assert.equal(budget.getCell('A1').fill.type, 'pattern')
   assert.equal(budget.getCell('A1').alignment.wrapText, true)
@@ -120,6 +173,16 @@ async function verify(): Promise<void> {
     assert.equal(budget.views[0].xSplit, 1)
     assert.equal(budget.views[0].ySplit, 1)
   }
+
+  const zip = await JSZip.loadAsync(data)
+  const worksheetXml = await zip.file('xl/worksheets/sheet1.xml')?.async('string')
+  assert(worksheetXml)
+  assert.match(worksheetXml, /<autoFilter ref="A1:D20">/u)
+  assert.match(worksheetXml, /<filters blank="1"><filter val="设计"\/><\/filters>/u)
+  assert.match(
+    worksheetXml,
+    /<customFilter operator="greaterThan" val="10"\/>/u,
+  )
 
   await assert.rejects(
     exporter.exportXlsx('empty'),

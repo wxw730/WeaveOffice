@@ -208,17 +208,23 @@ export function registerExportRoutes(
       }
 
       try {
-        const data = await spreadsheetExporter.exportXlsx(
+        const result = await spreadsheetExporter.exportXlsx(
           request.params.collaborationKey,
         )
-        return reply
+        const response = reply
           .header('cache-control', 'no-store')
           .header(
             'content-disposition',
             createContentDisposition(access.document.title, 'xlsx'),
           )
           .type(XLSX_MIME_TYPE)
-          .send(Buffer.from(data))
+        if (result.warnings.length > 0) {
+          response.header(
+            'x-weaveoffice-export-warnings',
+            encodeURIComponent(JSON.stringify(result.warnings)),
+          )
+        }
+        return response.send(Buffer.from(result.data))
       } catch (error) {
         if (
           error instanceof SpreadsheetExportError ||

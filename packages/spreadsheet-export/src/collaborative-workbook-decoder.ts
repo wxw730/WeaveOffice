@@ -11,7 +11,14 @@ import type {
 } from '@univerjs/core'
 import * as Y from 'yjs'
 
-import { CURRENT_COLLABORATION_SCHEMA_VERSION } from '@weaveoffice/shared'
+import {
+  CURRENT_COLLABORATION_SCHEMA_VERSION,
+  type CollaborativeSpreadsheetFilterColumn,
+  type CollaborativeSpreadsheetFilterRange,
+  type CollaborativeSpreadsheetNote,
+  type SpreadsheetInterchangeFeatures,
+  type SpreadsheetInterchangeSheetFeatures,
+} from '@weaveoffice/shared'
 
 const COLLABORATION_META_KEY = 'collaborationMeta'
 const WORKBOOK_META_KEY = 'workbookMeta'
@@ -27,6 +34,10 @@ const COLUMN_ORDER_KEY = 'columnOrder'
 const MERGES_KEY = 'merges'
 const SHEET_CONFIG_KEY = 'config'
 const SHEET_FREEZE_KEY = 'freeze'
+const SHEET_SHARED_FILTER_KEY = 'sharedFilter'
+const SHEET_NOTES_KEY = 'notes'
+const SHARED_FILTER_CRITERIA_KEY = 'criteria'
+const SHARED_FILTER_RANGE_KEY = 'range'
 
 const DEFAULT_LOCALE = 'zhCN' as LocaleType
 // Schema v6 only adds collaborative floating drawings. The current XLSX
@@ -60,6 +71,11 @@ export class CollaborativeWorkbookDecodeError extends Error {
     this.name = 'CollaborativeWorkbookDecodeError'
     this.code = code
   }
+}
+
+export interface DecodedCollaborativeWorkbook {
+  workbook: IWorkbookData
+  features: SpreadsheetInterchangeFeatures
 }
 
 function cloneValue<T>(value: T): T {
@@ -228,9 +244,96 @@ function decodeWorksheet(
   }
 }
 
-export function decodeCollaborativeWorkbookUpdate(
+function isCollaborativeFilterRange(
+  value: unknown,
+): value is CollaborativeSpreadsheetFilterRange {
+  if (typeof value !== 'object' || value === null) return false
+  const range = value as Partial<CollaborativeSpreadsheetFilterRange>
+  return (
+    typeof range.startRowId === 'string' &&
+    typeof range.endRowId === 'string' &&
+    typeof range.startColumnId === 'string' &&
+    typeof range.endColumnId === 'string'
+  )
+}
+
+function decodeWorksheetFeatures(
+  root: Y.Map<unknown>,
+): SpreadsheetInterchangeSheetFeatures {
+  const rowOrderValue = root.get(ROW_ORDER_KEY)
+  const columnOrderValue = root.get(COLUMN_ORDER_KEY)
+  if (!(rowOrderValue instanceof Y.Array) || !(columnOrderValue instanceof Y.Array)) {
+    return {}
+  }
+  const rowOrder = (rowOrderValue as Y.Array<string>).toArray()
+  const columnOrder = (columnOrderValue as Y.Array<string>).toArray()
+  const rowIndexes = new Map(rowOrder.map((id, index) => [id, index]))
+  const columnIndexes = new Map(columnOrder.map((id, index) => [id, index]))
+  const features: SpreadsheetInterchangeSheetFeatures = {}
+  const sharedFilter = root.get(SHEET_SHARED_FILTER_KEY)
+
+  if (sharedFilter instanceof Y.Map) {
+    const rangeValue = sharedFilter.get(SHARED_FILTER_RANGE_KEY)
+    const criteriaValue = sharedFilter.get(SHARED_FILTER_CRITERIA_KEY)
+    if (isCollaborativeFilterRange(rangeValue)) {
+      const startRow = rowIndexes.get(rangeValue.startRowId)
+      const endRow = rowIndexes.get(rangeValue.endRowId)
+      const startColumn = columnIndexes.get(rangeValue.startColumnId)
+      const endColumn = columnIndexes.get(rangeValue.endColumnId)
+      if (
+        startRow !== undefined &&
+        endRow !== undefined &&
+        startColumn !== undefined &&
+        endColumn !== undefined &&
+        startRow <= endRow &&
+        startColumn <= endColumn
+      ) {
+        const columns: NonNullable<
+          SpreadsheetInterchangeSheetFeatures['sharedFilter']
+        >['columns'] = []
+        if (criteriaValue instanceof Y.Map) {
+          for (const [columnId, criteria] of (
+            criteriaValue as Y.Map<CollaborativeSpreadsheetFilterColumn>
+          ).entries()) {
+            const column = columnIndexes.get(columnId)
+            if (column !== undefined) {
+              columns.push({ column, criteria: cloneValue(criteria) })
+            }
+          }
+        }
+        features.sharedFilter = {
+          range: { startRow, endRow, startColumn, endColumn },
+          columns: columns.sort((left, right) => left.column - right.column),
+        }
+      }
+    }
+  }
+
+  const notesValue = root.get(SHEET_NOTES_KEY)
+  if (notesValue instanceof Y.Map) {
+    const notes: NonNullable<SpreadsheetInterchangeSheetFeatures['notes']> = []
+    for (const [key, note] of (
+      notesValue as Y.Map<CollaborativeSpreadsheetNote>
+    ).entries()) {
+      const identity = parseCellIdentityKey(key)
+      const row = identity ? rowIndexes.get(identity.rowId) : undefined
+      const column = identity ? columnIndexes.get(identity.columnId) : undefined
+      if (row !== undefined && column !== undefined) {
+        notes.push({ row, column, note: cloneValue(note) })
+      }
+    }
+    if (notes.length > 0) {
+      features.notes = notes.sort(
+        (left, right) => left.row - right.row || left.column - right.column,
+      )
+    }
+  }
+  return features
+}
+
+export function decodeCollaborativeWorkbookUpdateWithFeatures(
   update: Uint8Array,
-): IWorkbookData {
+): DecodedCollaborativeWorkbook {
   const document = new Y.Doc()
 
   try {
@@ -267,10 +370,17 @@ export function decodeCollaborativeWorkbookUpdate(
         .sort(),
     ]
     const sheets: IWorkbookData['sheets'] = {}
+    const featureSheets: SpreadsheetInterchangeFeatures['sheets'] = {}
 
     for (const sheetId of sheetOrder) {
       const root = sheetRoots.get(sheetId)
-      if (root) sheets[sheetId] = decodeWorksheet(sheetId, root)
+      if (root) {
+        sheets[sheetId] = decodeWorksheet(sheetId, root)
+        const sheetFeatures = decodeWorksheetFeatures(root)
+        if (sheetFeatures.sharedFilter || sheetFeatures.notes?.length) {
+          featureSheets[sheetId] = sheetFeatures
+        }
+      }
     }
 
     if (sheetOrder.length === 0) {
@@ -281,31 +391,34 @@ export function decodeCollaborativeWorkbookUpdate(
     }
 
     return {
-      id:
-        typeof workbookMeta.id === 'string'
-          ? workbookMeta.id
-          : 'exported-workbook',
-      name:
-        typeof workbookMeta.name === 'string'
-          ? workbookMeta.name
-          : '导出的表格',
-      appVersion:
-        typeof workbookMeta.appVersion === 'string'
-          ? workbookMeta.appVersion
-          : '0.1.0',
-      locale: workbookMeta.locale ?? DEFAULT_LOCALE,
-      styles: { ...(workbookMeta.styles ?? {}), ...styleCatalog },
-      sheetOrder,
-      sheets,
-      ...(workbookMeta.defaultStyle !== undefined
-        ? { defaultStyle: workbookMeta.defaultStyle }
-        : {}),
-      ...(workbookMeta.resources !== undefined
-        ? { resources: workbookMeta.resources }
-        : {}),
-      ...(workbookMeta.custom !== undefined
-        ? { custom: workbookMeta.custom }
-        : {}),
+      workbook: {
+        id:
+          typeof workbookMeta.id === 'string'
+            ? workbookMeta.id
+            : 'exported-workbook',
+        name:
+          typeof workbookMeta.name === 'string'
+            ? workbookMeta.name
+            : '导出的表格',
+        appVersion:
+          typeof workbookMeta.appVersion === 'string'
+            ? workbookMeta.appVersion
+            : '0.1.0',
+        locale: workbookMeta.locale ?? DEFAULT_LOCALE,
+        styles: { ...(workbookMeta.styles ?? {}), ...styleCatalog },
+        sheetOrder,
+        sheets,
+        ...(workbookMeta.defaultStyle !== undefined
+          ? { defaultStyle: workbookMeta.defaultStyle }
+          : {}),
+        ...(workbookMeta.resources !== undefined
+          ? { resources: workbookMeta.resources }
+          : {}),
+        ...(workbookMeta.custom !== undefined
+          ? { custom: workbookMeta.custom }
+          : {}),
+      },
+      features: { sheets: featureSheets },
     }
   } catch (error) {
     if (error instanceof CollaborativeWorkbookDecodeError) throw error
@@ -316,4 +429,10 @@ export function decodeCollaborativeWorkbookUpdate(
   } finally {
     document.destroy()
   }
+}
+
+export function decodeCollaborativeWorkbookUpdate(
+  update: Uint8Array,
+): IWorkbookData {
+  return decodeCollaborativeWorkbookUpdateWithFeatures(update).workbook
 }

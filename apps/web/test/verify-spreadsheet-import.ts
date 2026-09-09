@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 
 import type { IStyleData } from '@univerjs/core'
 import ExcelJS from 'exceljs'
+import JSZip from 'jszip'
 import * as Y from 'yjs'
 
 import {
@@ -48,12 +49,25 @@ async function createWorkbookFile(): Promise<Uint8Array> {
   budget.getColumn(1).width = 20
   budget.getRow(20).height = 24
   budget.getColumn(10).width = 12
+  budget.autoFilter = 'A1:D2'
+  budget.getCell('C5').note = '请确认项目名称'
 
   const notes = source.addWorksheet('说明')
   notes.getCell('A1').value = '从 Excel 导入'
 
   const buffer = await source.xlsx.writeBuffer()
-  return new Uint8Array(buffer as unknown as ArrayBuffer)
+  const zip = await JSZip.loadAsync(buffer)
+  const worksheet = zip.file('xl/worksheets/sheet1.xml')
+  const xml = await worksheet?.async('string')
+  assert(xml)
+  zip.file(
+    'xl/worksheets/sheet1.xml',
+    xml.replace(
+      /<autoFilter\b[^>]*?\/>/u,
+      '<autoFilter ref="A1:D2"><filterColumn colId="0"><filters blank="1"><filter val="设计"/></filters></filterColumn><filterColumn colId="1"><customFilters><customFilter operator="greaterThan" val="10"/></customFilters></filterColumn><filterColumn colId="2"><top10 val="10"/></filterColumn></autoFilter>',
+    ),
+  )
+  return zip.generateAsync({ type: 'uint8array' })
 }
 
 async function verify(): Promise<void> {
@@ -66,7 +80,9 @@ async function verify(): Promise<void> {
   assert.equal(imported.workbook.name, '年度预算')
   assert.equal(imported.stats.sheetCount, 2)
   assert.equal(imported.stats.populatedCellCount, 10)
-  assert.equal(imported.stats.warningCount, 0)
+  assert.equal(imported.stats.warningCount, 2)
+  assert.equal(imported.warnings.some((warning) => /前十项/u.test(warning)), true)
+  assert.equal(imported.warnings.some((warning) => /批注正文/u.test(warning)), true)
 
   const budgetId = imported.workbook.sheetOrder[0]
   assert(budgetId)
@@ -91,6 +107,29 @@ async function verify(): Promise<void> {
     startColumn: 1,
     startRow: 1,
   })
+  assert.deepEqual(imported.features.sheets[budgetId]?.sharedFilter, {
+    range: { startRow: 0, endRow: 1, startColumn: 0, endColumn: 3 },
+    columns: [
+      {
+        column: 0,
+        criteria: { filters: { blank: true, filters: ['设计'] } },
+      },
+      {
+        column: 1,
+        criteria: {
+          customFilters: {
+            customFilters: [{ operator: 'greaterThan', val: '10' }],
+          },
+        },
+      },
+    ],
+  })
+  assert.equal(imported.features.sheets[budgetId]?.notes?.[0]?.row, 4)
+  assert.equal(imported.features.sheets[budgetId]?.notes?.[0]?.column, 2)
+  assert.equal(
+    imported.features.sheets[budgetId]?.notes?.[0]?.note.content,
+    '请确认项目名称',
+  )
 
   const headerStyle = budget.cellData?.[0]?.[0]?.s as IStyleData
   assert.equal(headerStyle.bl, 1)
@@ -103,7 +142,10 @@ async function verify(): Promise<void> {
   normalizationRow[6] = { v: '', t: 1 }
 
   const yDocument = new Y.Doc()
-  Y.applyUpdate(yDocument, encodeInitialWorkbookUpdate(imported.workbook))
+  Y.applyUpdate(
+    yDocument,
+    encodeInitialWorkbookUpdate(imported.workbook, imported.features),
+  )
   const collaborative = createLocalCollaborativeWorkbook(undefined, yDocument)
   const collaborativeBudget = collaborative.getSheet(budgetId)
   assert(collaborativeBudget)
@@ -124,6 +166,13 @@ async function verify(): Promise<void> {
   assert.equal(collaborativeBudget.getColumn(9)?.w, 89)
   assert.deepEqual(collaborativeBudget.getFreeze(), budget.freeze)
   assert.deepEqual(collaborativeBudget.getMergeRanges(), budget.mergeData)
+  assert.deepEqual(collaborativeBudget.getSharedFilterRange(), {
+    startRow: 0,
+    endRow: 1,
+    startColumn: 0,
+    endColumn: 3,
+  })
+  assert.deepEqual(collaborativeBudget.getNote(4, 2)?.content, '请确认项目名称')
   assert.equal(collaborativeBudget.getCell(10, 5), undefined)
   assert.equal(collaborativeBudget.getCell(10, 6)?.v, '')
   collaborative.destroy()

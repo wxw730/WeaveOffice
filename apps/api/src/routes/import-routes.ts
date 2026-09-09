@@ -230,7 +230,10 @@ export function registerImportRoutes(
           const imported = await spreadsheetImporter.importXlsx(request.body, {
             fileName: request.query.fileName,
           })
-          const initialUpdate = encodeInitialWorkbookUpdate(imported.workbook)
+          const initialUpdate = encodeInitialWorkbookUpdate(
+            imported.workbook,
+            imported.features,
+          )
           const document = await documents.create(
             user.id,
             { title: imported.workbook.name, type: 'spreadsheet' },

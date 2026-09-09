@@ -17,9 +17,16 @@ import ExcelJS, {
   type Worksheet,
   type WorksheetView,
 } from 'exceljs'
+import JSZip from 'jszip'
 
 import type { CollaborationPersistence } from '@weaveoffice/collaboration-core'
-import { decodeCollaborativeWorkbookUpdate } from './collaborative-workbook-decoder.js'
+import type {
+  CollaborativeSpreadsheetFilterColumn,
+  SpreadsheetInterchangeFeatures,
+  SpreadsheetInterchangeSheetFeatures,
+  SpreadsheetInterchangeSharedFilter,
+} from '@weaveoffice/shared'
+import { decodeCollaborativeWorkbookUpdateWithFeatures } from './collaborative-workbook-decoder.js'
 
 const INVALID_SHEET_NAME_CHARACTERS = /[\\/*?:[\]]/gu
 const MAX_SHEET_NAME_LENGTH = 31
@@ -39,7 +46,12 @@ export class SpreadsheetExportError extends Error {
 }
 
 export interface SpreadsheetExporter {
-  exportXlsx(collaborationKey: string): Promise<Uint8Array>
+  exportXlsx(collaborationKey: string): Promise<SpreadsheetExportResult>
+}
+
+export interface SpreadsheetExportResult {
+  data: Uint8Array
+  warnings: string[]
 }
 
 function toExcelColor(
@@ -274,9 +286,130 @@ function populateWorksheet(
   }
 }
 
-export async function exportWorkbookToXlsx(
-  workbook: IWorkbookData,
+function columnIndexToLetters(column: number): string {
+  let value = column + 1
+  let result = ''
+  while (value > 0) {
+    value -= 1
+    result = String.fromCharCode(65 + (value % 26)) + result
+    value = Math.floor(value / 26)
+  }
+  return result
+}
+
+function rangeToReference(range: SpreadsheetInterchangeSharedFilter['range']): string {
+  return `${columnIndexToLetters(range.startColumn)}${range.startRow + 1}:${columnIndexToLetters(range.endColumn)}${range.endRow + 1}`
+}
+
+function escapeXmlAttribute(value: string | number): string {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+}
+
+function serializeFilterCriteria(
+  criteria: CollaborativeSpreadsheetFilterColumn,
+): { xml?: string; warning?: string } {
+  const kinds = [criteria.filters, criteria.customFilters, criteria.colorFilters]
+    .filter((value) => value !== undefined).length
+  const multipleWarning = kinds > 1
+    ? '同一列同时存在多种筛选条件，XLSX 仅保留其中一种。'
+    : undefined
+
+  if (criteria.filters) {
+    const blank = criteria.filters.blank ? ' blank="1"' : ''
+    const values = (criteria.filters.filters ?? [])
+      .map((value) => `<filter val="${escapeXmlAttribute(value)}"/>`)
+      .join('')
+    return { xml: `<filters${blank}>${values}</filters>`, warning: multipleWarning }
+  }
+  if (criteria.customFilters) {
+    const and = criteria.customFilters.and === 1 ? ' and="1"' : ''
+    const values = criteria.customFilters.customFilters
+      .slice(0, 2)
+      .map((item) => {
+        const operator = item.operator
+          ? ` operator="${escapeXmlAttribute(item.operator)}"`
+          : ''
+        return `<customFilter${operator} val="${escapeXmlAttribute(item.val)}"/>`
+      })
+      .join('')
+    return {
+      xml: values ? `<customFilters${and}>${values}</customFilters>` : undefined,
+      warning: multipleWarning,
+    }
+  }
+  if (criteria.colorFilters) {
+    return { warning: '颜色筛选依赖 Excel 样式索引，当前版本未导出该筛选条件。' }
+  }
+  return {}
+}
+
+function createAutoFilterXml(
+  filter: SpreadsheetInterchangeSharedFilter,
+  sheetName: string,
+  warnings: Set<string>,
+): string {
+  const reference = rangeToReference(filter.range)
+  const columns = filter.columns.flatMap((entry) => {
+    if (
+      entry.column < filter.range.startColumn ||
+      entry.column > filter.range.endColumn
+    ) {
+      warnings.add(`工作表“${sheetName}”存在超出筛选范围的条件，已跳过。`)
+      return []
+    }
+    const serialized = serializeFilterCriteria(entry.criteria)
+    if (serialized.warning) {
+      warnings.add(`工作表“${sheetName}”：${serialized.warning}`)
+    }
+    return serialized.xml
+      ? [`<filterColumn colId="${entry.column - filter.range.startColumn}">${serialized.xml}</filterColumn>`]
+      : []
+  }).join('')
+  return columns
+    ? `<autoFilter ref="${reference}">${columns}</autoFilter>`
+    : `<autoFilter ref="${reference}"/>`
+}
+
+async function patchAutoFilters(
+  data: Uint8Array,
+  patches: Array<{ worksheetId: number; xml: string }>,
 ): Promise<Uint8Array> {
+  if (patches.length === 0) return data
+  const zip = await JSZip.loadAsync(data)
+  for (const patch of patches) {
+    const path = `xl/worksheets/sheet${patch.worksheetId}.xml`
+    const file = zip.file(path)
+    const source = await file?.async('string')
+    if (!source) continue
+    const current = /<autoFilter\b[^>]*?(?:\/>|>[\s\S]*?<\/autoFilter>)/u
+    const next = current.test(source)
+      ? source.replace(current, patch.xml)
+      : source.replace('</worksheet>', `${patch.xml}</worksheet>`)
+    zip.file(path, next)
+  }
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' })
+}
+
+function applyInterchangeFeatures(
+  target: Worksheet,
+  features: SpreadsheetInterchangeSheetFeatures | undefined,
+): void {
+  for (const entry of features?.notes ?? []) {
+    target.getCell(entry.row + 1, entry.column + 1).note = entry.note.content
+  }
+  if (features?.sharedFilter) {
+    target.autoFilter = rangeToReference(features.sharedFilter.range)
+  }
+}
+
+export async function exportWorkbookToXlsxWithFeatures(
+  workbook: IWorkbookData,
+  features: SpreadsheetInterchangeFeatures = { sheets: {} },
+): Promise<SpreadsheetExportResult> {
   const target = new ExcelJS.Workbook()
   target.creator = 'WeaveOffice'
   target.created = new Date()
@@ -285,6 +418,8 @@ export async function exportWorkbookToXlsx(
   const visibleSheetIds = workbook.sheetOrder.filter(
     (sheetId) => workbook.sheets[sheetId]?.hidden !== 1,
   )
+  const warnings = new Set<string>()
+  const filterPatches: Array<{ worksheetId: number; xml: string }> = []
 
   for (let index = 0; index < workbook.sheetOrder.length; index += 1) {
     const sheetId = workbook.sheetOrder[index]
@@ -299,6 +434,17 @@ export async function exportWorkbookToXlsx(
           : 'visible',
     })
     populateWorksheet(worksheet, source, workbook)
+    const sheetFeatures = features.sheets[sheetId]
+    applyInterchangeFeatures(worksheet, sheetFeatures)
+    if (sheetFeatures?.sharedFilter) {
+      filterPatches.push({
+        worksheetId: worksheet.id,
+        xml: createAutoFilterXml(sheetFeatures.sharedFilter, source.name ?? name, warnings),
+      })
+    }
+    if (sheetFeatures?.notes?.length) {
+      warnings.add('批注正文已导出；协同作者、时间和批注框尺寸无法无损写入 XLSX。')
+    }
   }
 
   if (target.worksheets.length === 0) {
@@ -310,13 +456,23 @@ export async function exportWorkbookToXlsx(
 
   try {
     const data = await target.xlsx.writeBuffer()
-    return new Uint8Array(data as unknown as ArrayBuffer)
+    const bytes = new Uint8Array(data as unknown as ArrayBuffer)
+    return {
+      data: await patchAutoFilters(bytes, filterPatches),
+      warnings: [...warnings],
+    }
   } catch {
     throw new SpreadsheetExportError(
       'XLSX_EXPORT_FAILED',
       '生成 XLSX 文件失败。',
     )
   }
+}
+
+export async function exportWorkbookToXlsx(
+  workbook: IWorkbookData,
+): Promise<Uint8Array> {
+  return (await exportWorkbookToXlsxWithFeatures(workbook)).data
 }
 
 export function createSpreadsheetExporter(
@@ -332,8 +488,10 @@ export function createSpreadsheetExporter(
         )
       }
 
-      return exportWorkbookToXlsx(
-        decodeCollaborativeWorkbookUpdate(update),
+      const decoded = decodeCollaborativeWorkbookUpdateWithFeatures(update)
+      return exportWorkbookToXlsxWithFeatures(
+        decoded.workbook,
+        decoded.features,
       )
     },
   }
