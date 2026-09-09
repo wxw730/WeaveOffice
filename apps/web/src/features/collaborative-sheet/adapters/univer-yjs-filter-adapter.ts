@@ -1,4 +1,9 @@
-import { ICommandService, type IDisposable, type IRange } from '@univerjs/core'
+import {
+  ICommandService,
+  IUndoRedoService,
+  type IDisposable,
+  type IRange,
+} from '@univerjs/core'
 import type { FUniver } from '@univerjs/core/facade'
 import {
   ReCalcSheetsFilterMutation,
@@ -6,6 +11,7 @@ import {
   SetSheetsFilterCriteriaMutation,
   SetSheetsFilterRangeMutation,
   SheetsFilterService,
+  SheetsFilterSyncController,
   type IFilterColumn,
 } from '@univerjs/sheets-filter'
 import type * as Y from 'yjs'
@@ -207,7 +213,7 @@ export interface UniverYjsFilterAdapterOptions {
   workbookId: string
 }
 
-/** Synchronizes Univer's single worksheet filter as the shared filter mode. */
+/** Synchronizes Univer filters while keeping personal mode entirely local. */
 export class UniverYjsFilterAdapter {
   private readonly localOrigin = Symbol('univer-local-shared-filter')
   private readonly sheetObservers = new Map<string, SheetFilterObservers>()
@@ -218,10 +224,27 @@ export class UniverYjsFilterAdapter {
     event: Y.YMapEvent<Y.Map<unknown>>,
   ) => void
   private readonly commandExecutedListener: IDisposable
+  private readonly filterSyncController: SheetsFilterSyncController
+  private readonly syncModeSubscription: { unsubscribe(): void }
+  private readonly undoRedoService: IUndoRedoService
   private readonly valueChangedListener: IDisposable
+  private sharedModeEnabled: boolean
   private disposed = false
 
   constructor(private readonly options: UniverYjsFilterAdapterOptions) {
+    const firstWorksheet = options.univerAPI
+      .getWorkbook(options.workbookId)
+      ?.getSheets()[0]
+
+    if (!firstWorksheet) {
+      throw new Error('Cannot initialize collaborative filters without a sheet.')
+    }
+
+    this.filterSyncController = firstWorksheet
+      .getInject()
+      .get(SheetsFilterSyncController)
+    this.undoRedoService = firstWorksheet.getInject().get(IUndoRedoService)
+    this.sharedModeEnabled = this.filterSyncController.enabled
     this.sheetsObserver = (event) => {
       for (const sheetId of event.keysChanged) {
         this.refreshSheetObserver(sheetId)
@@ -237,7 +260,9 @@ export class UniverYjsFilterAdapter {
       options.univerAPI.Event.CommandExecuted,
       (event) => {
         if (
+          this.sharedModeEnabled &&
           !this.options.remoteApplyGuard.isApplying &&
+          event.options?.onlyLocal !== true &&
           event.options?.fromCollab !== true &&
           (event.id === SetSheetsFilterRangeMutation.id ||
             event.id === SetSheetsFilterCriteriaMutation.id ||
@@ -257,10 +282,36 @@ export class UniverYjsFilterAdapter {
         }
       },
     )
+    this.syncModeSubscription = this.filterSyncController.enabled$.subscribe(
+      (enabled) => {
+        const changed = enabled !== this.sharedModeEnabled
+        this.sharedModeEnabled = enabled
+
+        if (!changed || this.disposed) {
+          return
+        }
+
+        // The native undo stack must contain only one mode at a time. Shared
+        // changes are undone by Y.UndoManager, while personal changes stay in
+        // Univer's local undo stack.
+        this.undoRedoService.clearUndoRedo(this.options.workbookId)
+
+        if (enabled) {
+          this.pendingPersists.clear()
+          for (const [sheetId, observers] of this.sheetObservers) {
+            this.applySharedFilter(sheetId, observers.sheet)
+          }
+        }
+      },
+    )
   }
 
   getTransactionOrigin(): unknown {
     return this.localOrigin
+  }
+
+  isSharedModeEnabled(): boolean {
+    return this.sharedModeEnabled
   }
 
   dispose(): void {
@@ -269,6 +320,7 @@ export class UniverYjsFilterAdapter {
     }
 
     this.disposed = true
+    this.syncModeSubscription.unsubscribe()
     this.valueChangedListener.dispose()
     this.commandExecutedListener.dispose()
     this.options.collaborativeWorkbook.sheets.unobserve(this.sheetsObserver)
@@ -358,7 +410,10 @@ export class UniverYjsFilterAdapter {
       _events,
       transaction,
     ) => {
-      if (transaction.origin !== this.localOrigin) {
+      if (
+        this.sharedModeEnabled &&
+        transaction.origin !== this.localOrigin
+      ) {
         this.applySharedFilter(sheetId, sheet)
       }
     }
@@ -462,6 +517,19 @@ export class UniverYjsFilterAdapter {
       return
     }
 
+    const rangeData = sheet.getSharedFilterRangeData()
+    const range = sheet.getSharedFilterRange()
+
+    if (rangeData && !range && normalizeInvalidAnchors) {
+      this.options.collaborativeWorkbook.document.transact(() => {
+        sheet.clearSharedFilter()
+      }, this.localOrigin)
+    }
+
+    if (!this.sharedModeEnabled) {
+      return
+    }
+
     const workbook = this.options.univerAPI.getWorkbook(this.options.workbookId)
     const worksheet = workbook?.getSheetBySheetId(sheetId)
 
@@ -471,14 +539,6 @@ export class UniverYjsFilterAdapter {
 
     const commandService = worksheet.getInject().get(ICommandService)
     const filterService = worksheet.getInject().get(SheetsFilterService)
-    const rangeData = sheet.getSharedFilterRangeData()
-    const range = sheet.getSharedFilterRange()
-
-    if (rangeData && !range && normalizeInvalidAnchors) {
-      this.options.collaborativeWorkbook.document.transact(() => {
-        sheet.clearSharedFilter()
-      }, this.localOrigin)
-    }
 
     this.options.remoteApplyGuard.run(() => {
       let filterModel = filterService.getFilterModel(

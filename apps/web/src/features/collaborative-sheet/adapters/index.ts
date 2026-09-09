@@ -29,6 +29,11 @@ export {
   type UniverYjsMergeAdapterOptions,
 } from './univer-yjs-merge-adapter'
 export {
+  createUniverYjsNoteAdapter,
+  UniverYjsNoteAdapter,
+  type UniverYjsNoteAdapterOptions,
+} from './univer-yjs-note-adapter'
+export {
   createUniverYjsRemoteApplyGuard,
   UniverYjsRemoteApplyGuard,
 } from './univer-yjs-remote-apply-guard'

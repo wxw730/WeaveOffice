@@ -13,6 +13,7 @@ import * as Y from 'yjs'
 import {
   CURRENT_COLLABORATION_SCHEMA_VERSION,
   createCollaborativeStyleId,
+  initializeCurrentSpreadsheetSheetAdditiveStructures,
   isCollaborativeCellDataLogicallyEmpty,
   isCollaborativeStyleEqual,
 } from '@weaveoffice/shared'
@@ -32,8 +33,6 @@ const COLUMN_ORDER_KEY = 'columnOrder'
 const MERGES_KEY = 'merges'
 const SHEET_CONFIG_KEY = 'config'
 const SHEET_FREEZE_KEY = 'freeze'
-const SHEET_DRAWINGS_KEY = 'drawings'
-const SHEET_SHARED_FILTER_KEY = 'sharedFilter'
 
 interface CollaborativeMergeData {
   startRowId: string
@@ -251,11 +250,7 @@ function populateWorksheetRoot(
   root.set(MERGES_KEY, merges)
   root.set(SHEET_CONFIG_KEY, config)
   root.set(SHEET_FREEZE_KEY, freezeMap)
-  root.set(SHEET_DRAWINGS_KEY, new Y.Map())
-  const sharedFilter = new Y.Map<unknown>()
-  sharedFilter.set('scope', 'shared')
-  sharedFilter.set('criteria', new Y.Map())
-  root.set(SHEET_SHARED_FILTER_KEY, sharedFilter)
+  initializeCurrentSpreadsheetSheetAdditiveStructures(root)
 
   const {
     id = sheetId,
@@ -330,11 +325,6 @@ export function encodeInitialWorkbookUpdate(
     const sheetOrder = document.getArray<string>(SHEET_ORDER_KEY)
 
     document.transact(() => {
-      collaborationMeta.set(
-        'schemaVersion',
-        CURRENT_COLLABORATION_SCHEMA_VERSION,
-      )
-
       const {
         sheets: worksheetData,
         sheetOrder: requestedOrder,
@@ -367,6 +357,13 @@ export function encodeInitialWorkbookUpdate(
           sheetOrder.push([sheetId])
         }
       }
+
+      // Publish the schema version only after the complete workbook structure
+      // has been written into the same atomic Yjs transaction.
+      collaborationMeta.set(
+        'schemaVersion',
+        CURRENT_COLLABORATION_SCHEMA_VERSION,
+      )
     }, 'xlsx-import')
 
     return Y.encodeStateAsUpdate(document)

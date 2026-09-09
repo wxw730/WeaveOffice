@@ -22,10 +22,15 @@ import {
   UniverSheetsDrawingPlugin,
 } from '@univerjs/sheets-drawing'
 import { UniverSheetsDrawingUIPlugin } from '@univerjs/sheets-drawing-ui'
-import { UniverSheetsFilterPlugin } from '@univerjs/sheets-filter'
+import {
+  SheetsFilterSyncController,
+  UniverSheetsFilterPlugin,
+} from '@univerjs/sheets-filter'
 import { UniverSheetsFilterUIPlugin } from '@univerjs/sheets-filter-ui'
 import { UniverSheetsFormulaPlugin } from '@univerjs/sheets-formula'
 import { UniverSheetsFormulaUIPlugin } from '@univerjs/sheets-formula-ui'
+import { UniverSheetsNotePlugin } from '@univerjs/sheets-note'
+import { UniverSheetsNoteUIPlugin } from '@univerjs/sheets-note-ui'
 import { UniverSheetsNumfmtPlugin } from '@univerjs/sheets-numfmt'
 import { UniverSheetsNumfmtUIPlugin } from '@univerjs/sheets-numfmt-ui'
 import {
@@ -52,6 +57,7 @@ import SheetsDrawingUIZhCN from '@univerjs/sheets-drawing-ui/locale/zh-CN'
 import SheetsFilterZhCN from '@univerjs/sheets-filter/locale/zh-CN'
 import SheetsFilterUIZhCN from '@univerjs/sheets-filter-ui/locale/zh-CN'
 import SheetsFormulaUIZhCN from '@univerjs/sheets-formula-ui/locale/zh-CN'
+import SheetsNoteUIZhCN from '@univerjs/sheets-note-ui/locale/zh-CN'
 import SheetsNumfmtUIZhCN from '@univerjs/sheets-numfmt-ui/locale/zh-CN'
 import SheetsSortUIZhCN from '@univerjs/sheets-sort-ui/locale/zh-CN'
 import SheetsUIZhCN from '@univerjs/sheets-ui/locale/zh-CN'
@@ -62,6 +68,7 @@ import '@univerjs/sheets-drawing/facade'
 import '@univerjs/sheets-drawing-ui/facade'
 import '@univerjs/sheets-filter/facade'
 import '@univerjs/sheets-formula/facade'
+import '@univerjs/sheets-note/facade'
 import '@univerjs/sheets-numfmt/facade'
 import '@univerjs/sheets-sort/facade'
 import '@univerjs/sheets-ui/facade'
@@ -75,6 +82,7 @@ import {
   createUniverYjsFilterAdapter,
   createUniverYjsFreezeAdapter,
   createUniverYjsMergeAdapter,
+  createUniverYjsNoteAdapter,
   createUniverYjsRemoteApplyGuard,
   createUniverYjsSortAdapter,
   createUniverYjsStructureAdapter,
@@ -88,6 +96,7 @@ import {
   type UniverYjsFilterAdapter,
   type UniverYjsFreezeAdapter,
   type UniverYjsMergeAdapter,
+  type UniverYjsNoteAdapter,
   type UniverYjsSortAdapter,
   type UniverYjsStructureAdapter,
   type UniverYjsUndoRedoAdapter,
@@ -96,14 +105,24 @@ import {
 } from '../adapters'
 import type {
   CollaborationAwareness,
+  CollaborationUserIdentity,
+  CollaborativeSpreadsheetNote,
   CollaborativeUndoManager,
   LocalCollaborativeWorkbook,
 } from '../collaboration'
 import { createCollaborativeUndoManager } from '../collaboration'
+import { createUuidV4 } from '../collaboration/random-uuid'
 
 export interface StandaloneSpreadsheetSession {
   readonly testDriver: StandaloneSpreadsheetTestDriver
   dispose(): void
+}
+
+export interface SpreadsheetNoteSnapshot {
+  content: string
+  height: number
+  id: string
+  width: number
 }
 
 export interface StandaloneSpreadsheetTestDriver {
@@ -148,8 +167,20 @@ export interface StandaloneSpreadsheetTestDriver {
   getColumnWidth(sheetId: string, column: number): number
   getFreeze(sheetId: string): IFreeze
   getFilteredOutRows(sheetId: string): number[]
+  getSharedFilterMode(): boolean
+  getSharedFilterModeSwitchVisible(): boolean
   getSharedFilterRange(sheetId: string): SpreadsheetRangeSnapshot | null
   getMergedRanges(sheetId: string): SpreadsheetRangeSnapshot[]
+  getNote(
+    sheetId: string,
+    row: number,
+    column: number,
+  ): SpreadsheetNoteSnapshot | null
+  getCollaborativeNote(
+    sheetId: string,
+    row: number,
+    column: number,
+  ): CollaborativeSpreadsheetNote | null
   getRowCount(sheetId: string): number
   getRowHeight(sheetId: string, row: number): number
   getRowVisible(sheetId: string, row: number): boolean
@@ -160,6 +191,15 @@ export interface StandaloneSpreadsheetTestDriver {
   hideRows(sheetId: string, row: number, count: number): void
   insertColumns(sheetId: string, column: number, count: number): void
   insertRows(sheetId: string, row: number, count: number): void
+  createOrUpdateNote(
+    sheetId: string,
+    row: number,
+    column: number,
+    content: string,
+    width?: number,
+    height?: number,
+  ): void
+  deleteNote(sheetId: string, row: number, column: number): void
   insertFloatingImage(
     sheetId: string,
     row: number,
@@ -195,6 +235,7 @@ export interface StandaloneSpreadsheetTestDriver {
     height: number,
   ): Promise<boolean>
   setRowHeight(sheetId: string, row: number, height: number): void
+  setSharedFilterMode(enabled: boolean): void
   setSharedFilterValues(
     sheetId: string,
     column: number,
@@ -272,6 +313,7 @@ export interface StandaloneSpreadsheetOptions {
   collaborationAwareness?: CollaborationAwareness
   readOnly?: boolean
   signal?: AbortSignal
+  user?: CollaborationUserIdentity
 }
 
 export async function createStandaloneSpreadsheet(
@@ -292,6 +334,7 @@ export async function createStandaloneSpreadsheet(
     SheetsFilterUIZhCN,
     SheetsUIZhCN,
     SheetsFormulaUIZhCN,
+    SheetsNoteUIZhCN,
     SheetsNumfmtUIZhCN,
     SheetsSortUIZhCN,
   )
@@ -310,6 +353,7 @@ export async function createStandaloneSpreadsheet(
   let filterAdapter: UniverYjsFilterAdapter | null = null
   let freezeAdapter: UniverYjsFreezeAdapter | null = null
   let mergeAdapter: UniverYjsMergeAdapter | null = null
+  let noteAdapter: UniverYjsNoteAdapter | null = null
   let sortAdapter: UniverYjsSortAdapter | null = null
   let structureAdapter: UniverYjsStructureAdapter | null = null
   let visibilityAdapter: UniverYjsVisibilityAdapter | null = null
@@ -387,11 +431,15 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(UniverSheetsPlugin)
     univer.registerPlugin(UniverSheetsUIPlugin)
     univer.registerPlugin(UniverSheetsFilterPlugin, {
-      enableSyncSwitch: false,
+      enableSyncSwitch: {
+        defaultValue: true,
+      },
     })
     univer.registerPlugin(UniverSheetsFilterUIPlugin)
     univer.registerPlugin(UniverSheetsFormulaPlugin)
     univer.registerPlugin(UniverSheetsFormulaUIPlugin)
+    univer.registerPlugin(UniverSheetsNotePlugin)
+    univer.registerPlugin(UniverSheetsNoteUIPlugin)
     univer.registerPlugin(UniverSheetsNumfmtPlugin)
     univer.registerPlugin(UniverSheetsNumfmtUIPlugin)
     univer.registerPlugin(UniverSheetsSortPlugin)
@@ -473,6 +521,13 @@ export async function createStandaloneSpreadsheet(
         univerAPI,
         workbookId: workbookData.id,
       })
+      noteAdapter = createUniverYjsNoteAdapter({
+        collaborativeWorkbook: options.collaborativeWorkbook,
+        remoteApplyGuard,
+        univerAPI,
+        user: options.user,
+        workbookId: workbookData.id,
+      })
       collaborativeUndoManager = createCollaborativeUndoManager(
         options.collaborativeWorkbook.document,
         {
@@ -486,11 +541,14 @@ export async function createStandaloneSpreadsheet(
             freezeAdapter.getTransactionOrigin(),
             mergeAdapter.getTransactionOrigin(),
             filterAdapter.getTransactionOrigin(),
+            noteAdapter.getTransactionOrigin(),
           ],
         },
       )
       undoRedoAdapter = createUniverYjsUndoRedoAdapter({
         collaborativeUndoManager,
+        shouldUseNativeUndoRedo: () =>
+          filterAdapter?.isSharedModeEnabled() === false,
         univerAPI,
         workbookId: workbookData.id,
       })
@@ -513,6 +571,7 @@ export async function createStandaloneSpreadsheet(
     undoRedoAdapter?.dispose()
     collaborativeUndoManager?.dispose()
     filterAdapter?.dispose()
+    noteAdapter?.dispose()
     mergeAdapter?.dispose()
     sortAdapter?.dispose()
     freezeAdapter?.dispose()
@@ -667,6 +726,16 @@ export async function createStandaloneSpreadsheet(
     getFilteredOutRows(sheetId) {
       return getSheet(sheetId).getFilter()?.getFilteredOutRows() ?? []
     },
+    getSharedFilterMode() {
+      return univer
+        .__getInjector()
+        .get(SheetsFilterSyncController).enabled
+    },
+    getSharedFilterModeSwitchVisible() {
+      return univer
+        .__getInjector()
+        .get(SheetsFilterSyncController).visible
+    },
     getSharedFilterRange(sheetId) {
       const range = getSheet(sheetId).getFilter()?.getRange().getRange()
       return range ? { ...range } : null
@@ -678,6 +747,25 @@ export async function createStandaloneSpreadsheet(
           const { startRow, endRow, startColumn, endColumn } = range.getRange()
           return { startRow, endRow, startColumn, endColumn }
         })
+    },
+    getNote(sheetId, row, column) {
+      const note = getSheet(sheetId).getRange(row, column).getNote()
+
+      return note
+        ? {
+            id: note.id,
+            content: note.note,
+            width: note.width,
+            height: note.height,
+          }
+        : null
+    },
+    getCollaborativeNote(sheetId, row, column) {
+      return (
+        options.collaborativeWorkbook
+          ?.getSheet(sheetId)
+          ?.getNote(row, column) ?? null
+      )
     },
     getRowCount(sheetId) {
       return getSheet(sheetId).getMaxRows()
@@ -723,6 +811,29 @@ export async function createStandaloneSpreadsheet(
     },
     insertRows(sheetId, row, count) {
       getSheet(sheetId).insertRows(row, count)
+    },
+    createOrUpdateNote(
+      sheetId,
+      row,
+      column,
+      content,
+      width = 160,
+      height = 72,
+    ) {
+      const range = getSheet(sheetId).getRange(row, column)
+      const current = range.getNote()
+      range.createOrUpdateNote({
+        id: current?.id ?? `note-${createUuidV4()}`,
+        row,
+        col: column,
+        note: content,
+        width,
+        height,
+        ...(current?.show === true ? { show: true } : {}),
+      })
+    },
+    deleteNote(sheetId, row, column) {
+      getSheet(sheetId).getRange(row, column).deleteNote()
     },
     async insertFloatingImage(sheetId, row, column, width, height) {
       const image = await getSheet(sheetId)
@@ -790,6 +901,12 @@ export async function createStandaloneSpreadsheet(
     },
     setRowHeight(sheetId, row, height) {
       getSheet(sheetId).setRowHeight(row, height)
+    },
+    setSharedFilterMode(enabled) {
+      univer
+        .__getInjector()
+        .get(SheetsFilterSyncController)
+        .setEnabled(enabled)
     },
     setSharedFilterValues(
       sheetId,
@@ -919,6 +1036,8 @@ export async function createStandaloneSpreadsheet(
         collaborativeUndoManager = null
         filterAdapter?.dispose()
         filterAdapter = null
+        noteAdapter?.dispose()
+        noteAdapter = null
         mergeAdapter?.dispose()
         mergeAdapter = null
         sortAdapter?.dispose()

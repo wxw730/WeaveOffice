@@ -5,7 +5,11 @@ import type { IStyleData } from '@univerjs/core'
 
 import type { CollaborativeSpreadsheetTestDriver } from '../apps/web/src/features/collaborative-sheet/services/create-collaborative-spreadsheet-lifecycle'
 import type { SpreadsheetInitializationPerformanceSnapshot } from '../apps/web/src/features/collaborative-sheet/services/spreadsheet-initialization-performance'
-import type { SpreadsheetCollaborationStorageMetrics } from '../apps/web/src/features/collaborative-sheet/services/create-standalone-spreadsheet'
+import type {
+  SpreadsheetCollaborationStorageMetrics,
+  SpreadsheetNoteSnapshot,
+} from '../apps/web/src/features/collaborative-sheet/services/create-standalone-spreadsheet'
+import type { CollaborativeSpreadsheetNote } from '../packages/shared/src/spreadsheet-note'
 
 declare global {
   interface Window {
@@ -232,6 +236,42 @@ async function getFilteredOutRows(page: Page): Promise<number[]> {
 
     return driver.getFilteredOutRows(sheetId)
   }, INITIAL_SHEET_ID)
+}
+
+async function getSharedFilterMode(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+    if (!driver) {
+      throw new Error('Spreadsheet E2E driver is not ready.')
+    }
+
+    return driver.getSharedFilterMode()
+  })
+}
+
+async function getSharedFilterModeSwitchVisible(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+    if (!driver) {
+      throw new Error('Spreadsheet E2E driver is not ready.')
+    }
+
+    return driver.getSharedFilterModeSwitchVisible()
+  })
+}
+
+async function setSharedFilterMode(
+  page: Page,
+  enabled: boolean,
+): Promise<void> {
+  await page.evaluate((nextEnabled) => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+    if (!driver) {
+      throw new Error('Spreadsheet E2E driver is not ready.')
+    }
+
+    driver.setSharedFilterMode(nextEnabled)
+  }, enabled)
 }
 
 async function applyRangeStyle(
@@ -590,6 +630,88 @@ async function getCollaborationStateVector(page: Page): Promise<string> {
 
     return driver.getCollaborationStateVector()
   })
+}
+
+async function createOrUpdateNote(
+  page: Page,
+  row: number,
+  column: number,
+  content: string,
+  width?: number,
+  height?: number,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, row, column, content, width, height }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      driver.createOrUpdateNote(
+        sheetId,
+        row,
+        column,
+        content,
+        width,
+        height,
+      )
+    },
+    { sheetId: INITIAL_SHEET_ID, row, column, content, width, height },
+  )
+}
+
+async function getNote(
+  page: Page,
+  row: number,
+  column: number,
+): Promise<SpreadsheetNoteSnapshot | null> {
+  return page.evaluate(
+    ({ sheetId, row, column }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      return driver.getNote(sheetId, row, column)
+    },
+    { sheetId: INITIAL_SHEET_ID, row, column },
+  )
+}
+
+async function getCollaborativeNote(
+  page: Page,
+  row: number,
+  column: number,
+): Promise<CollaborativeSpreadsheetNote | null> {
+  return page.evaluate(
+    ({ sheetId, row, column }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      return driver.getCollaborativeNote(sheetId, row, column)
+    },
+    { sheetId: INITIAL_SHEET_ID, row, column },
+  )
+}
+
+async function deleteNote(
+  page: Page,
+  row: number,
+  column: number,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, row, column }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) {
+        throw new Error('Spreadsheet E2E driver is not ready.')
+      }
+
+      driver.deleteNote(sheetId, row, column)
+    },
+    { sheetId: INITIAL_SHEET_ID, row, column },
+  )
 }
 
 async function insertOfflineRow(
@@ -1019,6 +1141,83 @@ test('shared filter synchronizes, recalculates, preserves manual hiding, and sur
     expect(await getCollaborationStateVector(secondPage)).toBe(
       settledStateVector,
     )
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('personal filter mode stays local and restores the latest shared filter', async ({
+  browser,
+}) => {
+  const roomId = `personal-filter-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    expect(await getSharedFilterModeSwitchVisible(firstPage)).toBe(true)
+    expect(await getSharedFilterModeSwitchVisible(secondPage)).toBe(true)
+    expect(await getSharedFilterMode(firstPage)).toBe(true)
+    expect(await getSharedFilterMode(secondPage)).toBe(true)
+
+    await createSharedFilter(firstPage, 0, 0, 4, 4)
+    await setSharedFilterValues(firstPage, 0, ['设计', '测试'])
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([2])
+
+    const sharedStateVector = await getCollaborationStateVector(secondPage)
+    await setSharedFilterMode(secondPage, false)
+    await setSharedFilterValues(secondPage, 0, ['开发'])
+    expect(await getSharedFilterMode(secondPage)).toBe(false)
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([1, 3])
+    expect(await getFilteredOutRows(firstPage)).toEqual([2])
+    expect(await getCollaborationStateVector(secondPage)).toBe(
+      sharedStateVector,
+    )
+
+    await setSharedFilterValues(firstPage, 0, ['设计'])
+    await expect.poll(() => getFilteredOutRows(firstPage)).toEqual([2, 3])
+    expect(await getFilteredOutRows(secondPage)).toEqual([1, 3])
+
+    await secondPage.keyboard.press('ControlOrMeta+z')
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([2])
+    expect(await getFilteredOutRows(firstPage)).toEqual([2, 3])
+    await secondPage.keyboard.press('ControlOrMeta+y')
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([1, 3])
+
+    await removeSharedFilter(secondPage)
+    expect(await getSharedFilterRange(secondPage)).toBeNull()
+    expect(await getSharedFilterRange(firstPage)).toMatchObject({
+      startRow: 0,
+      endRow: 3,
+      startColumn: 0,
+      endColumn: 3,
+    })
+
+    await setSharedFilterMode(secondPage, true)
+    expect(await getSharedFilterMode(secondPage)).toBe(true)
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([2, 3])
+    expect(await getSharedFilterRange(secondPage)).toMatchObject({
+      startRow: 0,
+      endRow: 3,
+      startColumn: 0,
+      endColumn: 3,
+    })
+
+    await setSharedFilterMode(secondPage, false)
+    await setSharedFilterValues(secondPage, 0, ['测试'])
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([1, 2])
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    expect(await getSharedFilterMode(secondPage)).toBe(true)
+    await expect.poll(() => getFilteredOutRows(secondPage)).toEqual([2, 3])
   } finally {
     await firstContext.close()
     await secondContext.close()
@@ -2145,6 +2344,171 @@ test('floating image resize keeps its ratio and converges after refresh', async 
     expect(
       restoredImage ? restoredImage.width / restoredImage.height : 0,
     ).toBe(2)
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('cell notes synchronize metadata, dimensions, undo, and refresh', async ({
+  browser,
+}) => {
+  const roomId = `note-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await createOrUpdateNote(firstPage, 1, 0, '初始批注', 180, 96)
+    await expect.poll(() => getNote(secondPage, 1, 0)).toMatchObject({
+      content: '初始批注',
+      width: 180,
+      height: 96,
+    })
+    const created = await getCollaborativeNote(secondPage, 1, 0)
+    expect(created?.createdAt).toBeGreaterThan(0)
+    expect(created?.createdBy.userId).toBe('local-user')
+    expect(created?.updatedBy.displayName).toBe('本地用户')
+
+    await firstPage.waitForTimeout(650)
+    await createOrUpdateNote(firstPage, 1, 0, '本地更新', 240, 120)
+    await expect.poll(() => getNote(secondPage, 1, 0)).toMatchObject({
+      content: '本地更新',
+      width: 240,
+      height: 120,
+    })
+
+    await firstPage.keyboard.press('ControlOrMeta+z')
+    await expect.poll(() => getNote(secondPage, 1, 0)).toMatchObject({
+      content: '初始批注',
+      width: 180,
+      height: 96,
+    })
+    await firstPage.keyboard.press('ControlOrMeta+y')
+    await expect.poll(() => getNote(secondPage, 1, 0)).toMatchObject({
+      content: '本地更新',
+      width: 240,
+      height: 120,
+    })
+
+    await secondPage.waitForTimeout(650)
+    await createOrUpdateNote(secondPage, 1, 0, '远端更新应保留', 260, 130)
+    await expect.poll(() => getNote(firstPage, 1, 0)).toMatchObject({
+      content: '远端更新应保留',
+      width: 260,
+      height: 130,
+    })
+
+    await firstPage.keyboard.press('ControlOrMeta+z')
+    await expect.poll(() => getNote(firstPage, 1, 0)).toMatchObject({
+      content: '远端更新应保留',
+      width: 260,
+      height: 130,
+    })
+
+    await secondPage.waitForTimeout(650)
+    await deleteNote(secondPage, 1, 0)
+    await expect.poll(() => getNote(firstPage, 1, 0)).toBeNull()
+    await secondPage.keyboard.press('ControlOrMeta+z')
+    await expect.poll(() => getNote(firstPage, 1, 0)).toMatchObject({
+      content: '远端更新应保留',
+      width: 260,
+      height: 130,
+    })
+
+    await firstPage.reload()
+    await waitForSpreadsheet(firstPage)
+    expect(await getNote(firstPage, 1, 0)).toMatchObject({
+      content: '远端更新应保留',
+      width: 260,
+      height: 130,
+    })
+    expect((await getCollaborativeNote(firstPage, 1, 0))?.createdAt).toBe(
+      created?.createdAt,
+    )
+
+    await firstPage.evaluate(() => {
+      window.__COLLABORATIVE_SHEET_E2E__?.disconnect()
+    })
+    await createOrUpdateNote(firstPage, 1, 0, '离线并发更新', 280, 140)
+    await createOrUpdateNote(secondPage, 1, 0, '在线并发更新', 300, 150)
+    await firstPage.evaluate(async () => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+      driver.reconnect()
+      await driver.waitForSync()
+    })
+    await expect
+      .poll(() => getCollaborationStateVector(firstPage))
+      .toBe(await getCollaborationStateVector(secondPage))
+    await expect.poll(() => getNote(firstPage, 1, 0)).toEqual(
+      await getNote(secondPage, 1, 0),
+    )
+
+    const settledStateVector = await getCollaborationStateVector(firstPage)
+    await firstPage.waitForTimeout(500)
+    expect(await getCollaborationStateVector(firstPage)).toBe(
+      settledStateVector,
+    )
+    expect(await getCollaborationStateVector(secondPage)).toBe(
+      settledStateVector,
+    )
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('cell notes keep stable anchors through row and column changes', async ({
+  browser,
+}) => {
+  const roomId = `note-structure-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await createOrUpdateNote(firstPage, 1, 1, '跟随原单元格', 200, 100)
+    await expect.poll(() => getNote(secondPage, 1, 1)).toMatchObject({
+      content: '跟随原单元格',
+    })
+
+    await firstPage.evaluate((sheetId) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+      driver.insertRows(sheetId, 0, 1)
+      driver.insertColumns(sheetId, 0, 1)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getNote(secondPage, 1, 1)).toBeNull()
+    await expect.poll(() => getNote(secondPage, 2, 2)).toMatchObject({
+      content: '跟随原单元格',
+    })
+
+    await secondPage.evaluate((sheetId) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+      driver.deleteRows(sheetId, 2, 1)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getNote(firstPage, 2, 2)).toBeNull()
+    expect(await getCollaborativeNote(firstPage, 2, 2)).toBeNull()
+
+    await expect
+      .poll(() => getCollaborationStateVector(secondPage))
+      .toBe(await getCollaborationStateVector(firstPage))
   } finally {
     await firstContext.close()
     await secondContext.close()

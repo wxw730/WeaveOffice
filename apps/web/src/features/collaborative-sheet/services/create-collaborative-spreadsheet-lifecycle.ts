@@ -121,6 +121,7 @@ export async function createCollaborativeSpreadsheetLifecycle(
         collaborationAwareness: collaborationSession.awareness,
         readOnly: options.readOnly,
         signal: options.signal,
+        user: options.user,
       },
     )
     options.signal?.throwIfAborted()

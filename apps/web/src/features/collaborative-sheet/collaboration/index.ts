@@ -52,6 +52,8 @@ export type {
   CollaborativeSpreadsheetFilterColumn,
   CollaborativeSpreadsheetFilterRange,
   CollaborativeSpreadsheetFilterScope,
+  CollaborativeSpreadsheetNote,
+  CollaborativeSpreadsheetNoteAuthor,
   CollaborativeWorkbookMeta,
   CollaborativeWorksheetConfig,
   CollaborativeWorksheetFreeze,

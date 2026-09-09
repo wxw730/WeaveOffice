@@ -12,6 +12,8 @@ export type {
   CollaborativeSpreadsheetFilterColumn,
   CollaborativeSpreadsheetFilterRange,
   CollaborativeSpreadsheetFilterScope,
+  CollaborativeSpreadsheetNote,
+  CollaborativeSpreadsheetNoteAuthor,
 } from '@weaveoffice/shared'
 
 export type CollaborativeWorkbookMeta = Omit<

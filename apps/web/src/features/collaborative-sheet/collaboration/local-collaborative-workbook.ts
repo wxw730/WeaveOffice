@@ -12,6 +12,8 @@ import {
   CURRENT_COLLABORATION_SCHEMA_VERSION,
   SHARED_SPREADSHEET_FILTER_SCOPE,
   createCollaborativeStyleId,
+  ensureCurrentSpreadsheetSheetAdditiveStructures,
+  initializeCurrentSpreadsheetSheetAdditiveStructures,
   isCollaborativeCellDataLogicallyEmpty,
   isCollaborativeStyleEqual,
 } from '@weaveoffice/shared'
@@ -36,6 +38,7 @@ import type {
   CollaborativeRowData,
   CollaborativeSpreadsheetFilterColumn,
   CollaborativeSpreadsheetFilterRange,
+  CollaborativeSpreadsheetNote,
   CollaborativeWorkbookMeta,
   CollaborativeWorksheetConfig,
   CollaborativeWorksheetMeta,
@@ -59,6 +62,7 @@ const SHEET_CONFIG_KEY = 'config'
 const SHEET_FREEZE_KEY = 'freeze'
 const SHEET_DRAWINGS_KEY = 'drawings'
 const SHEET_SHARED_FILTER_KEY = 'sharedFilter'
+const SHEET_NOTES_KEY = 'notes'
 const SHARED_FILTER_CRITERIA_KEY = 'criteria'
 const SHARED_FILTER_RANGE_KEY = 'range'
 const SHARED_FILTER_SCOPE_KEY = 'scope'
@@ -300,6 +304,7 @@ export class LocalCollaborativeSheet {
   readonly drawings: Y.Map<CollaborativeDrawingData>
   readonly sharedFilter: Y.Map<unknown>
   readonly sharedFilterCriteria: Y.Map<CollaborativeSpreadsheetFilterColumn>
+  readonly notes: Y.Map<CollaborativeSpreadsheetNote>
 
   constructor(
     private readonly document: Y.Doc,
@@ -321,6 +326,7 @@ export class LocalCollaborativeSheet {
       this.sharedFilter,
       SHARED_FILTER_CRITERIA_KEY,
     )
+    this.notes = getRequiredMap(root, SHEET_NOTES_KEY)
   }
 
   getMeta(): CollaborativeWorksheetMeta {
@@ -447,6 +453,62 @@ export class LocalCollaborativeSheet {
   clearSharedFilter(): void {
     this.sharedFilter.delete(SHARED_FILTER_RANGE_KEY)
     this.sharedFilterCriteria.clear()
+  }
+
+  getNote(
+    row: number,
+    column: number,
+  ): CollaborativeSpreadsheetNote | undefined {
+    const key = this.getCellKey(row, column)
+    const note = key ? this.notes.get(key) : undefined
+    return note === undefined ? undefined : cloneValue(note)
+  }
+
+  getNoteEntries(): Array<{
+    row: number
+    column: number
+    note: CollaborativeSpreadsheetNote
+  }> {
+    const entries: Array<{
+      row: number
+      column: number
+      note: CollaborativeSpreadsheetNote
+    }> = []
+
+    for (const [key, note] of this.notes) {
+      const { rowId, columnId } = parseCellIdentityKey(key)
+      const row = this.getRowIndex(rowId)
+      const column = this.getColumnIndex(columnId)
+
+      if (row !== undefined && column !== undefined) {
+        entries.push({ row, column, note: cloneValue(note) })
+      }
+    }
+
+    return entries
+  }
+
+  setNote(
+    row: number,
+    column: number,
+    note: CollaborativeSpreadsheetNote,
+  ): void {
+    this.notes.set(this.getRequiredCellKey(row, column), cloneValue(note))
+  }
+
+  deleteNote(row: number, column: number): void {
+    const key = this.getCellKey(row, column)
+    if (key) {
+      this.notes.delete(key)
+    }
+  }
+
+  deleteNoteById(noteId: string): void {
+    for (const [key, note] of this.notes) {
+      if (note.id === noteId) {
+        this.notes.delete(key)
+      }
+    }
   }
 
   setFreeze(freeze: IFreeze | undefined): void {
@@ -790,6 +852,7 @@ export class LocalCollaborativeSheet {
     )
 
     this.deleteCells((rowId) => removedRowIds.has(rowId))
+    this.deleteNotes((rowId) => removedRowIds.has(rowId))
     for (const rowId of rowIds) {
       this.rows.delete(rowId)
     }
@@ -830,6 +893,7 @@ export class LocalCollaborativeSheet {
     )
 
     this.deleteCells((_, columnId) => removedColumnIds.has(columnId))
+    this.deleteNotes((_, columnId) => removedColumnIds.has(columnId))
     for (const columnId of columnIds) {
       this.columns.delete(columnId)
     }
@@ -948,6 +1012,17 @@ export class LocalCollaborativeSheet {
       }
     }
   }
+
+  private deleteNotes(
+    shouldDelete: (rowId: string, columnId: string) => boolean,
+  ): void {
+    for (const key of [...this.notes.keys()]) {
+      const { rowId, columnId } = parseCellIdentityKey(key)
+      if (shouldDelete(rowId, columnId)) {
+        this.notes.delete(key)
+      }
+    }
+  }
 }
 
 export class LocalCollaborativeWorkbook {
@@ -994,10 +1069,6 @@ export class LocalCollaborativeWorkbook {
       this.collaborationMeta.clear()
       this.workbookMeta.clear()
       this.styleCatalog.clear()
-      this.collaborationMeta.set(
-        SCHEMA_VERSION_KEY,
-        CURRENT_COLLABORATION_SCHEMA_VERSION,
-      )
       const { sheets, sheetOrder, styles, ...workbookMeta } = workbookData
 
       for (const [styleId, style] of Object.entries(styles ?? {})) {
@@ -1020,6 +1091,13 @@ export class LocalCollaborativeWorkbook {
           this.createSheet(sheetId, sheetData)
         }
       }
+
+      // The version is the commit marker for the complete structure and must
+      // only be published after every worksheet has been initialized.
+      this.collaborationMeta.set(
+        SCHEMA_VERSION_KEY,
+        CURRENT_COLLABORATION_SCHEMA_VERSION,
+      )
     }, 'initial-workbook-data')
   }
 
@@ -1094,9 +1172,22 @@ export class LocalCollaborativeWorkbook {
 
   getSheet(sheetId: string): LocalCollaborativeSheet | undefined {
     const root = this.sheets.get(sheetId)
-    return root
-      ? new LocalCollaborativeSheet(this.document, root, this.styleCatalog)
-      : undefined
+    if (!root) {
+      return undefined
+    }
+
+    // A stale client or an interrupted rollout may add a worksheet after the
+    // workbook version was already advanced. Repair safe additive structures
+    // before constructing the strict sheet model.
+    this.document.transact(() => {
+      ensureCurrentSpreadsheetSheetAdditiveStructures(root)
+    }, 'repair-collaboration-sheet-structure')
+
+    return new LocalCollaborativeSheet(
+      this.document,
+      root,
+      this.styleCatalog,
+    )
   }
 
   toWorksheetData(
@@ -1197,17 +1288,7 @@ export class LocalCollaborativeWorkbook {
     root.set(MERGES_KEY, new Y.Map<CollaborativeMergeData>())
     root.set(SHEET_CONFIG_KEY, new Y.Map<unknown>())
     root.set(SHEET_FREEZE_KEY, new Y.Map<unknown>())
-    root.set(SHEET_DRAWINGS_KEY, new Y.Map<CollaborativeDrawingData>())
-    const sharedFilter = new Y.Map<unknown>()
-    sharedFilter.set(
-      SHARED_FILTER_SCOPE_KEY,
-      SHARED_SPREADSHEET_FILTER_SCOPE,
-    )
-    sharedFilter.set(
-      SHARED_FILTER_CRITERIA_KEY,
-      new Y.Map<CollaborativeSpreadsheetFilterColumn>(),
-    )
-    root.set(SHEET_SHARED_FILTER_KEY, sharedFilter)
+    initializeCurrentSpreadsheetSheetAdditiveStructures(root)
     this.sheets.set(sheetId, root)
 
     const sheet = new LocalCollaborativeSheet(
@@ -1398,21 +1479,12 @@ export class LocalCollaborativeWorkbook {
       )
     }
 
-    if (currentVersion === CURRENT_COLLABORATION_SCHEMA_VERSION) {
-      return
-    }
-
     this.document.transact(() => {
-      if (currentVersion < 6) {
-        for (const root of this.sheets.values()) {
-          this.migrateSheetDrawings(root)
-        }
-      }
-
-      if (currentVersion < 7) {
-        for (const root of this.sheets.values()) {
-          this.migrateSheetSharedFilter(root)
-        }
+      // Never trust the version marker alone. These structures are additive
+      // and safe to recreate as empty, making interrupted or partially rolled
+      // out migrations self-healing and repeatable.
+      for (const root of this.sheets.values()) {
+        ensureCurrentSpreadsheetSheetAdditiveStructures(root)
       }
 
       if (currentVersion < 2) {
@@ -1439,10 +1511,14 @@ export class LocalCollaborativeWorkbook {
         }
       }
 
-      this.collaborationMeta.set(
-        SCHEMA_VERSION_KEY,
-        CURRENT_COLLABORATION_SCHEMA_VERSION,
-      )
+      if (currentVersion < CURRENT_COLLABORATION_SCHEMA_VERSION) {
+        // Keep this as the final write in the migration transaction. A version
+        // number is only valid after every preceding transformation succeeds.
+        this.collaborationMeta.set(
+          SCHEMA_VERSION_KEY,
+          CURRENT_COLLABORATION_SCHEMA_VERSION,
+        )
+      }
     }, 'migrate-collaboration-schema')
   }
 
@@ -1536,46 +1612,6 @@ export class LocalCollaborativeWorkbook {
 
     meta.set('rowCount', rowOrder.length)
     meta.set('columnCount', columnOrder.length)
-  }
-
-  private migrateSheetDrawings(root: Y.Map<unknown>): void {
-    if (!(root.get(SHEET_DRAWINGS_KEY) instanceof Y.Map)) {
-      root.set(SHEET_DRAWINGS_KEY, new Y.Map<CollaborativeDrawingData>())
-    }
-  }
-
-  private migrateSheetSharedFilter(root: Y.Map<unknown>): void {
-    if (root.get(SHEET_SHARED_FILTER_KEY) instanceof Y.Map) {
-      const sharedFilter = getRequiredMap<unknown>(
-        root,
-        SHEET_SHARED_FILTER_KEY,
-      )
-
-      if (
-        !(sharedFilter.get(SHARED_FILTER_CRITERIA_KEY) instanceof Y.Map)
-      ) {
-        sharedFilter.set(
-          SHARED_FILTER_CRITERIA_KEY,
-          new Y.Map<CollaborativeSpreadsheetFilterColumn>(),
-        )
-      }
-      sharedFilter.set(
-        SHARED_FILTER_SCOPE_KEY,
-        SHARED_SPREADSHEET_FILTER_SCOPE,
-      )
-      return
-    }
-
-    const sharedFilter = new Y.Map<unknown>()
-    sharedFilter.set(
-      SHARED_FILTER_SCOPE_KEY,
-      SHARED_SPREADSHEET_FILTER_SCOPE,
-    )
-    sharedFilter.set(
-      SHARED_FILTER_CRITERIA_KEY,
-      new Y.Map<CollaborativeSpreadsheetFilterColumn>(),
-    )
-    root.set(SHEET_SHARED_FILTER_KEY, sharedFilter)
   }
 
   private migrateSheetMergesToStableIds(root: Y.Map<unknown>): void {

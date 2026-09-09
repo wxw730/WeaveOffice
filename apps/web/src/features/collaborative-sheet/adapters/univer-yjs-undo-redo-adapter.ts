@@ -9,6 +9,7 @@ import type { CollaborativeUndoManager } from '../collaboration'
 
 export interface UniverYjsUndoRedoAdapterOptions {
   collaborativeUndoManager: CollaborativeUndoManager
+  shouldUseNativeUndoRedo?: () => boolean
   univerAPI: FUniver
   workbookId: string
 }
@@ -34,6 +35,10 @@ export class UniverYjsUndoRedoAdapter {
     this.beforeUndoListener = options.univerAPI.addEvent(
       options.univerAPI.Event.BeforeUndo,
       (event) => {
+        if (options.shouldUseNativeUndoRedo?.()) {
+          return
+        }
+
         event.cancel = true
         if (options.collaborativeUndoManager.undo()) {
           this.undoRedoService.popUndoToRedo()
@@ -43,6 +48,10 @@ export class UniverYjsUndoRedoAdapter {
     this.beforeRedoListener = options.univerAPI.addEvent(
       options.univerAPI.Event.BeforeRedo,
       (event) => {
+        if (options.shouldUseNativeUndoRedo?.()) {
+          return
+        }
+
         event.cancel = true
         if (options.collaborativeUndoManager.redo()) {
           this.undoRedoService.popRedoToUndo()

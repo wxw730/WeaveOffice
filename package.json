@@ -74,6 +74,8 @@
     "@univerjs/sheets-filter-ui": "0.25.1",
     "@univerjs/sheets-formula": "0.25.1",
     "@univerjs/sheets-formula-ui": "0.25.1",
+    "@univerjs/sheets-note": "0.25.1",
+    "@univerjs/sheets-note-ui": "0.25.1",
     "@univerjs/sheets-numfmt": "0.25.1",
     "@univerjs/sheets-numfmt-ui": "0.25.1",
     "@univerjs/sheets-sort": "0.25.1",

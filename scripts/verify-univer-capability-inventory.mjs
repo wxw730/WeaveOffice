@@ -14,6 +14,8 @@ const PACKAGE_NAMES = [
   'sheets-filter-ui',
   'sheets-formula',
   'sheets-formula-ui',
+  'sheets-note',
+  'sheets-note-ui',
   'sheets-numfmt',
   'sheets-numfmt-ui',
   'sheets-sort',
@@ -36,15 +38,40 @@ function readJson(filePath) {
 
 function readPublicCommandNames(packageRoot) {
   const indexPath = path.join(packageRoot, 'lib', 'types', 'index.d.ts')
-  const source = fs.readFileSync(indexPath, 'utf8')
-  const names = [...source.matchAll(/\b([A-Z]\w*(?:Command|Mutation|Operation))\b/g)]
-    .map((match) => match[1])
-    .filter(
-      (name) =>
-        name &&
-        !/^I[A-Z]/.test(name) &&
-        !name.startsWith('Factory'),
+  const visitedPaths = new Set()
+  const names = []
+
+  const readExportedSource = (filePath) => {
+    if (visitedPaths.has(filePath)) return
+    visitedPaths.add(filePath)
+
+    const source = fs.readFileSync(filePath, 'utf8')
+    names.push(
+      ...[...source.matchAll(/\b([A-Z]\w*(?:Command|Mutation|Operation))\b/g)]
+        .map((match) => match[1])
+        .filter(
+          (name) =>
+            name &&
+            !/^I[A-Z]/.test(name) &&
+            !name.startsWith('Factory'),
+        ),
     )
+
+    for (const match of source.matchAll(/export \* from ['"](\.[^'"]+)['"]/g)) {
+      const exportPath = match[1]
+      if (!exportPath) continue
+      const declarationPath = path.resolve(
+        path.dirname(filePath),
+        `${exportPath}.d.ts`,
+      )
+      const exportedFilePath = fs.existsSync(declarationPath)
+        ? declarationPath
+        : path.resolve(path.dirname(filePath), exportPath, 'index.d.ts')
+      readExportedSource(exportedFilePath)
+    }
+  }
+
+  readExportedSource(indexPath)
 
   return [...new Set(names)].sort()
 }

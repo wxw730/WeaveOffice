@@ -496,6 +496,172 @@ function verifySharedFilterModelAndMigration(): void {
   migratedWorkbook.destroy()
 }
 
+function verifyCollaborativeNotesAndMigration(): void {
+  const sourceDocument = new Y.Doc()
+  const sourceWorkbook = createLocalCollaborativeWorkbook(
+    initialWorkbook,
+    sourceDocument,
+  )
+  const sourceSheet = sourceWorkbook.getSheet('sheet-1')
+  assert(sourceSheet)
+
+  const createdAt = 1_700_000_000_000
+  sourceDocument.transact(() => {
+    sourceSheet.setNote(1, 1, {
+      id: 'note-1',
+      content: '请复核这个数量',
+      width: 180,
+      height: 96,
+      createdAt,
+      createdBy: { userId: 'user-a', displayName: '用户 A' },
+      updatedAt: createdAt,
+      updatedBy: { userId: 'user-a', displayName: '用户 A' },
+    })
+  }, 'verify-note-create')
+
+  assert.equal(sourceSheet.notes.size, 1)
+  assert.equal(sourceSheet.getNote(1, 1)?.content, '请复核这个数量')
+
+  const peerDocument = new Y.Doc()
+  Y.applyUpdate(peerDocument, Y.encodeStateAsUpdate(sourceDocument))
+  const peerWorkbook = createLocalCollaborativeWorkbook(undefined, peerDocument)
+  const peerSheet = peerWorkbook.getSheet('sheet-1')
+  assert(peerSheet)
+  assert.deepEqual(peerSheet.getNote(1, 1), sourceSheet.getNote(1, 1))
+
+  const noteRowId = peerSheet.getRowId(1)
+  const noteColumnId = peerSheet.getColumnId(1)
+  assert(noteRowId)
+  assert(noteColumnId)
+  assert.equal(peerSheet.notes.has(`${noteRowId}:${noteColumnId}`), true)
+
+  peerDocument.transact(() => {
+    peerSheet.insertRows(0, 1)
+    peerSheet.insertColumns(0, 1)
+  }, 'verify-note-stable-anchor')
+  assert.equal(peerSheet.getNote(1, 1), undefined)
+  assert.equal(peerSheet.getNote(2, 2)?.id, 'note-1')
+
+  peerDocument.transact(() => {
+    peerSheet.setNote(2, 2, {
+      ...(peerSheet.getNote(2, 2) as NonNullable<
+        ReturnType<typeof peerSheet.getNote>
+      >),
+      content: '数量已复核',
+      updatedAt: createdAt + 1_000,
+      updatedBy: { userId: 'user-b', displayName: '用户 B' },
+    })
+  }, 'verify-note-update')
+  assert.equal(peerSheet.getNote(2, 2)?.createdAt, createdAt)
+  assert.equal(peerSheet.getNote(2, 2)?.updatedBy.userId, 'user-b')
+
+  peerDocument.transact(() => {
+    peerSheet.removeRows(2, 1)
+  }, 'verify-note-anchor-deletion')
+  assert.equal(peerSheet.notes.size, 0)
+
+  const migrationDocument = new Y.Doc()
+  Y.applyUpdate(migrationDocument, Y.encodeStateAsUpdate(sourceDocument))
+  const collaborationMeta = migrationDocument.getMap<unknown>(
+    'collaborationMeta',
+  )
+  const legacySheetRoot = migrationDocument
+    .getMap<Y.Map<unknown>>('sheets')
+    .get('sheet-1')
+  assert(legacySheetRoot)
+  collaborationMeta.set('schemaVersion', 7)
+  legacySheetRoot.delete('notes')
+
+  const migratedWorkbook = createLocalCollaborativeWorkbook(
+    undefined,
+    migrationDocument,
+  )
+  const migratedSheet = migratedWorkbook.getSheet('sheet-1')
+  assert(migratedSheet)
+  assert.equal(
+    migratedWorkbook.getSchemaVersion(),
+    CURRENT_COLLABORATION_SCHEMA_VERSION,
+  )
+  assert.equal(migratedSheet.notes.size, 0)
+
+  sourceWorkbook.destroy()
+  peerWorkbook.destroy()
+  migratedWorkbook.destroy()
+}
+
+function verifyCurrentSchemaInvariantRepair(): void {
+  const document = new Y.Doc()
+  const sourceWorkbook = createLocalCollaborativeWorkbook(
+    initialWorkbook,
+    document,
+  )
+  const root = sourceWorkbook.sheets.get('sheet-1')
+  assert(root)
+  const sharedFilter = root.get('sharedFilter')
+  assert(sharedFilter instanceof Y.Map)
+
+  document.transact(() => {
+    root.delete('config')
+    root.delete('freeze')
+    root.delete('drawings')
+    root.delete('notes')
+    sharedFilter.delete('criteria')
+    sharedFilter.set('scope', 'invalid-stale-value')
+  }, 'simulate-interrupted-v8-migration')
+  assert.equal(
+    sourceWorkbook.getSchemaVersion(),
+    CURRENT_COLLABORATION_SCHEMA_VERSION,
+  )
+
+  let repairUpdateCount = 0
+  const repairOrigins: unknown[] = []
+  const updateListener = (_update: Uint8Array, origin: unknown): void => {
+    repairUpdateCount += 1
+    repairOrigins.push(origin)
+  }
+  document.on('update', updateListener)
+
+  const repairedWorkbook = createLocalCollaborativeWorkbook(
+    undefined,
+    document,
+  )
+  const repairedSheet = repairedWorkbook.getSheet('sheet-1')
+  assert(repairedSheet)
+  assert.equal(repairUpdateCount, 1)
+  assert.deepEqual(repairOrigins, ['migrate-collaboration-schema'])
+  assert.equal(repairedSheet.config.size, 0)
+  assert.equal(repairedSheet.freeze.size, 0)
+  assert.equal(repairedSheet.drawings.size, 0)
+  assert.equal(repairedSheet.notes.size, 0)
+  assert.equal(repairedSheet.sharedFilterCriteria.size, 0)
+  assert.equal(repairedSheet.sharedFilter.get('scope'), 'shared')
+  assert.equal(repairedSheet.getCell(1, 1)?.v, 6)
+  assert.equal(repairedSheet.getCell(1, 2)?.f, '=B2*2')
+  assert.equal(
+    repairedWorkbook.toWorkbookData().sheets['sheet-1']?.name,
+    'Sheet 1',
+  )
+
+  repairUpdateCount = 0
+  repairOrigins.length = 0
+  const stableStateVector = Y.encodeStateVector(document)
+  assert(repairedWorkbook.getSheet('sheet-1'))
+  assert.deepEqual(Y.encodeStateVector(document), stableStateVector)
+  assert.equal(repairUpdateCount, 0)
+
+  document.transact(() => {
+    root.delete('notes')
+  }, 'simulate-stale-client-sheet-write')
+  repairUpdateCount = 0
+  repairOrigins.length = 0
+  assert.equal(repairedWorkbook.getSheet('sheet-1')?.notes.size, 0)
+  assert.equal(repairUpdateCount, 1)
+  assert.deepEqual(repairOrigins, ['repair-collaboration-sheet-structure'])
+
+  document.off('update', updateListener)
+  sourceWorkbook.destroy()
+}
+
 function verifyLegacyMigration(): void {
   const document = new Y.Doc()
   const workbookMeta = document.getMap<unknown>('workbookMeta')
@@ -1290,6 +1456,8 @@ verifyLogicalEmptyCellNormalization()
 verifyRepeatedStyleCompression()
 verifyNewSchema()
 verifySharedFilterModelAndMigration()
+verifyCollaborativeNotesAndMigration()
+verifyCurrentSchemaInvariantRepair()
 verifyLegacyMigration()
 verifyVersionTwoMergeMigration()
 verifyVersionFourExplicitHeightMigration()
@@ -1303,5 +1471,5 @@ verifyCollaborativeUndoRedoIsolation()
 verifyRemoteOnlyChangesCannotBeUndone()
 verifyFloatingImageConvergenceAndMigration()
 console.log(
-  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, shared style catalog compression, complete cell styles, conservative empty-cell normalization, rich text, fixed and automatic row dimensions, formula normalization, merge and freeze migration, shared filter state and migration, floating image resize data, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
+  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, shared style catalog compression, complete cell styles, conservative empty-cell normalization, rich text, fixed and automatic row dimensions, formula normalization, merge and freeze migration, shared filter state and migration, collaborative notes with stable anchors and migration, current-version invariant repair, floating image resize data, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
 )
