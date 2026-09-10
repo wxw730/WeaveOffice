@@ -25,9 +25,26 @@ export interface SpreadsheetInterchangeNote {
   note: CollaborativeSpreadsheetNote
 }
 
+export interface SpreadsheetInterchangeImageAnchor {
+  row: number
+  column: number
+  rowOffset: number
+  columnOffset: number
+}
+
+export interface SpreadsheetInterchangeImage {
+  drawingId: string
+  source: string
+  width: number
+  height: number
+  from: SpreadsheetInterchangeImageAnchor
+  angle?: number
+}
+
 export interface SpreadsheetInterchangeSheetFeatures {
   sharedFilter?: SpreadsheetInterchangeSharedFilter
   notes?: SpreadsheetInterchangeNote[]
+  images?: SpreadsheetInterchangeImage[]
 }
 
 export interface SpreadsheetInterchangeFeatures {

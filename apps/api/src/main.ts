@@ -9,6 +9,14 @@ import {
 import { createMySqlDocumentService } from '@weaveoffice/documents'
 import { createDocumentExporter } from '@weaveoffice/document-export'
 import { createDocxImporter } from '@weaveoffice/document-import'
+import {
+  createFileService,
+  createMySqlUploadedFileMetadataService,
+} from '@weaveoffice/files'
+import {
+  createS3ObjectStorage,
+  readOptionalObjectStorageConfig,
+} from '@weaveoffice/object-storage'
 import { createMySqlDocumentShareService } from '@weaveoffice/sharing'
 import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import { createSpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
@@ -19,6 +27,18 @@ import { createApiServer } from './routes/index.js'
 async function startFromCommandLine(): Promise<void> {
   const config = readApiServerRuntimeConfig()
   const database = createMySqlDatabase(readDatabaseConfig())
+  const objectStorageConfig = readOptionalObjectStorageConfig()
+  const objectStorage = objectStorageConfig
+    ? createS3ObjectStorage(objectStorageConfig)
+    : undefined
+  const files =
+    objectStorage && objectStorageConfig
+      ? createFileService({
+          bucket: objectStorageConfig.bucket,
+          metadata: createMySqlUploadedFileMetadataService(database),
+          storage: objectStorage,
+        })
+      : undefined
   const authentication = createMySqlAuthenticationService(database)
   const documents = createMySqlDocumentService(database)
   const documentImporter = createDocxImporter()
@@ -35,6 +55,8 @@ async function startFromCommandLine(): Promise<void> {
     documents,
     documentImporter,
     documentExporter,
+    files,
+    objectStorage,
     shares,
     spreadsheetImporter,
     spreadsheetExporter,

@@ -7,6 +7,9 @@ import {
   verifyPassword,
 } from '@weaveoffice/auth'
 import { readDatabaseConfig } from '@weaveoffice/database'
+import type { FileService, UploadedFile } from '@weaveoffice/files'
+import { readOptionalObjectStorageConfig } from '@weaveoffice/object-storage'
+import type { SpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 
 import {
   parseApiServerPort,
@@ -42,6 +45,33 @@ async function verify(): Promise<void> {
   assert.throws(
     () => parseSecureCookies('yes', 'production'),
     /SESSION_COOKIE_SECURE/,
+  )
+  assert.equal(readOptionalObjectStorageConfig({}), null)
+  assert.deepEqual(
+    readOptionalObjectStorageConfig({
+      OBJECT_STORAGE_ACCESS_KEY: 'local-access-key',
+      OBJECT_STORAGE_BUCKET: 'weaveoffice',
+      OBJECT_STORAGE_ENABLED: 'true',
+      OBJECT_STORAGE_ENDPOINT: 'http://127.0.0.1:9000/',
+      OBJECT_STORAGE_FORCE_PATH_STYLE: 'false',
+      OBJECT_STORAGE_REGION: 'ap-shanghai',
+      OBJECT_STORAGE_SECRET_KEY: 'local-secret-key',
+    }),
+    {
+      accessKeyId: 'local-access-key',
+      bucket: 'weaveoffice',
+      endpoint: 'http://127.0.0.1:9000',
+      forcePathStyle: false,
+      region: 'ap-shanghai',
+      secretAccessKey: 'local-secret-key',
+    },
+  )
+  assert.throws(
+    () =>
+      readOptionalObjectStorageConfig({
+        OBJECT_STORAGE_ENABLED: 'true',
+      }),
+    /OBJECT_STORAGE_ACCESS_KEY/,
   )
   assert.throws(() => parseApiServerPort('-1'), /between 0 and 65535/)
   assert.throws(() => parseApiServerPort('65536'), /between 0 and 65535/)
@@ -95,7 +125,10 @@ async function verify(): Promise<void> {
     assert.deepEqual(readinessResponse.json(), {
       status: 'not_ready',
       service: 'weave-office-api',
-      dependencies: { database: 'not_configured' },
+      dependencies: {
+        database: 'not_configured',
+        objectStorage: 'not_configured',
+      },
     })
 
     const apiStatusResponse = await server.inject({
@@ -137,7 +170,10 @@ async function verify(): Promise<void> {
     assert.deepEqual(readinessResponse.json(), {
       status: 'ready',
       service: 'weave-office-api',
-      dependencies: { database: 'connected' },
+      dependencies: {
+        database: 'connected',
+        objectStorage: 'not_configured',
+      },
     })
   } finally {
     await databaseReadyServer.close()
@@ -165,12 +201,79 @@ async function verify(): Promise<void> {
     assert.deepEqual(readinessResponse.json(), {
       status: 'not_ready',
       service: 'weave-office-api',
-      dependencies: { database: 'unavailable' },
+      dependencies: {
+        database: 'unavailable',
+        objectStorage: 'not_configured',
+      },
     })
   } finally {
     await databaseUnavailableServer.close()
   }
   assert.equal(unavailableDatabaseCloseCount, 1)
+
+  let objectStorageCloseCount = 0
+  const objectStorageReadyServer = createApiServer({
+    database: {
+      async check() {},
+      async close() {},
+    },
+    objectStorage: {
+      async check() {},
+      async close() {
+        objectStorageCloseCount += 1
+      },
+    },
+  })
+
+  try {
+    const readinessResponse = await objectStorageReadyServer.inject({
+      method: 'GET',
+      url: '/ready',
+    })
+    assert.equal(readinessResponse.statusCode, 200)
+    assert.deepEqual(readinessResponse.json(), {
+      status: 'ready',
+      service: 'weave-office-api',
+      dependencies: {
+        database: 'connected',
+        objectStorage: 'connected',
+      },
+    })
+  } finally {
+    await objectStorageReadyServer.close()
+  }
+  assert.equal(objectStorageCloseCount, 1)
+
+  const objectStorageUnavailableServer = createApiServer({
+    database: {
+      async check() {},
+      async close() {},
+    },
+    objectStorage: {
+      async check() {
+        throw new Error('Injected object storage outage.')
+      },
+      async close() {},
+    },
+  })
+
+  try {
+    const readinessResponse = await objectStorageUnavailableServer.inject({
+      method: 'GET',
+      url: '/ready',
+    })
+    assert.equal(readinessResponse.statusCode, 503)
+    assert.deepEqual(readinessResponse.json(), {
+      status: 'not_ready',
+      service: 'weave-office-api',
+      dependencies: {
+        database: 'connected',
+        objectStorage: 'unavailable',
+      },
+    })
+  } finally {
+    await objectStorageUnavailableServer.close()
+  }
 
   const user = {
     id: '5a40f094-7c9a-4b52-bc45-33ce29fbce8c',
@@ -204,14 +307,14 @@ async function verify(): Promise<void> {
       return token === validToken ? user : null
     },
     async authorizeDocument(token, collaborationKey) {
-      return token === validToken && collaborationKey === 'demo'
+      return token === validToken && ['demo', 'demo-editor'].includes(collaborationKey)
         ? {
             document: {
               id: user.id,
               title: 'API Test Document',
               type: 'spreadsheet',
             },
-            role: 'viewer',
+            role: collaborationKey === 'demo-editor' ? 'editor' : 'viewer',
             user,
           }
         : null
@@ -220,7 +323,56 @@ async function verify(): Promise<void> {
       logoutToken = token
     },
   }
-  const authServer = createApiServer({ authentication })
+  const storedFileBody = Buffer.from([0x89, 0x50, 0x4e, 0x47])
+  const storedFile: UploadedFile = {
+    bucket: 'weaveoffice',
+    byteSize: storedFileBody.byteLength,
+    contentType: 'image/png',
+    createdAt: new Date('2026-09-10T00:00:00.000Z'),
+    deletedAt: null,
+    documentId: user.id,
+    etag: 'api-test-etag',
+    id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    objectKey: 'documents/api/image/api-test.png',
+    originalName: '测试图片.png',
+    ownerId: user.id,
+    purpose: 'image',
+    sha256: 'b'.repeat(64),
+    status: 'ready',
+    updatedAt: new Date('2026-09-10T00:00:00.000Z'),
+  }
+  let uploadedFileOwnerId: string | null = null
+  const files: FileService = {
+    async download(fileId, documentId) {
+      assert.equal(fileId, storedFile.id)
+      assert.equal(documentId, user.id)
+      return { body: storedFileBody, file: storedFile }
+    },
+    async upload(input) {
+      uploadedFileOwnerId = input.ownerId
+      assert.equal(input.documentId, user.id)
+      assert.equal(input.originalName, '测试图片.png')
+      assert.equal(input.purpose, 'image')
+      return storedFile
+    },
+  }
+  let exportResolvedImageBytes = 0
+  const spreadsheetExporter: SpreadsheetExporter = {
+    async exportXlsx(collaborationKey, options) {
+      assert.equal(collaborationKey, 'demo')
+      const resolved = await options?.resolveImage?.(
+        `weaveoffice-file://${storedFile.id}/image.png`,
+      )
+      exportResolvedImageBytes = resolved?.bytes.byteLength ?? 0
+      assert.equal(resolved?.contentType, 'image/png')
+      return { data: new Uint8Array([0x50, 0x4b]), warnings: [] }
+    },
+  }
+  const authServer = createApiServer({
+    authentication,
+    files,
+    spreadsheetExporter,
+  })
 
   try {
     const invalidLogin = await authServer.inject({
@@ -257,6 +409,15 @@ async function verify(): Promise<void> {
     assert.equal(currentUser.statusCode, 200)
     assert.deepEqual(currentUser.json(), { user })
 
+    const spreadsheetExport = await authServer.inject({
+      method: 'GET',
+      url: '/api/v1/documents/demo/export/xlsx',
+      headers: { cookie: cookieHeader },
+    })
+    assert.equal(spreadsheetExport.statusCode, 200)
+    assert.deepEqual(spreadsheetExport.rawPayload, Buffer.from([0x50, 0x4b]))
+    assert.equal(exportResolvedImageBytes, storedFileBody.byteLength)
+
     const unauthenticatedUser = await authServer.inject({
       method: 'GET',
       url: '/api/v1/auth/me',
@@ -278,6 +439,52 @@ async function verify(): Promise<void> {
       role: 'viewer',
       user,
     })
+
+    const unauthenticatedUpload = await authServer.inject({
+      method: 'POST',
+      url: '/api/v1/documents/demo-editor/files?fileName=test.png&purpose=image',
+      headers: { 'content-type': 'image/png' },
+      payload: storedFileBody,
+    })
+    assert.equal(unauthenticatedUpload.statusCode, 401)
+
+    const viewerUpload = await authServer.inject({
+      method: 'POST',
+      url: '/api/v1/documents/demo/files?fileName=test.png&purpose=image',
+      headers: { cookie: cookieHeader, 'content-type': 'image/png' },
+      payload: storedFileBody,
+    })
+    assert.equal(viewerUpload.statusCode, 403)
+    assert.equal(viewerUpload.json().error.code, 'FILE_ACCESS_DENIED')
+
+    const unsupportedUpload = await authServer.inject({
+      method: 'POST',
+      url: '/api/v1/documents/demo-editor/files?fileName=test.svg&purpose=image',
+      headers: { cookie: cookieHeader, 'content-type': 'image/svg+xml' },
+      payload: '<svg></svg>',
+    })
+    assert.equal(unsupportedUpload.statusCode, 415)
+
+    const upload = await authServer.inject({
+      method: 'POST',
+      url: '/api/v1/documents/demo-editor/files?fileName=%E6%B5%8B%E8%AF%95%E5%9B%BE%E7%89%87.png&purpose=image',
+      headers: { cookie: cookieHeader, 'content-type': 'image/png' },
+      payload: storedFileBody,
+    })
+    assert.equal(upload.statusCode, 201)
+    assert.equal(upload.json().file.id, storedFile.id)
+    assert.equal(uploadedFileOwnerId, user.id)
+
+    const download = await authServer.inject({
+      method: 'GET',
+      url: `/api/v1/documents/demo/files/${storedFile.id}`,
+      headers: { cookie: cookieHeader },
+    })
+    assert.equal(download.statusCode, 200)
+    assert.deepEqual(download.rawPayload, storedFileBody)
+    assert.equal(download.headers['content-type'], 'image/png')
+    assert.match(download.headers['content-disposition'] ?? '', /^inline;/u)
+    assert.equal(download.headers['x-content-type-options'], 'nosniff')
 
     const deniedAccess = await authServer.inject({
       method: 'GET',
@@ -325,7 +532,7 @@ async function verify(): Promise<void> {
   }
 
   console.log(
-    'API verification passed: runtime configuration, readiness, password hashing, cookie sessions, auth routes, document access, response schemas, and cleanup.',
+    'API verification passed: runtime configuration, readiness, password hashing, cookie sessions, auth routes, document/file access, response schemas, and cleanup.',
   )
 }
 

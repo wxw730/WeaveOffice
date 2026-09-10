@@ -112,6 +112,12 @@ import type {
 } from '../collaboration'
 import { createCollaborativeUndoManager } from '../collaboration'
 import { createUuidV4 } from '../collaboration/random-uuid'
+import {
+  createDocumentImageIoOverride,
+  DOCUMENT_IMAGE_MAX_BYTES,
+  type DocumentImageStorageContext,
+  type DocumentImageIoService,
+} from '../../documents'
 
 export interface StandaloneSpreadsheetSession {
   readonly testDriver: StandaloneSpreadsheetTestDriver
@@ -311,6 +317,7 @@ export interface SpreadsheetCollaborationStorageMetrics {
 export interface StandaloneSpreadsheetOptions {
   collaborativeWorkbook?: LocalCollaborativeWorkbook
   collaborationAwareness?: CollaborationAwareness
+  imageStorage?: DocumentImageStorageContext
   readOnly?: boolean
   signal?: AbortSignal
   user?: CollaborationUserIdentity
@@ -363,6 +370,7 @@ export async function createStandaloneSpreadsheet(
   let undoRedoAdapter: UniverYjsUndoRedoAdapter | null = null
   let readonlySelectionSubscription: { unsubscribe(): void } | null = null
   let sheetDrawingService: ISheetDrawingService | null = null
+  let documentImageIoService: DocumentImageIoService | null = null
 
   const clearReadonlySelectionSubscription = (): void => {
     const subscription = readonlySelectionSubscription
@@ -424,7 +432,14 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(UniverRenderEnginePlugin)
     univer.registerPlugin(UniverFormulaEnginePlugin)
     univer.registerPlugin(UniverUIPlugin, { container })
-    univer.registerPlugin(UniverDrawingPlugin)
+    const imageIoOverride = options.imageStorage
+      ? createDocumentImageIoOverride(options.imageStorage)
+      : undefined
+    documentImageIoService = imageIoOverride?.imageIoService ?? null
+    univer.registerPlugin(UniverDrawingPlugin, {
+      allowImageSize: DOCUMENT_IMAGE_MAX_BYTES,
+      override: imageIoOverride?.override,
+    })
     univer.registerPlugin(UniverDrawingUIPlugin)
     univer.registerPlugin(UniverDocsPlugin)
     univer.registerPlugin(UniverDocsUIPlugin)
@@ -581,6 +596,8 @@ export async function createStandaloneSpreadsheet(
     drawingAdapter?.dispose()
     adapter?.dispose()
     worksheetAdapter?.dispose()
+    documentImageIoService?.dispose()
+    documentImageIoService = null
     univer.dispose()
     univerAPI?.dispose()
     throw error
@@ -1059,6 +1076,8 @@ export async function createStandaloneSpreadsheet(
         adapter = null
 
         try {
+          documentImageIoService?.dispose()
+          documentImageIoService = null
           univer.dispose()
         } finally {
           univerAPI?.dispose()

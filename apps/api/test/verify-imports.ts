@@ -19,6 +19,16 @@ import {
   DOCX_MIME_TYPE,
 } from '@weaveoffice/document-import'
 import { createMySqlCollaborationPersistence } from '@weaveoffice/collaboration-core'
+import {
+  createFileService,
+  createMySqlUploadedFileMetadataService,
+  FileServiceError,
+  type FileService,
+} from '@weaveoffice/files'
+import {
+  createS3ObjectStorage,
+  readOptionalObjectStorageConfig,
+} from '@weaveoffice/object-storage'
 import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import {
   createSpreadsheetImporter,
@@ -30,6 +40,14 @@ import { createDocxFixture } from '../../../packages/document-import/test/docx-f
 interface UpdateRow {
   sequence: string
   update: Buffer
+}
+
+interface ImportedFileRow {
+  content_type: string
+  object_key: string
+  original_name: string
+  purpose: string
+  status: string
 }
 
 async function createXlsx(): Promise<Buffer> {
@@ -44,9 +62,21 @@ async function createXlsx(): Promise<Buffer> {
 }
 
 async function verify(): Promise<void> {
+  const objectStorageConfig = readOptionalObjectStorageConfig()
+  if (!objectStorageConfig) {
+    throw new Error(
+      'OBJECT_STORAGE_ENABLED=true is required for the import integration test.',
+    )
+  }
   const database = createMySqlDatabase(readDatabaseConfig())
+  const objectStorage = createS3ObjectStorage(objectStorageConfig)
   const authentication = createMySqlAuthenticationService(database)
   const documents = createMySqlDocumentService(database)
+  const files = createFileService({
+    bucket: objectStorageConfig.bucket,
+    metadata: createMySqlUploadedFileMetadataService(database),
+    storage: objectStorage,
+  })
   const exportPersistence = createMySqlCollaborationPersistence(database, {
     closeDatabaseOnClose: false,
   })
@@ -55,6 +85,7 @@ async function verify(): Promise<void> {
     documents,
     documentImporter: createDocxImporter(),
     documentExporter: createDocumentExporter(exportPersistence),
+    files,
     spreadsheetImporter: createSpreadsheetImporter(),
     spreadsheetExporter: createSpreadsheetExporter(exportPersistence),
   })
@@ -120,6 +151,21 @@ async function verify(): Promise<void> {
     assert.deepEqual(imported.json().import.warnings, [])
 
     const documentId = imported.json().document.id as string
+    const importedXlsxFiles = await database.queryRows<ImportedFileRow>(
+      `select object_key, original_name, content_type, purpose, status
+       from uploaded_files
+       where document_id = ?`,
+      [documentId],
+    )
+    assert.equal(importedXlsxFiles.length, 1)
+    assert.equal(importedXlsxFiles[0]?.original_name, '测试报价.xlsx')
+    assert.equal(importedXlsxFiles[0]?.purpose, 'import')
+    assert.equal(importedXlsxFiles[0]?.status, 'ready')
+    assert.equal(importedXlsxFiles[0]?.content_type, XLSX_MIME_TYPE)
+    assert.deepEqual(
+      (await objectStorage.getObject(importedXlsxFiles[0]!.object_key)).body,
+      new Uint8Array(xlsx),
+    )
     const persisted = await database.queryRows<UpdateRow>(
       `select sequence, \`update\` as \`update\`
        from yjs_document_updates
@@ -176,6 +222,21 @@ async function verify(): Promise<void> {
     assert.equal(importedDocx.json().import.warningCount, 0)
 
     const importedDocxId = importedDocx.json().document.id as string
+    const importedDocxFiles = await database.queryRows<ImportedFileRow>(
+      `select object_key, original_name, content_type, purpose, status
+       from uploaded_files
+       where document_id = ?`,
+      [importedDocxId],
+    )
+    assert.equal(importedDocxFiles.length, 1)
+    assert.equal(importedDocxFiles[0]?.original_name, '项目说明.docx')
+    assert.equal(importedDocxFiles[0]?.purpose, 'import')
+    assert.equal(importedDocxFiles[0]?.status, 'ready')
+    assert.equal(importedDocxFiles[0]?.content_type, DOCX_MIME_TYPE)
+    assert.deepEqual(
+      (await objectStorage.getObject(importedDocxFiles[0]!.object_key)).body,
+      new Uint8Array(docx),
+    )
     const persistedDocx = await database.queryRows<UpdateRow>(
       `select sequence, \`update\` as \`update\`
        from yjs_document_updates
@@ -263,17 +324,72 @@ async function verify(): Promise<void> {
       '¥#,##0.00',
     )
 
+    const failingFiles: FileService = {
+      async download() {
+        throw new Error('Download is not used by this test.')
+      },
+      async upload() {
+        throw new FileServiceError(
+          'FILE_CONTENT_UNAVAILABLE',
+          'Injected object storage failure.',
+        )
+      },
+    }
+    const failureServer = createApiServer({
+      authentication,
+      documents,
+      files: failingFiles,
+      spreadsheetImporter: createSpreadsheetImporter(),
+    })
+    const beforeFailureRows = await database.queryRows<{ count: string }>(
+      'select count(*) as count from documents where owner_id = ?',
+      [userId],
+    )
+    try {
+      const failedImport = await failureServer.inject({
+        method: 'POST',
+        url: '/api/v1/imports/xlsx?fileName=storage-failure.xlsx',
+        headers: { cookie, 'content-type': XLSX_MIME_TYPE },
+        payload: xlsx,
+      })
+      assert.equal(failedImport.statusCode, 503)
+      assert.equal(
+        failedImport.json().error.code,
+        'FILE_CONTENT_UNAVAILABLE',
+      )
+    } finally {
+      await failureServer.close()
+    }
+    const afterFailureRows = await database.queryRows<{ count: string }>(
+      'select count(*) as count from documents where owner_id = ?',
+      [userId],
+    )
+    assert.equal(afterFailureRows[0]?.count, beforeFailureRows[0]?.count)
+
     console.log(
       'Document import/export API verification passed: XLSX and DOCX authentication, validation, atomic Yjs persistence, type safety, and downloadable content.',
     )
   } finally {
     await server.close()
     if (userId) {
+      const filesToDelete = await database.queryRows<{ object_key: string }>(
+        'select object_key from uploaded_files where owner_id = ?',
+        [userId],
+      )
+      await Promise.all(
+        filesToDelete.map((file) =>
+          objectStorage.deleteObject(file.object_key),
+        ),
+      )
       await database.execute('delete from documents where owner_id = ?', [
+        userId,
+      ])
+      await database.execute('delete from uploaded_files where owner_id = ?', [
         userId,
       ])
       await database.execute('delete from users where id = ?', [userId])
     }
+    await objectStorage.close()
     await database.close()
   }
 }

@@ -1,6 +1,7 @@
 import type {
   ICustomTable,
   IDocumentData,
+  IDisposable,
   IParagraph,
   ITextRun,
 } from '@univerjs/core'
@@ -31,6 +32,7 @@ import {
 import { UniverDocsDrawingUIPlugin } from '@univerjs/docs-drawing-ui'
 import {
   CreateDocTableCommand,
+  IDocClipboardService,
   DocTableInsertColumnRightCommand,
   DocTableInsertRowBellowCommand,
   HorizontalLineCommand,
@@ -65,9 +67,18 @@ import '@univerjs/ui/facade'
 
 import { createUniverYjsDocumentAdapter } from '../adapters'
 import type { LocalCollaborativeDocument } from '../collaboration'
+import {
+  createDocumentImageIoOverride,
+  DOCUMENT_IMAGE_MAX_BYTES,
+  normalizeDocumentImageDrawings,
+  type DocumentImageIoService,
+  type DocumentImageStorageContext,
+} from '../../documents'
+import { registerDocumentImagePasteUpload } from './register-document-image-paste'
 
 export interface StandaloneDocumentOptions {
   collaborativeDocument: LocalCollaborativeDocument
+  imageStorage?: DocumentImageStorageContext
   readOnly?: boolean
   signal?: AbortSignal
 }
@@ -127,6 +138,11 @@ export async function createStandaloneDocument(
 ): Promise<StandaloneDocumentSession> {
   options.signal?.throwIfAborted()
 
+  const editorDocumentData: IDocumentData = {
+    ...documentData,
+    drawings: normalizeDocumentImageDrawings(documentData.drawings),
+  }
+
   const univer = new Univer({
     locale: LocaleType.ZH_CN,
     locales: {
@@ -144,6 +160,8 @@ export async function createStandaloneDocument(
   let undoManager: Y.UndoManager | null = null
   let drawingManagerService: IDrawingManagerService | null = null
   let drawingInitializationTimer: ReturnType<typeof setTimeout> | null = null
+  let documentImageIoService: DocumentImageIoService | null = null
+  let documentImagePasteHook: IDisposable | null = null
   let disposed = false
 
   try {
@@ -155,7 +173,14 @@ export async function createStandaloneDocument(
         [RedoCommand.id]: { hidden: true },
       },
     })
-    univer.registerPlugin(UniverDrawingPlugin)
+    const imageIoOverride = options.imageStorage
+      ? createDocumentImageIoOverride(options.imageStorage)
+      : undefined
+    documentImageIoService = imageIoOverride?.imageIoService ?? null
+    univer.registerPlugin(UniverDrawingPlugin, {
+      allowImageSize: DOCUMENT_IMAGE_MAX_BYTES,
+      override: imageIoOverride?.override,
+    })
     univer.registerPlugin(UniverDrawingUIPlugin)
     univer.registerPlugin(UniverDocsPlugin)
     univer.registerPlugin(UniverDocsDrawingPlugin)
@@ -167,9 +192,16 @@ export async function createStandaloneDocument(
 
     univerAPI = FUniver.newAPI(univer)
     univerAPI.createUniverDoc({
-      ...documentData,
+      ...editorDocumentData,
       disabled: options.readOnly,
     })
+
+    if (documentImageIoService) {
+      documentImagePasteHook = registerDocumentImagePasteUpload(
+        univer.__getInjector().get(IDocClipboardService),
+        documentImageIoService,
+      )
+    }
 
     drawingManagerService = univer
       .__getInjector()
@@ -232,6 +264,8 @@ export async function createStandaloneDocument(
     }
     undoManager?.destroy()
     adapter?.dispose()
+    documentImageIoService?.dispose()
+    documentImageIoService = null
     univer.dispose()
     univerAPI?.dispose()
     throw error
@@ -472,6 +506,10 @@ export async function createStandaloneDocument(
       undoManager = null
       adapter?.dispose()
       adapter = null
+      documentImagePasteHook?.dispose()
+      documentImagePasteHook = null
+      documentImageIoService?.dispose()
+      documentImageIoService = null
       try {
         univer.dispose()
       } finally {

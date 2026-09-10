@@ -23,6 +23,7 @@ import type { CollaborationPersistence } from '@weaveoffice/collaboration-core'
 import type {
   CollaborativeSpreadsheetFilterColumn,
   SpreadsheetInterchangeFeatures,
+  SpreadsheetInterchangeImage,
   SpreadsheetInterchangeSheetFeatures,
   SpreadsheetInterchangeSharedFilter,
 } from '@weaveoffice/shared'
@@ -34,6 +35,7 @@ const MAX_SHEET_NAME_LENGTH = 31
 export type SpreadsheetExportErrorCode =
   | 'XLSX_EXPORT_CONTENT_EMPTY'
   | 'XLSX_EXPORT_FAILED'
+  | 'XLSX_EXPORT_IMAGE_UNSUPPORTED'
 
 export class SpreadsheetExportError extends Error {
   readonly code: SpreadsheetExportErrorCode
@@ -46,12 +48,26 @@ export class SpreadsheetExportError extends Error {
 }
 
 export interface SpreadsheetExporter {
-  exportXlsx(collaborationKey: string): Promise<SpreadsheetExportResult>
+  exportXlsx(
+    collaborationKey: string,
+    options?: SpreadsheetExportOptions,
+  ): Promise<SpreadsheetExportResult>
 }
 
 export interface SpreadsheetExportResult {
   data: Uint8Array
   warnings: string[]
+}
+
+export interface ResolvedSpreadsheetImage {
+  bytes: Uint8Array
+  contentType: string
+}
+
+export interface SpreadsheetExportOptions {
+  resolveImage?(
+    source: string,
+  ): Promise<ResolvedSpreadsheetImage | undefined>
 }
 
 function toExcelColor(
@@ -406,9 +422,108 @@ function applyInterchangeFeatures(
   }
 }
 
+type ExcelImageExtension = 'gif' | 'jpeg' | 'png'
+
+interface PreparedSpreadsheetImage {
+  bytes: Uint8Array
+  extension: ExcelImageExtension
+}
+
+function imageExtension(contentType: string): ExcelImageExtension | undefined {
+  const normalized = contentType.trim().toLowerCase()
+  if (normalized === 'image/png') return 'png'
+  if (normalized === 'image/jpeg' || normalized === 'image/jpg') return 'jpeg'
+  if (normalized === 'image/gif') return 'gif'
+  return undefined
+}
+
+function readEmbeddedImage(source: string): PreparedSpreadsheetImage | undefined {
+  const match = /^data:(image\/(?:png|jpeg|jpg|gif));base64,([a-z\d+/=\s]+)$/iu.exec(
+    source,
+  )
+  const extension = match?.[1] ? imageExtension(match[1]) : undefined
+  if (!extension || !match?.[2]) return undefined
+  const bytes = new Uint8Array(
+    Buffer.from(match[2].replaceAll(/\s/gu, ''), 'base64'),
+  )
+  return bytes.byteLength > 0 ? { bytes, extension } : undefined
+}
+
+async function prepareSpreadsheetImage(
+  image: SpreadsheetInterchangeImage,
+  options: SpreadsheetExportOptions,
+): Promise<PreparedSpreadsheetImage> {
+  const embedded = readEmbeddedImage(image.source)
+  if (embedded) return embedded
+
+  const resolved = await options.resolveImage?.(image.source)
+  const extension = resolved
+    ? imageExtension(resolved.contentType)
+    : undefined
+  if (!resolved || !extension || resolved.bytes.byteLength === 0) {
+    throw new SpreadsheetExportError(
+      'XLSX_EXPORT_IMAGE_UNSUPPORTED',
+      '表格中存在无法读取或暂不支持导出的图片。',
+    )
+  }
+
+  return {
+    bytes: new Uint8Array(resolved.bytes),
+    extension,
+  }
+}
+
+function positiveDimension(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? value
+    : fallback
+}
+
+async function applyInterchangeImages(
+  workbook: ExcelJS.Workbook,
+  target: Worksheet,
+  source: Partial<IWorksheetData>,
+  images: readonly SpreadsheetInterchangeImage[] | undefined,
+  options: SpreadsheetExportOptions,
+  warnings: Set<string>,
+): Promise<void> {
+  for (const image of images ?? []) {
+    const prepared = await prepareSpreadsheetImage(image, options)
+    const imageBuffer = new Uint8Array(prepared.bytes.byteLength)
+    imageBuffer.set(prepared.bytes)
+    const imageId = workbook.addImage({
+      buffer: imageBuffer.buffer,
+      extension: prepared.extension,
+    })
+    const columnWidth = positiveDimension(
+      source.columnData?.[image.from.column]?.w,
+      positiveDimension(source.defaultColumnWidth, 73),
+    )
+    const rowHeight = positiveDimension(
+      source.rowData?.[image.from.row]?.h,
+      positiveDimension(source.defaultRowHeight, 20),
+    )
+    target.addImage(imageId, {
+      editAs: 'oneCell',
+      tl: {
+        col:
+          image.from.column +
+          Math.max(0, image.from.columnOffset) / columnWidth,
+        row:
+          image.from.row + Math.max(0, image.from.rowOffset) / rowHeight,
+      },
+      ext: { width: image.width, height: image.height },
+    })
+    if (image.angle && image.angle % 360 !== 0) {
+      warnings.add('浮动图片已导出；当前 XLSX 导出暂不保留图片旋转角度。')
+    }
+  }
+}
+
 export async function exportWorkbookToXlsxWithFeatures(
   workbook: IWorkbookData,
   features: SpreadsheetInterchangeFeatures = { sheets: {} },
+  options: SpreadsheetExportOptions = {},
 ): Promise<SpreadsheetExportResult> {
   const target = new ExcelJS.Workbook()
   target.creator = 'WeaveOffice'
@@ -436,6 +551,14 @@ export async function exportWorkbookToXlsxWithFeatures(
     populateWorksheet(worksheet, source, workbook)
     const sheetFeatures = features.sheets[sheetId]
     applyInterchangeFeatures(worksheet, sheetFeatures)
+    await applyInterchangeImages(
+      target,
+      worksheet,
+      source,
+      sheetFeatures?.images,
+      options,
+      warnings,
+    )
     if (sheetFeatures?.sharedFilter) {
       filterPatches.push({
         worksheetId: worksheet.id,
@@ -471,15 +594,18 @@ export async function exportWorkbookToXlsxWithFeatures(
 
 export async function exportWorkbookToXlsx(
   workbook: IWorkbookData,
+  options: SpreadsheetExportOptions = {},
 ): Promise<Uint8Array> {
-  return (await exportWorkbookToXlsxWithFeatures(workbook)).data
+  return (
+    await exportWorkbookToXlsxWithFeatures(workbook, { sheets: {} }, options)
+  ).data
 }
 
 export function createSpreadsheetExporter(
   persistence: Pick<CollaborationPersistence, 'load'>,
 ): SpreadsheetExporter {
   return {
-    async exportXlsx(collaborationKey) {
+    async exportXlsx(collaborationKey, options) {
       const update = await persistence.load(collaborationKey)
       if (!update) {
         throw new SpreadsheetExportError(
@@ -492,6 +618,7 @@ export function createSpreadsheetExporter(
       return exportWorkbookToXlsxWithFeatures(
         decoded.workbook,
         decoded.features,
+        options,
       )
     },
   }

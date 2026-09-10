@@ -7,6 +7,10 @@ import {
 } from '@weaveoffice/auth'
 import type { DocumentService } from '@weaveoffice/documents'
 import {
+  FileServiceError,
+  type FileService,
+} from '@weaveoffice/files'
+import {
   DOCX_MIME_TYPE,
   DocumentImportError,
   encodeInitialDocumentUpdate,
@@ -170,11 +174,76 @@ function sendImportError(reply: ApiReply, error: SpreadsheetImportError) {
   })
 }
 
+async function compensateCreatedDocument(
+  documents: DocumentService,
+  ownerId: string,
+  documentId: string,
+): Promise<boolean> {
+  const trashed = await documents.trash(ownerId, documentId)
+  return trashed
+    ? documents.permanentlyDelete(ownerId, documentId)
+    : false
+}
+
+async function storeOriginalImport(
+  server: ApiServer,
+  files: FileService,
+  documents: DocumentService,
+  input: {
+    body: Buffer
+    contentType: string
+    documentId: string
+    fileName: string
+    ownerId: string
+  },
+): Promise<void> {
+  try {
+    await files.upload({
+      body: input.body,
+      contentType: input.contentType,
+      documentId: input.documentId,
+      originalName: input.fileName,
+      ownerId: input.ownerId,
+      purpose: 'import',
+    })
+  } catch (error) {
+    try {
+      const removed = await compensateCreatedDocument(
+        documents,
+        input.ownerId,
+        input.documentId,
+      )
+      if (!removed) {
+        server.log.error(
+          error,
+          `Failed to compensate imported document ${input.documentId}.`,
+        )
+      }
+    } catch (compensationError) {
+      server.log.error(
+        compensationError,
+        `Failed to compensate imported document ${input.documentId}.`,
+      )
+    }
+    throw error
+  }
+}
+
+function sendImportStorageError(reply: ApiReply, error: FileServiceError) {
+  return reply.code(503).send({
+    error: {
+      code: error.code,
+      message: '原始文件保存失败，请稍后重试。',
+    },
+  })
+}
+
 export interface RegisterImportRoutesOptions {
   authentication: AuthenticationService
   documents: DocumentService
   spreadsheetImporter?: SpreadsheetImporter
   documentImporter?: DocumentImporter
+  files?: FileService
 }
 
 export function registerImportRoutes(
@@ -186,6 +255,7 @@ export function registerImportRoutes(
     documents,
     spreadsheetImporter,
     documentImporter,
+    files,
   } = options
 
   if (spreadsheetImporter) {
@@ -217,6 +287,7 @@ export function registerImportRoutes(
             400: errorResponseSchema,
             401: errorResponseSchema,
             413: errorResponseSchema,
+            503: errorResponseSchema,
           },
         },
       },
@@ -239,6 +310,15 @@ export function registerImportRoutes(
             { title: imported.workbook.name, type: 'spreadsheet' },
             initialUpdate,
           )
+          if (files) {
+            await storeOriginalImport(server, files, documents, {
+              body: request.body,
+              contentType: XLSX_MIME_TYPE,
+              documentId: document.id,
+              fileName: request.query.fileName,
+              ownerId: user.id,
+            })
+          }
 
           return reply.code(201).send({
             document,
@@ -247,6 +327,9 @@ export function registerImportRoutes(
         } catch (error) {
           if (error instanceof SpreadsheetImportError) {
             return sendImportError(reply, error)
+          }
+          if (error instanceof FileServiceError) {
+            return sendImportStorageError(reply, error)
           }
           throw error
         }
@@ -283,6 +366,7 @@ export function registerImportRoutes(
             400: errorResponseSchema,
             401: errorResponseSchema,
             413: errorResponseSchema,
+            503: errorResponseSchema,
           },
         },
       },
@@ -300,6 +384,15 @@ export function registerImportRoutes(
             { title: imported.document.title ?? '导入的文档', type: 'document' },
             initialUpdate,
           )
+          if (files) {
+            await storeOriginalImport(server, files, documents, {
+              body: request.body,
+              contentType: DOCX_MIME_TYPE,
+              documentId: document.id,
+              fileName: request.query.fileName,
+              ownerId: user.id,
+            })
+          }
           return reply.code(201).send({
             document,
             import: {
@@ -311,6 +404,9 @@ export function registerImportRoutes(
         } catch (error) {
           if (error instanceof DocumentImportError) {
             return sendDocumentImportError(reply, error)
+          }
+          if (error instanceof FileServiceError) {
+            return sendImportStorageError(reply, error)
           }
           throw error
         }

@@ -8,6 +8,10 @@ import {
   encodeInitialDocumentUpdate,
 } from '@weaveoffice/document-import'
 import {
+  createDocumentFileSource,
+  parseDocumentFileSource,
+} from '@weaveoffice/shared'
+import {
   CollaborativeDocumentDecodeError,
   createDocumentExporter,
   DocumentExportError,
@@ -71,6 +75,51 @@ assert.equal(
 )
 assert.equal(roundTrip.document.documentStyle.pageSize?.width, 595.3)
 
+const objectStoredDocument = structuredClone(imported.document)
+const objectStoredDrawing = Object.values(
+  objectStoredDocument.drawings ?? {},
+)[0] as unknown as { source: string }
+const embeddedImageMatch = /^data:(image\/png);base64,(.+)$/u.exec(
+  objectStoredDrawing.source,
+)
+assert(embeddedImageMatch?.[1] && embeddedImageMatch[2])
+const storedImageBytes = new Uint8Array(
+  Buffer.from(embeddedImageMatch[2], 'base64'),
+)
+const storedFileId = '12345678-1234-4123-8123-123456789abc'
+const storedSource = createDocumentFileSource(storedFileId, 'png')
+objectStoredDrawing.source = storedSource
+assert.deepEqual(parseDocumentFileSource(storedSource), {
+  fileId: storedFileId,
+  extension: 'png',
+})
+assert.equal(parseDocumentFileSource(`${storedSource}?shareToken=secret`), undefined)
+
+const objectStoredUpdate = encodeInitialDocumentUpdate(objectStoredDocument)
+const objectStoredExporter = createDocumentExporter({
+  async load() {
+    return objectStoredUpdate
+  },
+})
+let resolvedSource = ''
+const objectStoredData = await objectStoredExporter.exportDocx('object-stored', {
+  async resolveImage(source) {
+    resolvedSource = source
+    return {
+      bytes: storedImageBytes,
+      contentType: 'image/png',
+    }
+  },
+})
+assert.equal(resolvedSource, storedSource)
+const objectStoredZip = await JSZip.loadAsync(objectStoredData, {
+  checkCRC32: true,
+})
+assert.deepEqual(
+  await objectStoredZip.file('word/media/image1.png')!.async('uint8array'),
+  storedImageBytes,
+)
+
 await assert.rejects(
   exporter.exportDocx('missing'),
   (error: unknown) =>
@@ -93,5 +142,5 @@ await assert.rejects(
 unsupportedDocument.destroy()
 
 console.log(
-  'DOCX export verification passed: Yjs decoding, text, rich styles, lists, tables, images, page settings, OOXML generation, and import round trip.',
+  'DOCX export verification passed: Yjs decoding, text, rich styles, lists, embedded and object-stored images, page settings, OOXML generation, and import round trip.',
 )

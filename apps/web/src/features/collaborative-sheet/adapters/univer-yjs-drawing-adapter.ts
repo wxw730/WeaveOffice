@@ -11,6 +11,7 @@ import type {
   LocalCollaborativeSheet,
   LocalCollaborativeWorkbook,
 } from '../collaboration'
+import { normalizeDocumentImageDrawing } from '../../documents'
 
 interface SheetDrawingObserver {
   drawings: Y.Map<CollaborativeDrawingData>
@@ -112,7 +113,11 @@ export class UniverYjsDrawingAdapter {
           continue
         }
 
-        sheet.setDrawing(structuredClone(drawing) as ISheetImage)
+        sheet.setDrawing(
+          normalizeDocumentImageDrawing(
+            structuredClone(drawing) as ISheetImage,
+          ),
+        )
       }
     }, this.localOrigin)
   }
@@ -186,8 +191,9 @@ export class UniverYjsDrawingAdapter {
         const existingImage = worksheet.getImageById(drawingId)
 
         if (drawing) {
-          if (existingImage) worksheet.updateImages([drawing])
-          else worksheet.insertImages([drawing])
+          const normalizedDrawing = normalizeDocumentImageDrawing(drawing)
+          if (existingImage) worksheet.updateImages([normalizedDrawing])
+          else worksheet.insertImages([normalizedDrawing])
         } else if (existingImage) {
           worksheet.deleteImages([existingImage])
         }

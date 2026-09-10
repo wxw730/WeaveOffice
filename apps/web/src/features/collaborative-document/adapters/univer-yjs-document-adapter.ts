@@ -15,6 +15,7 @@ import {
 import type * as Y from 'yjs'
 
 import type { LocalCollaborativeDocument } from '../collaboration/local-collaborative-document'
+import { normalizeDocumentImageDrawings } from '../../documents'
 
 function createDocumentBodyFragment(
   body: IDocumentBody,
@@ -333,8 +334,12 @@ export class UniverYjsDocumentAdapter {
     const currentSnapshot = this.getSnapshot()
     if (!currentSnapshot?.body) return
 
-    const targetSnapshot =
+    const collaborativeSnapshot =
       this.options.collaborativeDocument.toDocumentData(currentSnapshot)
+    const targetSnapshot: IDocumentData = {
+      ...collaborativeSnapshot,
+      drawings: normalizeDocumentImageDrawings(collaborativeSnapshot.drawings),
+    }
     const targetBody = targetSnapshot.body
     if (!targetBody) return
 

@@ -66,6 +66,52 @@ const workbook: IWorkbookData = {
   },
 }
 
+const onePixelPng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+3MxZ5wAAAABJRU5ErkJggg==',
+  'base64',
+)
+const embeddedImageSource = `data:image/png;base64,${onePixelPng.toString('base64')}`
+const objectImageSource =
+  'weaveoffice-file://12345678-1234-4123-8123-123456789abc/image.png'
+
+function addFloatingImages(update: Uint8Array): Uint8Array {
+  const document = new Y.Doc()
+  try {
+    Y.applyUpdate(document, update)
+    const sheetRoot = document
+      .getMap<Y.Map<unknown>>('sheets')
+      .get('sheet-1')
+    assert(sheetRoot)
+    const drawings = sheetRoot.get('drawings')
+    assert(drawings instanceof Y.Map)
+    const position = {
+      from: { row: 1, column: 1, rowOffset: 4, columnOffset: 6 },
+      to: { row: 4, column: 3, rowOffset: 8, columnOffset: 10 },
+    }
+    drawings.set('embedded-image', {
+      drawingId: 'embedded-image',
+      drawingType: 0,
+      imageSourceType: 'BASE64',
+      source: embeddedImageSource,
+      transform: { width: 120, height: 80, angle: 0 },
+      sheetTransform: structuredClone(position),
+      axisAlignSheetTransform: structuredClone(position),
+    })
+    drawings.set('object-image', {
+      drawingId: 'object-image',
+      drawingType: 0,
+      imageSourceType: 'UUID',
+      source: objectImageSource,
+      transform: { width: 90, height: 60, angle: 15 },
+      sheetTransform: structuredClone(position),
+      axisAlignSheetTransform: structuredClone(position),
+    })
+    return Y.encodeStateAsUpdate(document)
+  } finally {
+    document.destroy()
+  }
+}
+
 async function verify(): Promise<void> {
   const features = {
     sheets: {
@@ -132,16 +178,38 @@ async function verify(): Promise<void> {
   assert.equal(legacyDecoded.sheets['sheet-1']?.cellData?.[1]?.[1]?.v, 25)
   legacyDocument.destroy()
 
+  const updateWithImages = addFloatingImages(update)
+  const imageFeatures = decodeCollaborativeWorkbookUpdateWithFeatures(
+    updateWithImages,
+  ).features.sheets['sheet-1']?.images
+  assert.equal(imageFeatures?.length, 2)
+  assert.equal(imageFeatures?.[0]?.source, embeddedImageSource)
+  assert.equal(imageFeatures?.[1]?.source, objectImageSource)
+
   const exporter = createSpreadsheetExporter({
     async load(collaborationKey) {
-      return collaborationKey === 'available' ? update : null
+      return collaborationKey === 'available' ? updateWithImages : null
     },
   })
-  const result = await exporter.exportXlsx('available')
+  await assert.rejects(
+    exporter.exportXlsx('available'),
+    (error: unknown) =>
+      error instanceof SpreadsheetExportError &&
+      error.code === 'XLSX_EXPORT_IMAGE_UNSUPPORTED',
+  )
+  let resolvedImageSource = ''
+  const result = await exporter.exportXlsx('available', {
+    async resolveImage(source) {
+      resolvedImageSource = source
+      return { bytes: onePixelPng, contentType: 'image/png' }
+    },
+  })
   const data = result.data
-  assert.equal(result.warnings.length, 2)
+  assert.equal(resolvedImageSource, objectImageSource)
+  assert.equal(result.warnings.length, 3)
   assert.equal(result.warnings.some((warning) => /批注正文/u.test(warning)), true)
   assert.equal(result.warnings.some((warning) => /颜色筛选/u.test(warning)), true)
+  assert.equal(result.warnings.some((warning) => /旋转角度/u.test(warning)), true)
   const exported = new ExcelJS.Workbook()
   const arrayBuffer = new ArrayBuffer(data.byteLength)
   new Uint8Array(arrayBuffer).set(data)
@@ -168,6 +236,7 @@ async function verify(): Promise<void> {
   assert.equal(budget.getColumn(1).width, 20)
   assert.equal(budget.getColumn(10).width, 12)
   assert.deepEqual(budget.model.merges, ['A3:B3'])
+  assert.equal(budget.getImages().length, 2)
   assert.equal(budget.views[0]?.state, 'frozen')
   if (budget.views[0]?.state === 'frozen') {
     assert.equal(budget.views[0].xSplit, 1)
@@ -175,6 +244,14 @@ async function verify(): Promise<void> {
   }
 
   const zip = await JSZip.loadAsync(data)
+  const mediaFiles = zip.file(/^xl\/media\//u)
+  assert.equal(mediaFiles.length, 2)
+  for (const media of mediaFiles) {
+    assert.deepEqual(
+      await media.async('nodebuffer'),
+      onePixelPng,
+    )
+  }
   const worksheetXml = await zip.file('xl/worksheets/sheet1.xml')?.async('string')
   assert(worksheetXml)
   assert.match(worksheetXml, /<autoFilter ref="A1:D20">/u)
@@ -192,7 +269,7 @@ async function verify(): Promise<void> {
   )
 
   console.log(
-    'Spreadsheet export verification passed: Yjs decoding, values, formulas, styles, merges, dimensions, freeze panes, hidden sheets, and XLSX generation.',
+    'Spreadsheet export verification passed: Yjs decoding, values, formulas, styles, merges, dimensions, freeze panes, hidden sheets, embedded and object-stored images, and XLSX generation.',
   )
 }
 

@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 
-import { createMySqlDatabase, readDatabaseConfig } from '@weaveoffice/database'
+import {
+  createMySqlDatabase,
+  readDatabaseConfig,
+  type AppDatabase,
+} from '@weaveoffice/database'
+import { createMySqlUploadedFileMetadataService } from '@weaveoffice/files'
 
 import { createApiServer } from '../src/routes/index.js'
 
@@ -10,6 +15,7 @@ const EXPECTED_TABLES = [
   'document_shares',
   'documents',
   'sessions',
+  'uploaded_files',
   'users',
   'yjs_document_snapshots',
   'yjs_document_updates',
@@ -79,6 +85,36 @@ async function verify(): Promise<void> {
          values (?, ?, 'owner')`,
         [documentId, userId],
       )
+      const transactionalDatabase: AppDatabase = {
+        async check() {},
+        async close() {},
+        execute: (sql, values) => connection.execute(sql, values),
+        async getConnection() {
+          throw new Error('Nested transactions are not supported by this test.')
+        },
+        queryRows: (sql, values) => connection.queryRows(sql, values),
+      }
+      const files = createMySqlUploadedFileMetadataService(
+        transactionalDatabase,
+      )
+      const reservedFile = await files.reserve({
+        bucket: 'weaveoffice',
+        byteSize: 3,
+        contentType: 'application/octet-stream',
+        documentId,
+        objectKey: `verification/${randomUUID()}/sample.bin`,
+        originalName: 'sample.bin',
+        ownerId: userId,
+        purpose: 'attachment',
+        sha256: 'b'.repeat(64),
+      })
+      assert.equal(reservedFile.status, 'pending')
+      assert.equal(reservedFile.documentId, documentId)
+      const readyFile = await files.markReady(reservedFile.id, 'test-etag')
+      assert.equal(readyFile.status, 'ready')
+      assert.equal(readyFile.etag, 'test-etag')
+      await files.markDeleted(reservedFile.id)
+      assert.equal((await files.findById(reservedFile.id))?.status, 'deleted')
       await connection.execute(
         `insert into yjs_document_snapshots
            (document_id, sequence, snapshot, state_vector)
@@ -133,14 +169,17 @@ async function verify(): Promise<void> {
       assert.deepEqual(readinessResponse.json(), {
         status: 'ready',
         service: 'weave-office-api',
-        dependencies: { database: 'connected' },
+        dependencies: {
+          database: 'connected',
+          objectStorage: 'not_configured',
+        },
       })
     } finally {
       await apiServer.close()
     }
 
     console.log(
-      'MySQL verification passed: connectivity, migrations, constraints, binary Yjs storage, rollback, and API readiness.',
+      'MySQL verification passed: connectivity, migrations, file metadata lifecycle, binary Yjs storage, rollback, and API readiness.',
     )
   } finally {
     await database.close()

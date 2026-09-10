@@ -258,8 +258,11 @@ test('login cookie protects the document route and authenticates WebSocket acces
     .locator('.document-card')
     .filter({ has: page.getByRole('link', { name: importTitle, exact: true }) })
   await expect(importedDocument).toBeVisible()
-  page.once('dialog', (dialog) => dialog.accept())
   await importedDocument.getByRole('button', { name: '移到回收站' }).click()
+  await page
+    .getByRole('dialog', { name: '移到回收站' })
+    .getByRole('button', { name: '确定' })
+    .click()
   await page.getByRole('menuitem', { name: '回收站', exact: true }).click()
   const trashedImportedDocument = page
     .locator('.document-card')
@@ -758,8 +761,11 @@ test('login cookie protects the document route and authenticates WebSocket acces
     .getByRole('button', { name: '关闭分享窗口' })
     .click()
 
-  page.once('dialog', (dialog) => dialog.accept())
   await onlineDocument.getByRole('button', { name: '移到回收站' }).click()
+  await page
+    .getByRole('dialog', { name: '移到回收站' })
+    .getByRole('button', { name: '确定' })
+    .click()
   await page.getByRole('menuitem', { name: '回收站', exact: true }).click()
   const trashedOnlineDocument = page
     .locator('.document-card')
@@ -1140,9 +1146,12 @@ test('login cookie protects the document route and authenticates WebSocket acces
     await memberDatabase.close()
   }
 
-  page.once('dialog', (dialog) => dialog.accept())
   await stableLifecycleDocument
     .getByRole('button', { name: '移到回收站' })
+    .click()
+  await page
+    .getByRole('dialog', { name: '移到回收站' })
+    .getByRole('button', { name: '确定' })
     .click()
   await expect(stableLifecycleDocument).toHaveCount(0)
 
@@ -1165,9 +1174,12 @@ test('login cookie protects the document route and authenticates WebSocket acces
 
   await page.getByRole('menuitem', { name: '我的文档', exact: true }).click()
   await expect(stableLifecycleDocument).toContainText(lifecycleTitle)
-  page.once('dialog', (dialog) => dialog.accept())
   await stableLifecycleDocument
     .getByRole('button', { name: '移到回收站' })
+    .click()
+  await page
+    .getByRole('dialog', { name: '移到回收站' })
+    .getByRole('button', { name: '确定' })
     .click()
   await page.getByRole('menuitem', { name: '回收站', exact: true }).click()
   await expect(stableLifecycleDocument).toContainText(lifecycleTitle)
@@ -1268,8 +1280,11 @@ test('imports DOCX into the collaborative Word model and survives refresh', asyn
   const importedWordDocument = page.locator('.document-card').filter({
     has: page.getByRole('link', { name: docxImportTitle, exact: true }),
   })
-  page.once('dialog', (dialog) => dialog.accept())
   await importedWordDocument.getByRole('button', { name: '移到回收站' }).click()
+  await page
+    .getByRole('dialog', { name: '移到回收站' })
+    .getByRole('button', { name: '确定' })
+    .click()
   await page.getByRole('menuitem', { name: '回收站', exact: true }).click()
   const trashedImportedWordDocument = page
     .locator('.document-card')

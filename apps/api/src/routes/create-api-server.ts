@@ -2,6 +2,8 @@ import type { AuthenticationService } from '@weaveoffice/auth'
 import type { DocumentService } from '@weaveoffice/documents'
 import type { DocumentExporter } from '@weaveoffice/document-export'
 import type { DocumentImporter } from '@weaveoffice/document-import'
+import type { FileService } from '@weaveoffice/files'
+import type { ObjectStorage } from '@weaveoffice/object-storage'
 import type { DocumentShareService } from '@weaveoffice/sharing'
 import type { SpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import type { SpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
@@ -9,6 +11,7 @@ import { createExpressApiServer, type ApiServer } from './api-server.js'
 import { registerAuthRoutes } from './auth-routes.js'
 import { registerDocumentRoutes } from './document-routes.js'
 import { registerExportRoutes } from './export-routes.js'
+import { registerFileRoutes } from './file-routes.js'
 import { registerImportRoutes } from './import-routes.js'
 import { registerShareRoutes } from './share-routes.js'
 
@@ -35,9 +38,13 @@ const readinessResponseSchema = {
     dependencies: {
       type: 'object',
       additionalProperties: false,
-      required: ['database'],
+      required: ['database', 'objectStorage'],
       properties: {
         database: {
+          type: 'string',
+          enum: ['connected', 'not_configured', 'unavailable'],
+        },
+        objectStorage: {
           type: 'string',
           enum: ['connected', 'not_configured', 'unavailable'],
         },
@@ -63,6 +70,8 @@ export interface CreateApiServerOptions {
   documents?: DocumentService
   documentImporter?: DocumentImporter
   documentExporter?: DocumentExporter
+  files?: FileService
+  objectStorage?: Pick<ObjectStorage, 'check' | 'close'>
   shares?: DocumentShareService
   spreadsheetImporter?: SpreadsheetImporter
   spreadsheetExporter?: SpreadsheetExporter
@@ -79,11 +88,18 @@ export function createApiServer(
   options: CreateApiServerOptions = {},
 ): ApiServer {
   const database = options.database
+  const objectStorage = options.objectStorage
   const server = createExpressApiServer(options.logger ?? false)
 
   if (database) {
     server.addHook('onClose', async () => {
       await database.close()
+    })
+  }
+
+  if (objectStorage) {
+    server.addHook('onClose', async () => {
+      await objectStorage.close()
     })
   }
 
@@ -104,28 +120,23 @@ export function createApiServer(
       },
     },
     async (_request, reply) => {
-      if (!database) {
-        return reply.code(503).send({
-          status: 'not_ready',
-          service: SERVICE_NAME,
-          dependencies: { database: 'not_configured' },
-        })
+      const [databaseStatus, objectStorageStatus] = await Promise.all([
+        checkDependency(database),
+        checkDependency(objectStorage),
+      ])
+      const isReady =
+        databaseStatus === 'connected' &&
+        objectStorageStatus !== 'unavailable'
+      const payload = {
+        status: isReady ? ('ready' as const) : ('not_ready' as const),
+        service: SERVICE_NAME,
+        dependencies: {
+          database: databaseStatus,
+          objectStorage: objectStorageStatus,
+        },
       }
 
-      try {
-        await database.check()
-        return {
-          status: 'ready',
-          service: SERVICE_NAME,
-          dependencies: { database: 'connected' },
-        }
-      } catch {
-        return reply.code(503).send({
-          status: 'not_ready',
-          service: SERVICE_NAME,
-          dependencies: { database: 'unavailable' },
-        })
-      }
+      return isReady ? payload : reply.code(503).send(payload)
     },
   )
 
@@ -155,6 +166,7 @@ export function createApiServer(
         registerImportRoutes(server, {
           authentication: options.authentication,
           documents: options.documents,
+          files: options.files,
           spreadsheetImporter: options.spreadsheetImporter,
           documentImporter: options.documentImporter,
         })
@@ -168,10 +180,18 @@ export function createApiServer(
       })
     }
 
+    if (options.files) {
+      registerFileRoutes(server, {
+        authentication: options.authentication,
+        files: options.files,
+      })
+    }
+
     if (options.spreadsheetExporter || options.documentExporter) {
       registerExportRoutes(server, {
         authentication: options.authentication,
         documentExporter: options.documentExporter,
+        files: options.files,
         spreadsheetExporter: options.spreadsheetExporter,
       })
     }
@@ -180,4 +200,19 @@ export function createApiServer(
   server.finalize()
 
   return server
+}
+
+type DependencyStatus = 'connected' | 'not_configured' | 'unavailable'
+
+async function checkDependency(
+  dependency: { check(): Promise<void> } | undefined,
+): Promise<DependencyStatus> {
+  if (!dependency) return 'not_configured'
+
+  try {
+    await dependency.check()
+    return 'connected'
+  } catch {
+    return 'unavailable'
+  }
 }

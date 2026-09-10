@@ -17,6 +17,10 @@ export {
   type RegisterExportRoutesOptions,
 } from './export-routes.js'
 export {
+  registerFileRoutes,
+  type RegisterFileRoutesOptions,
+} from './file-routes.js'
+export {
   registerShareRoutes,
   type RegisterShareRoutesOptions,
 } from './share-routes.js'

@@ -17,6 +17,7 @@ import {
   type CollaborativeSpreadsheetFilterRange,
   type CollaborativeSpreadsheetNote,
   type SpreadsheetInterchangeFeatures,
+  type SpreadsheetInterchangeImage,
   type SpreadsheetInterchangeSheetFeatures,
 } from '@weaveoffice/shared'
 
@@ -36,13 +37,13 @@ const SHEET_CONFIG_KEY = 'config'
 const SHEET_FREEZE_KEY = 'freeze'
 const SHEET_SHARED_FILTER_KEY = 'sharedFilter'
 const SHEET_NOTES_KEY = 'notes'
+const SHEET_DRAWINGS_KEY = 'drawings'
 const SHARED_FILTER_CRITERIA_KEY = 'criteria'
 const SHARED_FILTER_RANGE_KEY = 'range'
 
 const DEFAULT_LOCALE = 'zhCN' as LocaleType
-// Schema v6 only adds collaborative floating drawings. The current XLSX
-// exporter intentionally ignores drawings, so v5 workbook data remains fully
-// exportable without requiring a browser-side migration first.
+// Schema v6 adds collaborative floating drawings. Drawings are optional while
+// decoding so v5 workbook data remains exportable without a browser migration.
 const MIN_EXPORTABLE_COLLABORATION_SCHEMA_VERSION = 5
 
 interface CollaborativeMergeData {
@@ -80,6 +81,16 @@ export interface DecodedCollaborativeWorkbook {
 
 function cloneValue<T>(value: T): T {
   return structuredClone(value)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : undefined
 }
 
 function readObjectMap<T extends object>(map: Y.Map<unknown>): Partial<T> {
@@ -328,6 +339,64 @@ function decodeWorksheetFeatures(
       )
     }
   }
+
+  const drawingsValue = root.get(SHEET_DRAWINGS_KEY)
+  if (drawingsValue instanceof Y.Map) {
+    const images: SpreadsheetInterchangeImage[] = []
+    for (const [drawingId, value] of drawingsValue.entries()) {
+      if (!isRecord(value) || value.drawingType !== 0) continue
+      const transform = isRecord(value.transform) ? value.transform : undefined
+      const position = isRecord(value.axisAlignSheetTransform)
+        ? value.axisAlignSheetTransform
+        : isRecord(value.sheetTransform)
+          ? value.sheetTransform
+          : undefined
+      const from = position && isRecord(position.from) ? position.from : undefined
+      const source = value.source
+      const width = finiteNumber(transform?.width)
+      const height = finiteNumber(transform?.height)
+      const row = finiteNumber(from?.row)
+      const column = finiteNumber(from?.column)
+
+      if (
+        typeof source !== 'string' ||
+        !source ||
+        width === undefined ||
+        width <= 0 ||
+        height === undefined ||
+        height <= 0 ||
+        row === undefined ||
+        !Number.isSafeInteger(row) ||
+        row < 0 ||
+        column === undefined ||
+        !Number.isSafeInteger(column) ||
+        column < 0
+      ) {
+        continue
+      }
+
+      images.push({
+        drawingId,
+        source,
+        width,
+        height,
+        from: {
+          row,
+          column,
+          rowOffset: finiteNumber(from?.rowOffset) ?? 0,
+          columnOffset: finiteNumber(from?.columnOffset) ?? 0,
+        },
+        ...(finiteNumber(transform?.angle) !== undefined
+          ? { angle: finiteNumber(transform?.angle) }
+          : {}),
+      })
+    }
+    if (images.length > 0) {
+      features.images = images.sort((left, right) =>
+        left.drawingId.localeCompare(right.drawingId),
+      )
+    }
+  }
   return features
 }
 
@@ -377,7 +446,11 @@ export function decodeCollaborativeWorkbookUpdateWithFeatures(
       if (root) {
         sheets[sheetId] = decodeWorksheet(sheetId, root)
         const sheetFeatures = decodeWorksheetFeatures(root)
-        if (sheetFeatures.sharedFilter || sheetFeatures.notes?.length) {
+        if (
+          sheetFeatures.sharedFilter ||
+          sheetFeatures.notes?.length ||
+          sheetFeatures.images?.length
+        ) {
           featureSheets[sheetId] = sheetFeatures
         }
       }

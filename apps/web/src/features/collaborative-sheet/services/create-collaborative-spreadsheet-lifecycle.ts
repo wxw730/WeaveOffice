@@ -119,6 +119,10 @@ export async function createCollaborativeSpreadsheetLifecycle(
       {
         collaborativeWorkbook: collaborationSession.workbook,
         collaborationAwareness: collaborationSession.awareness,
+        imageStorage: {
+          collaborationKey: options.documentId,
+          shareToken: options.shareToken,
+        },
         readOnly: options.readOnly,
         signal: options.signal,
         user: options.user,

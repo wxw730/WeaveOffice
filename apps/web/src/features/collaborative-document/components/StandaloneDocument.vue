@@ -117,6 +117,10 @@ onMounted(async () => {
     )
     editorSession = await createStandaloneDocument(container.value, documentData, {
       collaborativeDocument: documentSession.collaborativeDocument,
+      imageStorage: {
+        collaborationKey: props.documentId,
+        shareToken: props.shareToken,
+      },
       readOnly: props.readOnly,
       signal: initializationController.signal,
     })

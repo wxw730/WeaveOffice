@@ -38,7 +38,21 @@ export class DocumentExportError extends Error {
 }
 
 export interface DocumentExporter {
-  exportDocx(collaborationKey: string): Promise<Uint8Array>
+  exportDocx(
+    collaborationKey: string,
+    options?: DocumentExportOptions,
+  ): Promise<Uint8Array>
+}
+
+export interface ResolvedDocumentImage {
+  bytes: Uint8Array
+  contentType: string
+}
+
+export interface DocumentExportOptions {
+  resolveImage?(
+    source: string,
+  ): Promise<ResolvedDocumentImage | undefined>
 }
 
 interface ExportedImage {
@@ -266,6 +280,13 @@ class NumberingRegistry {
 class ImageRegistry {
   private readonly images = new Map<string, ExportedImage>()
 
+  constructor(
+    private readonly resolvedImages: ReadonlyMap<
+      string,
+      ResolvedDocumentImage
+    > = new Map(),
+  ) {}
+
   register(drawingId: string, drawing: IDocDrawingBase): ExportedImage {
     const existing = this.images.get(drawingId)
     if (existing) return existing
@@ -277,13 +298,14 @@ class ImageRegistry {
       )
     }
     const match = /^data:(image\/(?:png|jpeg|jpg|gif|bmp|webp|svg\+xml));base64,([a-z\d+/=\s]+)$/iu.exec(source)
-    if (!match?.[1] || !match[2]) {
+    const resolved = this.resolvedImages.get(drawingId)
+    if ((!match?.[1] || !match[2]) && !resolved) {
       throw new DocumentExportError(
         'DOCX_EXPORT_IMAGE_UNSUPPORTED',
-        '当前只能导出文档中以内嵌数据保存的图片。',
+        '文档中存在无法读取的图片资源。',
       )
     }
-    const normalizedType = match[1].toLowerCase()
+    const normalizedType = (match?.[1] ?? resolved?.contentType ?? '').toLowerCase()
     const contentType = normalizedType === 'image/jpg' ? 'image/jpeg' : normalizedType
     const extensions: Record<string, string> = {
       'image/png': 'png',
@@ -298,7 +320,11 @@ class ImageRegistry {
         '文档中包含暂不支持导出的图片格式。',
       )
     }
-    const bytes = new Uint8Array(Buffer.from(match[2].replaceAll(/\s/gu, ''), 'base64'))
+    const bytes = resolved
+      ? new Uint8Array(resolved.bytes)
+      : new Uint8Array(
+          Buffer.from(match?.[2]?.replaceAll(/\s/gu, '') ?? '', 'base64'),
+        )
     if (bytes.byteLength === 0) {
       throw new DocumentExportError(
         'DOCX_EXPORT_IMAGE_UNSUPPORTED',
@@ -320,6 +346,24 @@ class ImageRegistry {
   values(): ExportedImage[] {
     return [...this.images.values()]
   }
+}
+
+async function resolveDocumentImages(
+  document: IDocumentData,
+  resolver: DocumentExportOptions['resolveImage'],
+): Promise<Map<string, ResolvedDocumentImage>> {
+  const resolved = new Map<string, ResolvedDocumentImage>()
+  if (!resolver) return resolved
+
+  await Promise.all(
+    Object.entries(document.drawings ?? {}).map(async ([drawingId, drawing]) => {
+      const source = (drawing as unknown as { source?: unknown }).source
+      if (typeof source !== 'string' || source.startsWith('data:')) return
+      const image = await resolver(source)
+      if (image) resolved.set(drawingId, image)
+    }),
+  )
+  return resolved
 }
 
 class DocumentXmlComposer {
@@ -641,6 +685,7 @@ function createDocumentRelationships(images: ExportedImage[]): string {
 
 export async function exportDocumentToDocx(
   document: IDocumentData,
+  options: DocumentExportOptions = {},
 ): Promise<Uint8Array> {
   if (!document.body?.dataStream) {
     throw new DocumentExportError(
@@ -652,7 +697,9 @@ export async function exportDocumentToDocx(
   try {
     const zip = new JSZip()
     const numbering = new NumberingRegistry(structuredClone(document.lists ?? {}))
-    const images = new ImageRegistry()
+    const images = new ImageRegistry(
+      await resolveDocumentImages(document, options.resolveImage),
+    )
     const composer = new DocumentXmlComposer(document, numbering, images)
     const bodyXml = composer.createBodyXml()
     const exportedImages = images.values()
@@ -686,7 +733,7 @@ export function createDocumentExporter(
   persistence: Pick<CollaborationPersistence, 'load'>,
 ): DocumentExporter {
   return {
-    async exportDocx(collaborationKey) {
+    async exportDocx(collaborationKey, options) {
       const update = await persistence.load(collaborationKey)
       if (!update) {
         throw new DocumentExportError(
@@ -694,7 +741,10 @@ export function createDocumentExporter(
           '文档尚未初始化，暂时无法导出。',
         )
       }
-      return exportDocumentToDocx(decodeCollaborativeDocumentUpdate(update))
+      return exportDocumentToDocx(
+        decodeCollaborativeDocumentUpdate(update),
+        options,
+      )
     },
   }
 }

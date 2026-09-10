@@ -48,6 +48,10 @@ interface JsonSchema {
 }
 
 interface RouteOptions {
+  rawBody?: {
+    bodyLimit: number
+    contentTypes: readonly string[]
+  }
   schema?: {
     body?: JsonSchema
     params?: JsonSchema
@@ -444,9 +448,19 @@ class ExpressApiServer implements ApiServer {
       throw new Error('Cannot register an API route after the server is finalized.')
     }
 
-    const rawParser = this.rawBodyParsers.map(({ bodyLimit, contentType }) =>
-      express.raw({ limit: bodyLimit, type: contentType }),
-    )
+    const rawParser = [
+      ...this.rawBodyParsers.map(({ bodyLimit, contentType }) =>
+        express.raw({ limit: bodyLimit, type: contentType }),
+      ),
+      ...(options.rawBody
+        ? [
+            express.raw({
+              limit: options.rawBody.bodyLimit,
+              type: [...options.rawBody.contentTypes],
+            }),
+          ]
+        : []),
+    ]
 
     this.app[method](path, ...rawParser, async (request, response, next) => {
       const schema = options.schema

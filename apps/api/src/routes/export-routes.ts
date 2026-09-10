@@ -14,7 +14,12 @@ import {
   SpreadsheetExportError,
   type SpreadsheetExporter,
 } from '@weaveoffice/spreadsheet-export'
-import { DOCX_MIME_TYPE, XLSX_MIME_TYPE } from '@weaveoffice/shared'
+import type { FileService } from '@weaveoffice/files'
+import {
+  DOCX_MIME_TYPE,
+  parseDocumentFileSource,
+  XLSX_MIME_TYPE,
+} from '@weaveoffice/shared'
 
 interface ExportParams {
   collaborationKey: string
@@ -65,7 +70,8 @@ function sendExportError(
 ) {
   if (
     error instanceof SpreadsheetExportError &&
-    error.code === 'XLSX_EXPORT_CONTENT_EMPTY'
+    (error.code === 'XLSX_EXPORT_CONTENT_EMPTY' ||
+      error.code === 'XLSX_EXPORT_IMAGE_UNSUPPORTED')
   ) {
     return reply.code(409).send({
       error: { code: error.code, message: error.message },
@@ -137,6 +143,7 @@ function createContentDisposition(
 export interface RegisterExportRoutesOptions {
   authentication: AuthenticationService
   documentExporter?: DocumentExporter
+  files?: FileService
   spreadsheetExporter?: SpreadsheetExporter
 }
 
@@ -144,7 +151,7 @@ export function registerExportRoutes(
   server: ApiServer,
   options: RegisterExportRoutesOptions,
 ): void {
-  const { authentication, documentExporter, spreadsheetExporter } = options
+  const { authentication, documentExporter, files, spreadsheetExporter } = options
 
   const routeOptions = {
     schema: {
@@ -210,6 +217,22 @@ export function registerExportRoutes(
       try {
         const result = await spreadsheetExporter.exportXlsx(
           request.params.collaborationKey,
+          files
+            ? {
+                async resolveImage(source) {
+                  const reference = parseDocumentFileSource(source)
+                  if (!reference) return undefined
+                  const image = await files.download(
+                    reference.fileId,
+                    access.document.id,
+                  )
+                  return {
+                    bytes: image.body,
+                    contentType: image.file.contentType,
+                  }
+                },
+              }
+            : undefined,
         )
         const response = reply
           .header('cache-control', 'no-store')
@@ -267,6 +290,22 @@ export function registerExportRoutes(
       try {
         const data = await documentExporter.exportDocx(
           request.params.collaborationKey,
+          files
+            ? {
+                async resolveImage(source) {
+                  const reference = parseDocumentFileSource(source)
+                  if (!reference) return undefined
+                  const image = await files.download(
+                    reference.fileId,
+                    access.document.id,
+                  )
+                  return {
+                    bytes: image.body,
+                    contentType: image.file.contentType,
+                  }
+                },
+              }
+            : undefined,
         )
         return reply
           .header('cache-control', 'no-store')
