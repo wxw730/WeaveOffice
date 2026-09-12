@@ -16,7 +16,7 @@
 4. 迁移按版本从低到高执行。每项转换必须可以安全重复执行，Schema 版本号必须是迁移事务中的最后
    一次写入。
 5. 只有能够确定为空也不丢数据的附加结构允许自动补齐，例如 `config`、`freeze`、`drawings`、
-   `sharedFilter` 和 `notes`。
+   `sharedFilter`、`notes` 和 `permissionRules`。
 6. `cells`、`rows`、`columns`、`rowOrder`、`columnOrder` 和 `merges` 等核心结构缺失时继续硬失败，
    不得创建空 Map 掩盖数据损坏。
 7. 当前版本也必须修复缺失的附加结构，以处理迁移中断、灰度版本和旧页面创建的不完整工作表。
@@ -42,3 +42,16 @@
 本次发现一份历史表格已经标记为 Schema v8，但工作表缺少 v8 引入的 `notes` Map。旧加载器只按
 版本号判断并跳过迁移，最终在物化工作表时失败。修复后，加载器会在任何受支持版本上检查附加
 结构；缺失的 `notes` 会以空 Map 补齐并作为普通 Yjs 增量持久化，原有内容不变。
+
+## v9 权限结构记录
+
+Schema v9 新增 `sheet.permissionRules` Map。规则使用稳定行列 ID 保存工作表、选区、整行和整列
+范围，并以可扩展主体数组保存允许编辑的用户。该 Map 属于可安全置空的附加结构：旧文档升级或
+当前版本字段缺失时补为空 Map，绝不根据缺失字段推断或覆盖已有内容。
+
+## v10 查看与编辑名单拆分记录
+
+Schema v10 将权限规则中的单一 `allowedSubjects` 拆分为 `editSubjects`、`viewSubjects` 和
+`viewMode`。旧允许主体迁移到编辑名单；旧“其他人可查看”映射为 `allMembers`，旧“其他人不可
+查看”在存在编辑成员时映射为 `specified`，否则映射为 `ownerOnly`。迁移会清理查看、编辑名单的
+重复主体，编辑身份优先并自动获得查看能力；缺失字段在当前版本上也会幂等自愈。

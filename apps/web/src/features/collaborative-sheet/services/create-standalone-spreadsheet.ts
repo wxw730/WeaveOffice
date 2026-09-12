@@ -1,10 +1,17 @@
-import type { IFreeze, IStyleData, IWorkbookData } from '@univerjs/core'
+import type {
+  IDisposable,
+  IFreeze,
+  IStyleData,
+  IWorkbookData,
+} from '@univerjs/core'
 import {
+  IAuthzIoService,
   ICommandService,
   ImageSourceType,
   LocaleType,
   mergeLocales,
   Univer,
+  UserManagerService,
 } from '@univerjs/core'
 import { FUniver } from '@univerjs/core/facade'
 import { UniverDocsPlugin } from '@univerjs/docs'
@@ -16,7 +23,12 @@ import {
   IRenderManagerService,
   UniverRenderEnginePlugin,
 } from '@univerjs/engine-render'
-import { ReorderRangeMutation, UniverSheetsPlugin } from '@univerjs/sheets'
+import {
+  RangeProtectionRuleModel,
+  ReorderRangeMutation,
+  UniverSheetsPlugin,
+  WorksheetProtectionRuleModel,
+} from '@univerjs/sheets'
 import {
   ISheetDrawingService,
   UniverSheetsDrawingPlugin,
@@ -40,13 +52,16 @@ import {
 } from '@univerjs/sheets-sort'
 import { UniverSheetsSortUIPlugin } from '@univerjs/sheets-sort-ui'
 import {
+  AddRangeProtectionFromToolbarCommand,
   ISheetSelectionRenderService,
+  SheetPermissionOpenPanelOperation,
   SheetScrollManagerService,
   SheetSkeletonManagerService,
   type SheetSelectionRenderService,
   UniverSheetsUIPlugin,
 } from '@univerjs/sheets-ui'
 import { UniverUIPlugin } from '@univerjs/ui'
+import { UniverVue3AdapterPlugin } from '@univerjs/ui-adapter-vue3'
 import * as Y from 'yjs'
 
 import DesignZhCN from '@univerjs/design/locale/zh-CN'
@@ -83,6 +98,7 @@ import {
   createUniverYjsFreezeAdapter,
   createUniverYjsMergeAdapter,
   createUniverYjsNoteAdapter,
+  createUniverYjsPermissionAdapter,
   createUniverYjsRemoteApplyGuard,
   createUniverYjsSortAdapter,
   createUniverYjsStructureAdapter,
@@ -97,6 +113,8 @@ import {
   type UniverYjsFreezeAdapter,
   type UniverYjsMergeAdapter,
   type UniverYjsNoteAdapter,
+  type UniverYjsPermissionAdapter,
+  WeaveOfficeSpreadsheetAuthzService,
   type UniverYjsSortAdapter,
   type UniverYjsStructureAdapter,
   type UniverYjsUndoRedoAdapter,
@@ -115,9 +133,11 @@ import { createUuidV4 } from '../collaboration/random-uuid'
 import {
   createDocumentImageIoOverride,
   DOCUMENT_IMAGE_MAX_BYTES,
+  listDocumentMembers,
   type DocumentImageStorageContext,
   type DocumentImageIoService,
 } from '../../documents'
+import { createSpreadsheetPermissionUserSelector } from '../components/spreadsheet-permission-user-selector'
 
 export interface StandaloneSpreadsheetSession {
   readonly testDriver: StandaloneSpreadsheetTestDriver
@@ -177,6 +197,8 @@ export interface StandaloneSpreadsheetTestDriver {
   getSharedFilterModeSwitchVisible(): boolean
   getSharedFilterRange(sheetId: string): SpreadsheetRangeSnapshot | null
   getMergedRanges(sheetId: string): SpreadsheetRangeSnapshot[]
+  getPermissionRules(): import('../adapters').SpreadsheetPermissionRuleSnapshot[]
+  getCellEditable(sheetId: string, row: number, column: number): boolean
   getNote(
     sheetId: string,
     row: number,
@@ -228,6 +250,7 @@ export interface StandaloneSpreadsheetTestDriver {
     rowCount: number,
     columnCount: number,
   ): void
+  openPermissionPanel(): Promise<boolean>
   moveSheet(sheetId: string, index: number): void
   renameSheet(sheetId: string, name: string): void
   removeSharedFilter(sheetId: string): void
@@ -315,8 +338,10 @@ export interface SpreadsheetCollaborationStorageMetrics {
 }
 
 export interface StandaloneSpreadsheetOptions {
+  canManagePermissions?: boolean
   collaborativeWorkbook?: LocalCollaborativeWorkbook
   collaborationAwareness?: CollaborationAwareness
+  documentId?: string
   imageStorage?: DocumentImageStorageContext
   readOnly?: boolean
   signal?: AbortSignal
@@ -346,11 +371,33 @@ export async function createStandaloneSpreadsheet(
     SheetsSortUIZhCN,
   )
 
+  const documentRole = options.canManagePermissions
+    ? 'owner'
+    : options.readOnly
+      ? 'viewer'
+      : 'editor'
+  const authzService = new WeaveOfficeSpreadsheetAuthzService({
+    canManage: options.canManagePermissions === true,
+    currentUserId: options.user?.id,
+    documentRole,
+    unitId: workbookData.id,
+  })
+  if (options.user) {
+    authzService.setKnownMembers([
+      {
+        displayName: options.user.name,
+        id: options.user.id,
+        role: documentRole,
+      },
+    ])
+  }
+
   const univer = new Univer({
     locale: LocaleType.ZH_CN,
     locales: {
       [LocaleType.ZH_CN]: zhCNLocale,
     },
+    override: [[IAuthzIoService, { useValue: authzService }]],
   })
 
   let univerAPI: FUniver | null = null
@@ -361,6 +408,10 @@ export async function createStandaloneSpreadsheet(
   let freezeAdapter: UniverYjsFreezeAdapter | null = null
   let mergeAdapter: UniverYjsMergeAdapter | null = null
   let noteAdapter: UniverYjsNoteAdapter | null = null
+  let permissionAdapter: UniverYjsPermissionAdapter | null = null
+  let permissionPanelOpenSubscription: IDisposable | null = null
+  let permissionMembersRequest: ReturnType<typeof listDocumentMembers> | null =
+    null
   let sortAdapter: UniverYjsSortAdapter | null = null
   let structureAdapter: UniverYjsStructureAdapter | null = null
   let visibilityAdapter: UniverYjsVisibilityAdapter | null = null
@@ -432,6 +483,7 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(UniverRenderEnginePlugin)
     univer.registerPlugin(UniverFormulaEnginePlugin)
     univer.registerPlugin(UniverUIPlugin, { container })
+    univer.registerPlugin(UniverVue3AdapterPlugin)
     const imageIoOverride = options.imageStorage
       ? createDocumentImageIoOverride(options.imageStorage)
       : undefined
@@ -444,7 +496,84 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(UniverDocsPlugin)
     univer.registerPlugin(UniverDocsUIPlugin)
     univer.registerPlugin(UniverSheetsPlugin)
-    univer.registerPlugin(UniverSheetsUIPlugin)
+    const permissionUserSelector = createSpreadsheetPermissionUserSelector({
+      authzService,
+      canManage: options.canManagePermissions === true,
+      async loadDirectory() {
+        if (import.meta.env.VITE_DISABLE_AUTH === 'true') {
+          return options.user
+            ? [
+                {
+                  id: 'document-members',
+                  label: '文档成员',
+                  type: 'group' as const,
+                  children: [
+                    {
+                      id: options.user.id,
+                      label: options.user.name,
+                      member: {
+                        displayName: options.user.name,
+                        id: options.user.id,
+                        role: documentRole,
+                      },
+                      type: 'user' as const,
+                    },
+                  ],
+                },
+              ]
+            : []
+        }
+        const pendingRequest =
+          permissionMembersRequest ??
+          listDocumentMembers(options.documentId ?? workbookData.id)
+        permissionMembersRequest = pendingRequest
+        let members: Awaited<ReturnType<typeof listDocumentMembers>>
+        try {
+          members = await pendingRequest
+        } catch (error) {
+          if (permissionMembersRequest === pendingRequest) {
+            permissionMembersRequest = null
+          }
+          throw error
+        }
+        return [
+          {
+            id: 'document-members',
+            label: '文档成员',
+            type: 'group' as const,
+            children: members
+              .filter((member) => member.role !== 'owner')
+              .map((member) => ({
+                id: member.userId,
+                label: `${member.displayName}（${member.email}）`,
+                member: {
+                  displayName: member.displayName,
+                  id: member.userId,
+                  role: member.role,
+                },
+                type: 'user' as const,
+              })),
+          },
+        ]
+      },
+      univer,
+    })
+    univer.registerPlugin(UniverSheetsUIPlugin, {
+      protectedRangeUserSelector: {
+        component: permissionUserSelector.component,
+        framework: 'vue3',
+      },
+    })
+    permissionPanelOpenSubscription = univer
+      .__getInjector()
+      .get(ICommandService)
+      .beforeCommandExecuted((command) => {
+        if (command.id !== SheetPermissionOpenPanelOperation.id) return
+        const params = command.params as
+          | { rule?: { permissionId?: string } }
+          | undefined
+        permissionUserSelector.beginSession(params?.rule?.permissionId ?? '')
+      })
     univer.registerPlugin(UniverSheetsFilterPlugin, {
       enableSyncSwitch: {
         defaultValue: true,
@@ -461,6 +590,14 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(UniverSheetsSortUIPlugin)
     univer.registerPlugin(UniverSheetsDrawingPlugin)
     univer.registerPlugin(UniverSheetsDrawingUIPlugin)
+
+    if (options.user) {
+      univer.__getInjector().get(UserManagerService).setCurrentUser({
+        avatar: '',
+        name: options.user.name,
+        userID: options.user.id,
+      })
+    }
 
     univerAPI = FUniver.newAPI(univer)
     univerAPI.createWorkbook(workbookData)
@@ -543,6 +680,16 @@ export async function createStandaloneSpreadsheet(
         user: options.user,
         workbookId: workbookData.id,
       })
+      permissionAdapter = createUniverYjsPermissionAdapter({
+        authzService,
+        collaborativeWorkbook: options.collaborativeWorkbook,
+        rangeRuleModel: univer.__getInjector().get(RangeProtectionRuleModel),
+        userId: options.user?.id,
+        workbookId: workbookData.id,
+        worksheetRuleModel: univer
+          .__getInjector()
+          .get(WorksheetProtectionRuleModel),
+      })
       collaborativeUndoManager = createCollaborativeUndoManager(
         options.collaborativeWorkbook.document,
         {
@@ -586,6 +733,8 @@ export async function createStandaloneSpreadsheet(
     undoRedoAdapter?.dispose()
     collaborativeUndoManager?.dispose()
     filterAdapter?.dispose()
+    permissionAdapter?.dispose()
+    permissionPanelOpenSubscription?.dispose()
     noteAdapter?.dispose()
     mergeAdapter?.dispose()
     sortAdapter?.dispose()
@@ -765,6 +914,14 @@ export async function createStandaloneSpreadsheet(
           return { startRow, endRow, startColumn, endColumn }
         })
     },
+    getPermissionRules() {
+      return permissionAdapter?.getRules() ?? []
+    },
+    getCellEditable(sheetId, row, column) {
+      return getSheet(sheetId)
+        .getWorksheetPermission()
+        .canEditCell(row, column)
+    },
     getNote(sheetId, row, column) {
       const note = getSheet(sheetId).getRange(row, column).getNote()
 
@@ -889,6 +1046,12 @@ export async function createStandaloneSpreadsheet(
       getSheet(sheetId)
         .getRange(row, column, rowCount, columnCount)
         .merge()
+    },
+    openPermissionPanel() {
+      return univer
+        .__getInjector()
+        .get(ICommandService)
+        .executeCommand(AddRangeProtectionFromToolbarCommand.id)
     },
     moveSheet(sheetId, index) {
       getWorkbook().moveSheet(getSheet(sheetId), index)
@@ -1053,6 +1216,10 @@ export async function createStandaloneSpreadsheet(
         collaborativeUndoManager = null
         filterAdapter?.dispose()
         filterAdapter = null
+        permissionAdapter?.dispose()
+        permissionAdapter = null
+        permissionPanelOpenSubscription?.dispose()
+        permissionPanelOpenSubscription = null
         noteAdapter?.dispose()
         noteAdapter = null
         mergeAdapter?.dispose()

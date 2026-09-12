@@ -15,6 +15,7 @@ import {
   ensureCurrentSpreadsheetSheetAdditiveStructures,
   initializeCurrentSpreadsheetSheetAdditiveStructures,
   isCollaborativeCellDataLogicallyEmpty,
+  isCollaborativeSpreadsheetPermissionRule,
   isCollaborativeStyleEqual,
 } from '@weaveoffice/shared'
 
@@ -39,6 +40,8 @@ import type {
   CollaborativeSpreadsheetFilterColumn,
   CollaborativeSpreadsheetFilterRange,
   CollaborativeSpreadsheetNote,
+  CollaborativeSpreadsheetPermissionRule,
+  SpreadsheetPermissionSubject,
   CollaborativeWorkbookMeta,
   CollaborativeWorksheetConfig,
   CollaborativeWorksheetMeta,
@@ -63,6 +66,7 @@ const SHEET_FREEZE_KEY = 'freeze'
 const SHEET_DRAWINGS_KEY = 'drawings'
 const SHEET_SHARED_FILTER_KEY = 'sharedFilter'
 const SHEET_NOTES_KEY = 'notes'
+const SHEET_PERMISSION_RULES_KEY = 'permissionRules'
 const SHARED_FILTER_CRITERIA_KEY = 'criteria'
 const SHARED_FILTER_RANGE_KEY = 'range'
 const SHARED_FILTER_SCOPE_KEY = 'scope'
@@ -305,6 +309,7 @@ export class LocalCollaborativeSheet {
   readonly sharedFilter: Y.Map<unknown>
   readonly sharedFilterCriteria: Y.Map<CollaborativeSpreadsheetFilterColumn>
   readonly notes: Y.Map<CollaborativeSpreadsheetNote>
+  readonly permissionRules: Y.Map<Y.Map<unknown>>
 
   constructor(
     private readonly document: Y.Doc,
@@ -327,6 +332,158 @@ export class LocalCollaborativeSheet {
       SHARED_FILTER_CRITERIA_KEY,
     )
     this.notes = getRequiredMap(root, SHEET_NOTES_KEY)
+    this.permissionRules = getRequiredMap(root, SHEET_PERMISSION_RULES_KEY)
+  }
+
+  getPermissionRule(
+    permissionId: string,
+  ): CollaborativeSpreadsheetPermissionRule | undefined {
+    const rule = this.permissionRules.get(permissionId)
+    return rule ? this.readPermissionRule(rule) : undefined
+  }
+
+  getPermissionRules(): CollaborativeSpreadsheetPermissionRule[] {
+    return Array.from(this.permissionRules.values())
+      .map((rule) => this.readPermissionRule(rule))
+      .filter(
+        (rule): rule is CollaborativeSpreadsheetPermissionRule =>
+          rule !== undefined,
+      )
+      .sort((left, right) => left.permissionId.localeCompare(right.permissionId))
+  }
+
+  getPermissionRuleRanges(
+    rule: CollaborativeSpreadsheetPermissionRule,
+  ): IRange[] {
+    if (this.rowOrder.length === 0 || this.columnOrder.length === 0) {
+      return []
+    }
+
+    return rule.ranges.flatMap((range) => {
+      const startRow = this.getRowIndex(range.startRowId)
+      const endRow = this.getRowIndex(range.endRowId)
+      const startColumn = this.getColumnIndex(range.startColumnId)
+      const endColumn = this.getColumnIndex(range.endColumnId)
+
+      return startRow === undefined ||
+        endRow === undefined ||
+        startColumn === undefined ||
+        endColumn === undefined ||
+        startRow > endRow ||
+        startColumn > endColumn
+        ? []
+        : [
+            {
+              startRow,
+              endRow,
+              startColumn,
+              endColumn,
+              ...(range.rangeType === undefined
+                ? {}
+                : { rangeType: range.rangeType }),
+            },
+          ]
+    })
+  }
+
+  setPermissionRule(input: {
+    createdBy: string
+    description: string
+    editSubjects: readonly SpreadsheetPermissionSubject[]
+    editState: CollaborativeSpreadsheetPermissionRule['editState']
+    nativeRuleId: string
+    permissionId: string
+    ranges: readonly IRange[]
+    strategies: CollaborativeSpreadsheetPermissionRule['strategies']
+    unitType: CollaborativeSpreadsheetPermissionRule['unitType']
+    viewMode: CollaborativeSpreadsheetPermissionRule['viewMode']
+    viewSubjects: readonly SpreadsheetPermissionSubject[]
+  }): void {
+    if (input.unitType === 'range' && input.ranges.length === 0) {
+      throw new TypeError('A native protected range rule needs a range.')
+    }
+
+    const editSubjects = Array.from(
+      new Map(
+        (input.editState === 'designedUserCanEdit'
+          ? input.editSubjects
+          : []
+        )
+          .filter((subject) => subject.id)
+          .map((subject) => [`${subject.type}:${subject.id}`, subject]),
+      ).values(),
+    ).sort((left, right) =>
+      `${left.type}:${left.id}`.localeCompare(`${right.type}:${right.id}`),
+    )
+    const editSubjectKeys = new Set(
+      editSubjects.map((subject) => `${subject.type}:${subject.id}`),
+    )
+    const viewMode =
+      input.viewMode === 'ownerOnly' && editSubjects.length > 0
+        ? 'specified'
+        : input.viewMode
+    const viewSubjects = Array.from(
+      new Map(
+        (viewMode === 'specified' ? input.viewSubjects : [])
+          .filter(
+            (subject) =>
+              subject.id &&
+              !editSubjectKeys.has(`${subject.type}:${subject.id}`),
+          )
+          .map((subject) => [`${subject.type}:${subject.id}`, subject]),
+      ).values(),
+    ).sort((left, right) =>
+      `${left.type}:${left.id}`.localeCompare(`${right.type}:${right.id}`),
+    )
+    const ranges = input.ranges.map((range) => ({
+      startRowId: this.getRequiredRowId(range.startRow),
+      endRowId: this.getRequiredRowId(range.endRow),
+      startColumnId: this.getRequiredColumnId(range.startColumn),
+      endColumnId: this.getRequiredColumnId(range.endColumn),
+      ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }),
+    }))
+    const rule =
+      this.permissionRules.get(input.permissionId) ?? new Y.Map<unknown>()
+    rule.set('createdBy', input.createdBy)
+    rule.set('description', input.description)
+    rule.set('editSubjects', editSubjects)
+    rule.set('editState', input.editState)
+    rule.set('nativeRuleId', input.nativeRuleId)
+    rule.set('permissionId', input.permissionId)
+    rule.set('ranges', ranges)
+    rule.set('strategies', cloneValue(input.strategies))
+    rule.set('unitType', input.unitType)
+    rule.set('viewMode', viewMode)
+    rule.set('viewSubjects', viewSubjects)
+
+    if (!this.permissionRules.has(input.permissionId)) {
+      this.permissionRules.set(input.permissionId, rule)
+    }
+  }
+
+  deletePermissionRule(permissionId: string): void {
+    this.permissionRules.delete(permissionId)
+  }
+
+  private readPermissionRule(
+    storedRule: Y.Map<unknown>,
+  ): CollaborativeSpreadsheetPermissionRule | undefined {
+    const rule = {
+      createdBy: storedRule.get('createdBy'),
+      description: storedRule.get('description'),
+      editSubjects: cloneValue(storedRule.get('editSubjects')),
+      editState: storedRule.get('editState'),
+      nativeRuleId: storedRule.get('nativeRuleId'),
+      permissionId: storedRule.get('permissionId'),
+      ranges: cloneValue(storedRule.get('ranges')),
+      strategies: cloneValue(storedRule.get('strategies')),
+      unitType: storedRule.get('unitType'),
+      viewMode: storedRule.get('viewMode'),
+      viewSubjects: cloneValue(storedRule.get('viewSubjects')),
+    }
+    return isCollaborativeSpreadsheetPermissionRule(rule)
+      ? rule
+      : undefined
   }
 
   getMeta(): CollaborativeWorksheetMeta {
@@ -853,6 +1010,7 @@ export class LocalCollaborativeSheet {
 
     this.deleteCells((rowId) => removedRowIds.has(rowId))
     this.deleteNotes((rowId) => removedRowIds.has(rowId))
+    this.reanchorPermissionRulesAfterDimensionRemoval(true, removedRowIds)
     for (const rowId of rowIds) {
       this.rows.delete(rowId)
     }
@@ -894,6 +1052,10 @@ export class LocalCollaborativeSheet {
 
     this.deleteCells((_, columnId) => removedColumnIds.has(columnId))
     this.deleteNotes((_, columnId) => removedColumnIds.has(columnId))
+    this.reanchorPermissionRulesAfterDimensionRemoval(
+      false,
+      removedColumnIds,
+    )
     for (const columnId of columnIds) {
       this.columns.delete(columnId)
     }
@@ -1020,6 +1182,55 @@ export class LocalCollaborativeSheet {
       const { rowId, columnId } = parseCellIdentityKey(key)
       if (shouldDelete(rowId, columnId)) {
         this.notes.delete(key)
+      }
+    }
+  }
+
+  private reanchorPermissionRulesAfterDimensionRemoval(
+    isRow: boolean,
+    removedIds: ReadonlySet<string>,
+  ): void {
+    const order = (isRow ? this.rowOrder : this.columnOrder).toArray()
+    const startKey = isRow ? 'startRowId' : 'startColumnId'
+    const endKey = isRow ? 'endRowId' : 'endColumnId'
+
+    for (const [permissionId, storedRule] of [
+      ...this.permissionRules.entries(),
+    ]) {
+      const rule = this.readPermissionRule(storedRule)
+      if (!rule) {
+        this.permissionRules.delete(permissionId)
+        continue
+      }
+      if (rule.unitType === 'worksheet') continue
+
+      const nextRanges = rule.ranges.flatMap((range) => {
+        const startId = range[startKey]
+        const endId = range[endKey]
+        const start = order.indexOf(startId)
+        const end = order.indexOf(endId)
+        if (start < 0 || end < start) return []
+
+        const remainingIds = order
+          .slice(start, end + 1)
+          .filter((id) => !removedIds.has(id))
+        const nextStartId = remainingIds[0]
+        const nextEndId = remainingIds.at(-1)
+        if (!nextStartId || !nextEndId) return []
+
+        return [
+          {
+            ...range,
+            [startKey]: nextStartId,
+            [endKey]: nextEndId,
+          },
+        ]
+      })
+
+      if (nextRanges.length === 0) {
+        this.permissionRules.delete(permissionId)
+      } else {
+        storedRule.set('ranges', nextRanges)
       }
     }
   }
@@ -1485,6 +1696,7 @@ export class LocalCollaborativeWorkbook {
       // out migrations self-healing and repeatable.
       for (const root of this.sheets.values()) {
         ensureCurrentSpreadsheetSheetAdditiveStructures(root)
+        this.migrateSheetPermissionSubjects(root)
       }
 
       if (currentVersion < 2) {
@@ -1520,6 +1732,83 @@ export class LocalCollaborativeWorkbook {
         )
       }
     }, 'migrate-collaboration-schema')
+  }
+
+  private migrateSheetPermissionSubjects(root: Y.Map<unknown>): void {
+    const permissionRules = getRequiredMap<Y.Map<unknown>>(
+      root,
+      SHEET_PERMISSION_RULES_KEY,
+    )
+    for (const storedRule of permissionRules.values()) {
+      if (!(storedRule instanceof Y.Map)) continue
+
+      const currentEditSubjects = storedRule.get('editSubjects')
+      if (!Array.isArray(currentEditSubjects)) {
+        const legacyAllowedSubjects = storedRule.get('allowedSubjects')
+        storedRule.set(
+          'editSubjects',
+          Array.isArray(legacyAllowedSubjects)
+            ? cloneValue(legacyAllowedSubjects)
+            : [],
+        )
+      }
+      if (!Array.isArray(storedRule.get('viewSubjects'))) {
+        storedRule.set('viewSubjects', [])
+      }
+      if (
+        !['allMembers', 'specified', 'ownerOnly'].includes(
+          String(storedRule.get('viewMode')),
+        )
+      ) {
+        const editSubjects = storedRule.get('editSubjects')
+        storedRule.set(
+          'viewMode',
+          storedRule.get('viewState') === 'othersCanView'
+            ? 'allMembers'
+            : Array.isArray(editSubjects) && editSubjects.length > 0
+              ? 'specified'
+              : 'ownerOnly',
+        )
+      }
+      const migratedEditSubjects = storedRule.get('editSubjects')
+      if (
+        storedRule.get('viewMode') === 'ownerOnly' &&
+        Array.isArray(migratedEditSubjects) &&
+        migratedEditSubjects.length > 0
+      ) {
+        storedRule.set('viewMode', 'specified')
+      }
+      if (storedRule.get('viewMode') !== 'specified') {
+        storedRule.set('viewSubjects', [])
+      } else {
+        const editKeys = new Set(
+          (Array.isArray(migratedEditSubjects) ? migratedEditSubjects : [])
+            .filter(
+              (subject): subject is SpreadsheetPermissionSubject =>
+                typeof subject === 'object' &&
+                subject !== null &&
+                typeof (subject as SpreadsheetPermissionSubject).id ===
+                  'string' &&
+                typeof (subject as SpreadsheetPermissionSubject).type ===
+                  'string',
+            )
+            .map((subject) => `${subject.type}:${subject.id}`),
+        )
+        const migratedViewSubjects = storedRule.get('viewSubjects')
+        storedRule.set(
+          'viewSubjects',
+          (Array.isArray(migratedViewSubjects) ? migratedViewSubjects : []).filter(
+            (subject) => {
+              if (typeof subject !== 'object' || subject === null) return false
+              const candidate = subject as SpreadsheetPermissionSubject
+              return !editKeys.has(`${candidate.type}:${candidate.id}`)
+            },
+          ),
+        )
+      }
+      storedRule.delete('allowedSubjects')
+      storedRule.delete('viewState')
+    }
   }
 
   private migrateSheetToStableDimensionIds(root: Y.Map<unknown>): void {

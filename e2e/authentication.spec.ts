@@ -33,6 +33,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
   context,
   page,
 }) => {
+  test.setTimeout(150_000)
   await page.goto('/collaborative-sheet/demo')
   await expect(page).toHaveURL(/\/login\?redirect=/)
   await expect(page.getByRole('heading', { name: '登录' })).toBeVisible()
@@ -818,6 +819,11 @@ test('login cookie protects the document route and authenticates WebSocket acces
     email: `browser-member-${randomUUID()}@example.test`,
     password: 'browser-member-password',
   })
+  const viewerGrant = await memberAuthentication.register({
+    displayName: 'Browser Viewer',
+    email: `browser-viewer-${randomUUID()}@example.test`,
+    password: 'browser-viewer-password',
+  })
   const browser = context.browser()
 
   if (!browser) {
@@ -864,6 +870,16 @@ test('login cookie protects the document route and authenticates WebSocket acces
     await expect(
       memberRow.getByLabel('Browser Member的权限'),
     ).toHaveValue('viewer')
+    await memberDialog
+      .getByLabel('通过已注册邮箱添加成员')
+      .fill(viewerGrant.user.email)
+    await memberDialog.getByLabel('新成员权限').selectOption('viewer')
+    await memberDialog.getByRole('button', { name: '添加成员' }).click()
+    await expect(
+      memberDialog.locator('.member-row').filter({
+        hasText: viewerGrant.user.email,
+      }),
+    ).toContainText('Browser Viewer')
 
     await memberContext.addCookies([
       {
@@ -1083,6 +1099,123 @@ test('login cookie protects the document route and authenticates WebSocket acces
       memberPage.getByTestId('collaboration-readonly'),
     ).toHaveCount(0)
 
+    const ownerPermissionPage = await context.newPage()
+    let permissionMemberListRequests = 0
+    ownerPermissionPage.on('request', (request) => {
+      const url = new URL(request.url())
+      if (
+        request.method() === 'GET' &&
+        url.pathname === `/api/v1/documents/${lifecycleDocumentId}/members`
+      ) {
+        permissionMemberListRequests += 1
+      }
+    })
+    try {
+      await ownerPermissionPage.goto(lifecyclePath)
+      await expect(
+        ownerPermissionPage.getByTestId('collaboration-connection'),
+      ).toHaveAttribute('data-status', 'connected')
+      await ownerPermissionPage.waitForFunction(() =>
+        Boolean(window.__COLLABORATIVE_SHEET_E2E__),
+      )
+      await ownerPermissionPage.waitForTimeout(500)
+      await ownerPermissionPage.evaluate(async () => {
+        const driver = window.__COLLABORATIVE_SHEET_E2E__
+        if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+        await driver.openPermissionPanel()
+      })
+      await ownerPermissionPage
+        .getByText('指定成员可以编辑', { exact: true })
+        .click()
+      await ownerPermissionPage
+        .getByRole('button', { name: '添加人员' })
+        .click()
+      const permissionPicker = ownerPermissionPage.getByRole('dialog', {
+        name: '添加编辑成员',
+      })
+      await expect(permissionPicker).toContainText('Browser Member')
+      await expect(permissionPicker).toContainText('文档成员')
+      expect(permissionMemberListRequests).toBe(1)
+      await permissionPicker
+        .locator('.el-tree-node')
+        .filter({ hasText: 'Browser Member' })
+        .last()
+        .locator('.el-checkbox')
+        .click()
+      await permissionPicker
+        .getByRole('button', { name: '确定', exact: true })
+        .click()
+      await ownerPermissionPage
+        .getByText('指定成员可以查看', { exact: true })
+        .click()
+      await expect(
+        ownerPermissionPage.getByText('因编辑权限自动可查看'),
+      ).toBeVisible()
+      await ownerPermissionPage
+        .getByRole('button', { name: '添加人员' })
+        .last()
+        .click()
+      const viewPermissionPicker = ownerPermissionPage.getByRole('dialog', {
+        name: '添加查看成员',
+      })
+      const editorAsViewerNode = viewPermissionPicker
+        .locator('.el-tree-node')
+        .filter({ hasText: 'Browser Member' })
+        .last()
+      await expect(editorAsViewerNode.locator('.el-checkbox')).toHaveClass(
+        /is-disabled/,
+      )
+      await viewPermissionPicker
+        .locator('.el-tree-node')
+        .filter({ hasText: 'Browser Viewer' })
+        .last()
+        .locator('.el-checkbox')
+        .click()
+      await viewPermissionPicker
+        .getByRole('button', { name: '确定', exact: true })
+        .click()
+      await ownerPermissionPage
+        .getByPlaceholder('请输入权限描述')
+        .fill('指定成员保护')
+      await ownerPermissionPage
+        .getByRole('button', { name: '确认', exact: true })
+        .click()
+
+      await expect
+        .poll(() =>
+          ownerPermissionPage.evaluate(
+            () => window.__COLLABORATIVE_SHEET_E2E__?.getPermissionRules()[0],
+          ),
+        )
+        .toMatchObject({
+          allowedUserIds: [memberGrant.user.id],
+          description: '指定成员保护',
+          unitType: 'range',
+          viewMode: 'specified',
+          viewUserIds: [viewerGrant.user.id],
+        })
+      const protectedSheetId = await ownerPermissionPage.evaluate(
+        () =>
+          window.__COLLABORATIVE_SHEET_E2E__?.getPermissionRules()[0]
+            ?.sheetId ?? '',
+      )
+      await expect
+        .poll(() =>
+          memberPage.evaluate(
+            (sheetId) =>
+              window.__COLLABORATIVE_SHEET_E2E__?.getCellEditable(
+                sheetId,
+                0,
+                0,
+              ),
+            protectedSheetId,
+          ),
+        )
+        .toBe(true)
+    } finally {
+      await ownerPermissionPage.close()
+    }
+
     page.once('dialog', (dialog) => dialog.accept())
     await memberRow.getByRole('button', { name: '移除' }).click()
     await expect(memberRow).toHaveCount(0)
@@ -1142,6 +1275,9 @@ test('login cookie protects the document route and authenticates WebSocket acces
     await memberContext.close()
     await memberDatabase.execute('delete from users where id = ?', [
       memberGrant.user.id,
+    ])
+    await memberDatabase.execute('delete from users where id = ?', [
+      viewerGrant.user.id,
     ])
     await memberDatabase.close()
   }

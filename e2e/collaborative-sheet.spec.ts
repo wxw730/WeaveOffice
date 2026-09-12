@@ -935,6 +935,78 @@ test('two clients synchronize mouse and keyboard edits, formula errors, and loca
   }
 })
 
+test('native protection panel uses the custom grouped member selector', async ({
+  browser,
+  page,
+}) => {
+  const roomId = `permission-ui-${Date.now()}-${randomUUID()}`
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+
+  await page.goto(`/collaborative-sheet/${roomId}`)
+  await waitForSpreadsheet(page)
+  await page.waitForTimeout(500)
+  await page.evaluate(async () => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+    if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+    await driver.openPermissionPanel()
+  })
+
+  await expect(page.getByText('权限描述', { exact: true })).toBeVisible()
+  await expect(page.getByText('编辑权限', { exact: true })).toBeVisible()
+  await page.getByText('指定成员可以编辑', { exact: true }).click()
+  await page.getByRole('button', { name: '添加人员' }).click()
+
+  const picker = page.getByRole('dialog', { name: '添加编辑成员' })
+  await expect(picker).toBeVisible()
+  await expect(
+    picker.getByPlaceholder('搜索人员、部门、分组或机构'),
+  ).toBeVisible()
+  await picker.getByRole('button', { name: '取消' }).click()
+  await page.getByPlaceholder('请输入权限描述').fill('原生保护范围')
+  await page.getByRole('button', { name: '确认', exact: true }).click()
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () => window.__COLLABORATIVE_SHEET_E2E__?.getPermissionRules().length,
+        ),
+      { timeout: 15_000 },
+    )
+    .toBe(1)
+
+  const peerContext = await browser.newContext()
+  const peerPage = await peerContext.newPage()
+  try {
+    await peerPage.goto(`/collaborative-sheet/${roomId}`)
+    await waitForSpreadsheet(peerPage)
+    await expect
+      .poll(() =>
+        peerPage.evaluate(
+          () => window.__COLLABORATIVE_SHEET_E2E__?.getPermissionRules(),
+        ),
+      )
+      .toMatchObject([
+        {
+          description: '原生保护范围',
+          ranges: [
+            {
+              endColumn: 0,
+              endRow: 0,
+              startColumn: 0,
+              startRow: 0,
+            },
+          ],
+          sheetId: INITIAL_SHEET_ID,
+          unitType: 'range',
+        },
+      ])
+  } finally {
+    await peerContext.close()
+  }
+  expect(pageErrors).toEqual([])
+})
+
 test('range sorting synchronizes values and formulas and survives refresh', async ({
   browser,
 }) => {

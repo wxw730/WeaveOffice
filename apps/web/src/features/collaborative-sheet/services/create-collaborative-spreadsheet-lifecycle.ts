@@ -36,6 +36,7 @@ export interface CreateCollaborativeSpreadsheetLifecycleOptions {
   onPerformanceMilestone?(
     milestone: CollaborativeSpreadsheetLifecyclePerformanceMilestone,
   ): void
+  canManagePermissions?: boolean
   readOnly?: boolean
   shareToken?: string
   user?: CollaborationUserIdentity
@@ -119,10 +120,12 @@ export async function createCollaborativeSpreadsheetLifecycle(
       {
         collaborativeWorkbook: collaborationSession.workbook,
         collaborationAwareness: collaborationSession.awareness,
+        documentId: options.documentId,
         imageStorage: {
           collaborationKey: options.documentId,
           shareToken: options.shareToken,
         },
+        canManagePermissions: options.canManagePermissions,
         readOnly: options.readOnly,
         signal: options.signal,
         user: options.user,

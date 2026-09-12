@@ -34,6 +34,17 @@ export {
   type UniverYjsNoteAdapterOptions,
 } from './univer-yjs-note-adapter'
 export {
+  createUniverYjsPermissionAdapter,
+  UniverYjsPermissionAdapter,
+  type SpreadsheetPermissionRuleSnapshot,
+  type UniverYjsPermissionAdapterOptions,
+} from './univer-yjs-permission-adapter'
+export {
+  WeaveOfficeSpreadsheetAuthzService,
+  type SpreadsheetPermissionMember,
+  type WeaveOfficeSpreadsheetAuthzOptions,
+} from './weaveoffice-spreadsheet-authz.service'
+export {
   createUniverYjsRemoteApplyGuard,
   UniverYjsRemoteApplyGuard,
 } from './univer-yjs-remote-apply-guard'

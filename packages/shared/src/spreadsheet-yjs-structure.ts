@@ -7,6 +7,7 @@ const SHEET_FREEZE_KEY = 'freeze'
 const SHEET_DRAWINGS_KEY = 'drawings'
 const SHEET_SHARED_FILTER_KEY = 'sharedFilter'
 const SHEET_NOTES_KEY = 'notes'
+const SHEET_PERMISSION_RULES_KEY = 'permissionRules'
 const SHARED_FILTER_CRITERIA_KEY = 'criteria'
 const SHARED_FILTER_SCOPE_KEY = 'scope'
 
@@ -38,6 +39,7 @@ function createSharedFilter(): {
 
 export interface InitializedSpreadsheetSheetAdditiveStructures {
   notes: Y.Map<unknown>
+  permissionRules: Y.Map<unknown>
   sharedFilter: Y.Map<unknown>
   sharedFilterCriteria: Y.Map<unknown>
 }
@@ -47,11 +49,18 @@ export function initializeCurrentSpreadsheetSheetAdditiveStructures(
   root: Y.Map<unknown>,
 ): InitializedSpreadsheetSheetAdditiveStructures {
   const notes = new Y.Map<unknown>()
+  const permissionRules = new Y.Map<unknown>()
   const { criteria, sharedFilter } = createSharedFilter()
   root.set(SHEET_DRAWINGS_KEY, new Y.Map<unknown>())
   root.set(SHEET_NOTES_KEY, notes)
+  root.set(SHEET_PERMISSION_RULES_KEY, permissionRules)
   root.set(SHEET_SHARED_FILTER_KEY, sharedFilter)
-  return { notes, sharedFilter, sharedFilterCriteria: criteria }
+  return {
+    notes,
+    permissionRules,
+    sharedFilter,
+    sharedFilterCriteria: criteria,
+  }
 }
 
 /**
@@ -69,6 +78,7 @@ export function ensureCurrentSpreadsheetSheetAdditiveStructures(
   ensureMap(root, SHEET_FREEZE_KEY)
   ensureMap(root, SHEET_DRAWINGS_KEY)
   ensureMap(root, SHEET_NOTES_KEY)
+  ensureMap(root, SHEET_PERMISSION_RULES_KEY)
 
   const currentSharedFilter = root.get(SHEET_SHARED_FILTER_KEY)
   const sharedFilter: Y.Map<unknown> =

@@ -90,7 +90,7 @@
 | 工作簿名称 | `SetWorkbookNameMutation` | `workbookMeta` | 未支持 | 接入文档业务层后实现 |
 | 定义名称 | defined-name commands | 独立 Yjs map | 未支持 | 公式阶段扩展 |
 | 范围自定义元数据、主题样式 | metadata/theme mutations | 独立 map 或 `sheet.config` | 未支持 | 按业务需要实现 |
-| 工作表/范围保护 | protection mutations | 权限模型 | 未支持 | 必须结合服务端权限，不单独做前端同步 |
+| 工作表/范围保护 | Univer 原生 protection commands/models | `sheet.permissionRules` 稳定范围、独立查看/编辑主体与查看模式 | 已支持（客户端协同） | 原生面板、规则与高亮保持不变，仅用官方扩展点接入自定义分组选人；编辑自动包含查看且名单互斥。工作表与范围规则可协同并刷新恢复，服务端范围校验仍是后续安全增强 |
 | Checkbox、文本分列 | checkbox/text-to-column commands | 最终单元格 | 部分支持 | 增加专项回归 |
 | Undo/Redo | `UndoCommand`、`RedoCommand` | 当前客户端 origin 的 `Y.UndoManager` | 已支持 | 增加真实浏览器长序列回归 |
 
@@ -117,6 +117,7 @@
 | `UniverYjsSortAdapter` | 捕获成功的范围排序、校正随行移动的相对公式，并将最终单元格状态作为一个 Yjs 事务提交 |
 | `UniverYjsFilterAdapter` | 同步共享筛选范围和列条件；个人模式阻断双向 Yjs 筛选回放；切回共享时恢复最新公共状态；触发远端值变化后的本地重算，并保持手动隐藏独立 |
 | `UniverYjsNoteAdapter` | 捕获 Univer 原生批注增删改，按稳定行列 ID 同步正文、尺寸与作者时间；结构变化后重定位，并保持弹层显示状态仅在本地 |
+| `UniverYjsPermissionAdapter` | 双向镜像 Yjs 稳定规则与 Univer 原生工作表/范围保护模型；不拦截、不替换原生管理面板，只为官方用户选择扩展点提供应用成员与权限数据 |
 | `UniverYjsVisibilityAdapter` | 隐藏和取消隐藏行列 |
 | `UniverYjsFreezeAdapter` | 冻结和取消冻结行列；结构变化后按稳定 ID 还原坐标 |
 | `UniverYjsMergeAdapter` | 合并和取消合并 |

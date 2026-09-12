@@ -14,6 +14,11 @@ export type {
   CollaborativeSpreadsheetFilterScope,
   CollaborativeSpreadsheetNote,
   CollaborativeSpreadsheetNoteAuthor,
+  CollaborativeSpreadsheetPermissionRange,
+  CollaborativeSpreadsheetPermissionRule,
+  SpreadsheetPermissionSubject,
+  SpreadsheetPermissionSubjectType,
+  SpreadsheetPermissionViewMode,
 } from '@weaveoffice/shared'
 
 export type CollaborativeWorkbookMeta = Omit<

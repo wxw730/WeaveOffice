@@ -54,8 +54,13 @@ export type {
   CollaborativeSpreadsheetFilterScope,
   CollaborativeSpreadsheetNote,
   CollaborativeSpreadsheetNoteAuthor,
+  CollaborativeSpreadsheetPermissionRange,
+  CollaborativeSpreadsheetPermissionRule,
   CollaborativeWorkbookMeta,
   CollaborativeWorksheetConfig,
   CollaborativeWorksheetFreeze,
   CollaborativeWorksheetMeta,
+  SpreadsheetPermissionSubject,
+  SpreadsheetPermissionSubjectType,
+  SpreadsheetPermissionViewMode,
 } from './types'

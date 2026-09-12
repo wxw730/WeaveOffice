@@ -218,6 +218,7 @@ onMounted(async () => {
       onPerformanceMilestone(milestone) {
         initializationPerformance.mark(milestone)
       },
+      canManagePermissions: documentRole.value === 'owner',
       readOnly: isReadOnly.value,
       shareToken: props.shareToken,
       signal: initializationController.signal,

@@ -1448,6 +1448,225 @@ function verifyFloatingImageConvergenceAndMigration(): void {
   peerWorkbook.destroy()
 }
 
+function verifyCollaborativePermissionsAndMigration(): void {
+  const sourceDocument = new Y.Doc()
+  const sourceWorkbook = createLocalCollaborativeWorkbook(
+    initialWorkbook,
+    sourceDocument,
+  )
+  const sourceSheet = sourceWorkbook.getSheet('sheet-1')
+  assert(sourceSheet)
+
+  sourceDocument.transact(() => {
+    sourceSheet.setPermissionRule({
+      editSubjects: [
+        { id: 'editor-2', type: 'user' },
+        { id: 'editor-1', type: 'user' },
+        { id: 'editor-1', type: 'user' },
+      ],
+      createdBy: 'owner-1',
+      description: 'Input cells',
+      editState: 'designedUserCanEdit',
+      nativeRuleId: 'native-range-1',
+      permissionId: 'protected-range-1',
+      ranges: [
+        { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 },
+      ],
+      strategies: [],
+      unitType: 'range',
+      viewMode: 'specified',
+      viewSubjects: [
+        { id: 'viewer-1', type: 'user' },
+        { id: 'editor-1', type: 'user' },
+      ],
+    })
+    sourceSheet.setPermissionRule({
+      createdBy: 'owner-1',
+      description: 'Sheet lock',
+      editSubjects: [],
+      editState: 'onlyMe',
+      nativeRuleId: 'worksheet:sheet-1',
+      permissionId: 'protected-sheet-1',
+      ranges: [],
+      strategies: [{ action: 6, role: 2 }],
+      unitType: 'worksheet',
+      viewMode: 'allMembers',
+      viewSubjects: [],
+    })
+  }, 'verify-permission-create')
+
+  assert.deepEqual(
+    sourceSheet
+      .getPermissionRule('protected-range-1')
+      ?.editSubjects.map((subject) => subject.id),
+    ['editor-1', 'editor-2'],
+  )
+  assert.deepEqual(
+    sourceSheet
+      .getPermissionRule('protected-range-1')
+      ?.viewSubjects.map((subject) => subject.id),
+    ['viewer-1'],
+  )
+  assert.deepEqual(
+    sourceSheet.getPermissionRuleRanges(
+      sourceSheet.getPermissionRule('protected-range-1')!,
+    )[0],
+    { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 },
+  )
+
+  sourceDocument.transact(() => {
+    sourceSheet.insertRows(1, 1)
+  }, 'verify-permission-stable-row-insert')
+  assert.deepEqual(
+    sourceSheet.getPermissionRuleRanges(
+      sourceSheet.getPermissionRule('protected-range-1')!,
+    )[0],
+    { startRow: 0, endRow: 2, startColumn: 0, endColumn: 1 },
+  )
+
+  sourceDocument.transact(() => {
+    sourceSheet.removeRows(0, 1)
+  }, 'verify-permission-stable-row-delete')
+  assert.deepEqual(
+    sourceSheet.getPermissionRuleRanges(
+      sourceSheet.getPermissionRule('protected-range-1')!,
+    )[0],
+    { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 },
+  )
+
+  const peerDocument = new Y.Doc()
+  Y.applyUpdate(peerDocument, Y.encodeStateAsUpdate(sourceDocument))
+  const peerWorkbook = createLocalCollaborativeWorkbook(undefined, peerDocument)
+  const peerSheet = peerWorkbook.getSheet('sheet-1')
+  assert(peerSheet)
+  assert.equal(peerSheet.getPermissionRules().length, 2)
+  assert.deepEqual(
+    peerSheet.getPermissionRuleRanges(
+      peerSheet.getPermissionRule('protected-range-1')!,
+    )[0],
+    { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 },
+  )
+
+  sourceDocument.transact(() => {
+    sourceSheet.removeColumns(0, 2)
+  }, 'verify-permission-protected-axis-delete')
+  assert.equal(sourceSheet.getPermissionRule('protected-range-1'), undefined)
+  assert(sourceSheet.getPermissionRule('protected-sheet-1'))
+
+  const legacyRule = sourceSheet.permissionRules.get('protected-sheet-1')
+  assert(legacyRule)
+  sourceWorkbook.collaborationMeta.set('schemaVersion', 9)
+  legacyRule.set('allowedSubjects', [{ id: 'legacy-editor', type: 'user' }])
+  legacyRule.set('editState', 'designedUserCanEdit')
+  legacyRule.set('viewState', 'noOneElseCanView')
+  legacyRule.delete('editSubjects')
+  legacyRule.delete('viewMode')
+  legacyRule.delete('viewSubjects')
+  const migratedPermissionWorkbook = createLocalCollaborativeWorkbook(
+    undefined,
+    sourceDocument,
+  )
+  assert.deepEqual(
+    migratedPermissionWorkbook
+      .getSheet('sheet-1')
+      ?.getPermissionRule('protected-sheet-1'),
+    {
+      createdBy: 'owner-1',
+      description: 'Sheet lock',
+      editState: 'designedUserCanEdit',
+      editSubjects: [{ id: 'legacy-editor', type: 'user' }],
+      nativeRuleId: 'worksheet:sheet-1',
+      permissionId: 'protected-sheet-1',
+      ranges: [],
+      strategies: [{ action: 6, role: 2 }],
+      unitType: 'worksheet',
+      viewMode: 'specified',
+      viewSubjects: [],
+    },
+  )
+
+  sourceWorkbook.collaborationMeta.set('schemaVersion', 8)
+  sourceSheet.root.delete('permissionRules')
+  const migratedWorkbook = createLocalCollaborativeWorkbook(
+    undefined,
+    sourceDocument,
+  )
+  assert.equal(
+    migratedWorkbook.getSchemaVersion(),
+    CURRENT_COLLABORATION_SCHEMA_VERSION,
+  )
+  assert.equal(migratedWorkbook.getSheet('sheet-1')?.permissionRules.size, 0)
+
+  migratedWorkbook.destroy()
+  peerWorkbook.destroy()
+
+  const concurrentDocument = new Y.Doc()
+  const concurrentWorkbook = createLocalCollaborativeWorkbook(
+    initialWorkbook,
+    concurrentDocument,
+  )
+  const concurrentSheet = concurrentWorkbook.getSheet('sheet-1')
+  assert(concurrentSheet)
+  concurrentDocument.transact(() => {
+    concurrentSheet.setPermissionRule({
+      createdBy: 'owner-1',
+      description: 'Concurrent boundaries',
+      editSubjects: [],
+      editState: 'onlyMe',
+      nativeRuleId: 'native-concurrent-boundaries',
+      permissionId: 'concurrent-boundaries',
+      ranges: [
+        { startRow: 0, endRow: 2, startColumn: 0, endColumn: 0 },
+      ],
+      strategies: [],
+      unitType: 'range',
+      viewMode: 'allMembers',
+      viewSubjects: [],
+    })
+  }, 'verify-concurrent-permission-create')
+  const concurrentPeerDocument = new Y.Doc()
+  Y.applyUpdate(
+    concurrentPeerDocument,
+    Y.encodeStateAsUpdate(concurrentDocument),
+  )
+  const concurrentPeerWorkbook = createLocalCollaborativeWorkbook(
+    undefined,
+    concurrentPeerDocument,
+  )
+  const concurrentPeerSheet = concurrentPeerWorkbook.getSheet('sheet-1')
+  assert(concurrentPeerSheet)
+  const localBaseline = Y.encodeStateVector(concurrentDocument)
+  const peerBaseline = Y.encodeStateVector(concurrentPeerDocument)
+
+  concurrentDocument.transact(() => {
+    concurrentSheet.removeRows(0, 1)
+  }, 'verify-concurrent-permission-start-delete')
+  concurrentPeerDocument.transact(() => {
+    concurrentPeerSheet.removeRows(2, 1)
+  }, 'verify-concurrent-permission-end-delete')
+
+  const localDelta = Y.encodeStateAsUpdate(concurrentDocument, peerBaseline)
+  const peerDelta = Y.encodeStateAsUpdate(concurrentPeerDocument, localBaseline)
+  Y.applyUpdate(concurrentDocument, peerDelta)
+  Y.applyUpdate(concurrentPeerDocument, localDelta)
+  const concurrentRule = concurrentSheet.getPermissionRule(
+    'concurrent-boundaries',
+  )
+  const concurrentPeerRule = concurrentPeerSheet.getPermissionRule(
+    'concurrent-boundaries',
+  )
+  assert(concurrentRule)
+  assert(concurrentPeerRule)
+  assert.deepEqual(
+    concurrentSheet.getPermissionRuleRanges(concurrentRule),
+    [],
+  )
+  assert.deepEqual(concurrentPeerRule, concurrentRule)
+
+  concurrentWorkbook.destroy()
+  concurrentPeerWorkbook.destroy()
+}
+
 verifyHttpCompatibleUuidGeneration()
 verifyMetadataOnlyInitializationRecovery()
 verifyStyleIdMaterialization()
@@ -1470,6 +1689,7 @@ verifyConcurrentWorksheetOrderConvergence()
 verifyCollaborativeUndoRedoIsolation()
 verifyRemoteOnlyChangesCannotBeUndone()
 verifyFloatingImageConvergenceAndMigration()
+verifyCollaborativePermissionsAndMigration()
 console.log(
-  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, shared style catalog compression, complete cell styles, conservative empty-cell normalization, rich text, fixed and automatic row dimensions, formula normalization, merge and freeze migration, shared filter state and migration, collaborative notes with stable anchors and migration, current-version invariant repair, floating image resize data, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
+  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, shared style catalog compression, complete cell styles, conservative empty-cell normalization, rich text, fixed and automatic row dimensions, formula normalization, merge and freeze migration, shared filter state and migration, collaborative notes and permission rules with stable anchors and migration, current-version invariant repair, floating image resize data, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
 )
