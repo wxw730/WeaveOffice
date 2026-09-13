@@ -1081,6 +1081,46 @@ test('native protection panel uses the custom grouped member selector', async ({
   expect(pageErrors).toEqual([])
 })
 
+test('cell context-menu protection submenu opens reliably on hover', async ({
+  page,
+}) => {
+  const roomId = `permission-context-menu-${Date.now()}-${randomUUID()}`
+
+  await page.goto(`/collaborative-sheet/${roomId}`)
+  await waitForSpreadsheet(page)
+  await page.waitForTimeout(500)
+
+  await page.mouse.click(DEMO_GRID_LEFT + 36, DEMO_GRID_TOP + 18, {
+    button: 'right',
+  })
+  const protectionMenuItem = page.getByText('保护行列', { exact: true })
+  const addProtectionMenuItem = page.getByText('新增保护范围', {
+    exact: true,
+  })
+  const insertMenuItem = page.getByRole('button', {
+    name: '插入',
+    exact: true,
+  })
+  const moveRightMenuItem = page.getByText('右移', { exact: true })
+  await expect(protectionMenuItem).toBeVisible()
+  await protectionMenuItem.hover()
+  await expect(addProtectionMenuItem).toBeVisible({ timeout: 250 })
+  await addProtectionMenuItem.hover()
+  await expect(addProtectionMenuItem).toBeVisible()
+
+  await insertMenuItem.hover()
+  await expect(addProtectionMenuItem).toBeHidden({ timeout: 250 })
+  await expect(moveRightMenuItem).toBeVisible({ timeout: 250 })
+
+  await page.getByText('复制', { exact: true }).last().hover()
+  await expect(moveRightMenuItem).toBeHidden({ timeout: 250 })
+  await protectionMenuItem.hover()
+  await expect(addProtectionMenuItem).toBeVisible({ timeout: 250 })
+
+  await page.keyboard.press('Escape')
+  await expect(protectionMenuItem).toBeHidden()
+})
+
 test('range sorting synchronizes values and formulas and survives refresh', async ({
   browser,
 }) => {

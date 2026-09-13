@@ -1551,6 +1551,73 @@ test('login cookie protects the document route and authenticates WebSocket acces
 
       await ownerPermissionPage.evaluate(async (permissionId) => {
         const driver = window.__COLLABORATIVE_SHEET_E2E__
+        if (!driver || !(await driver.openPermissionRule(permissionId))) {
+          throw new Error('Failed to open the rule for view revocation.')
+        }
+      }, protectedPermissionId)
+      await ownerPermissionPage
+        .getByRole('button', { name: '添加人员' })
+        .last()
+        .click()
+      const viewRevokePicker = ownerPermissionPage.getByRole('dialog', {
+        name: '添加查看成员',
+      })
+      await viewRevokePicker
+        .locator('.el-tree-node')
+        .filter({ hasText: 'Browser Member' })
+        .last()
+        .locator('.el-checkbox')
+        .click()
+      await viewRevokePicker
+        .getByRole('button', { name: '确定', exact: true })
+        .click()
+      await ownerPermissionPage
+        .getByRole('button', { name: '确认', exact: true })
+        .click()
+      await expect
+        .poll(() =>
+          ownerPermissionPage.evaluate(
+            ({ memberUserId, nativeRuleId }) => {
+              const rule = window.__COLLABORATIVE_SHEET_E2E__
+                ?.getPermissionRules()
+                .find((item) => item.nativeRuleId === nativeRuleId)
+              return Boolean(
+                rule &&
+                  !rule.editUserIds.includes(memberUserId) &&
+                  !rule.viewUserIds.includes(memberUserId),
+              )
+            },
+            {
+              memberUserId: memberGrant.user.id,
+              nativeRuleId: protectedNativeRuleId,
+            },
+          ),
+        )
+        .toBe(true)
+      await expect
+        .poll(() =>
+          memberPage.evaluate(
+            ({ sheetId }) =>
+              window.__COLLABORATIVE_SHEET_E2E__?.getCellViewable(
+                sheetId,
+                0,
+                0,
+              ),
+            { sheetId: protectedSheetId },
+          ),
+        )
+        .toBe(false)
+
+      await ownerPermissionPage
+        .locator('.sheet-page__header')
+        .getByRole('button', { name: '保存', exact: true })
+        .click()
+      await expect(ownerPermissionPage.locator('.el-message--success')).toContainText(
+        '当前内容已保存为新版本',
+      )
+
+      await ownerPermissionPage.evaluate(async (permissionId) => {
+        const driver = window.__COLLABORATIVE_SHEET_E2E__
         if (!driver || !(await driver.deletePermissionRule(permissionId))) {
           throw new Error('Failed to delete the permission rule.')
         }
@@ -1592,6 +1659,41 @@ test('login cookie protects the document route and authenticates WebSocket acces
           ),
         )
         .toBe(protectedValue)
+
+      await memberPage
+        .locator('.sheet-page__header')
+        .getByRole('button', { name: '查看版本', exact: true })
+        .click()
+      const protectedVersionDrawer = memberPage.getByRole('dialog', {
+        name: '文档版本',
+        exact: true,
+      })
+      await protectedVersionDrawer
+        .locator('.el-timeline-item')
+        .first()
+        .getByRole('button', { name: '查看', exact: true })
+        .click()
+      await memberPage.waitForFunction(() =>
+        Boolean(window.__SPREADSHEET_VERSION_PREVIEW_E2E__),
+      )
+      await expect
+        .poll(() =>
+          memberPage.evaluate(
+            ({ sheetId }) =>
+              window.__SPREADSHEET_VERSION_PREVIEW_E2E__?.getCellViewable(
+                sheetId,
+                0,
+                0,
+              ),
+            { sheetId: protectedSheetId },
+          ),
+        )
+        .toBe(false)
+      await memberPage.keyboard.press('Escape')
+      await expect(
+        memberPage.getByRole('dialog', { name: /版本预览/ }),
+      ).toHaveCount(0)
+      await memberPage.keyboard.press('Escape')
     } finally {
       await ownerPermissionPage.close()
     }

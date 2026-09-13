@@ -221,6 +221,7 @@ onBeforeUnmount(() => {
         :get-snapshot="() => standaloneDocument?.createVersionSnapshot() ?? null"
         :role="access.role"
         :share-token="shareToken"
+        :user="{ id: access.user.id, name: access.user.displayName }"
         @restored="reloadRestoredRoom"
       />
       <el-button

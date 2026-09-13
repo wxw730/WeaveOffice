@@ -25,6 +25,7 @@ import type {
   SpreadsheetPermissionViewMode,
 } from '../collaboration'
 import { createUuidV4 } from '../collaboration/random-uuid.js'
+import { resolveSpreadsheetProtectedRangeReadAccess } from './spreadsheet-permission-access.js'
 
 interface PermissionObject {
   createdBy?: string
@@ -63,6 +64,7 @@ export interface WeaveOfficeSpreadsheetAuthzOptions {
   currentUserId?: string
   documentRole: SpreadsheetPermissionMember['role']
   unitId: string
+  viewAllProtectedRanges?: boolean
 }
 
 function toUnitRole(role: SpreadsheetPermissionMember['role']): UnitRole {
@@ -520,24 +522,45 @@ export class WeaveOfficeSpreadsheetAuthzService implements IAuthzIoService {
   }
 
   private isActionAllowed(objectID: string, action: UnitAction): boolean {
-    const isOwner = this.options.canManage
-    if (action === UnitAction.Copy && this.options.allowCopy) {
-      return true
-    }
+    const canManage = this.options.canManage
 
     if (
       action === UnitAction.CreatePermissionObject ||
       action === UnitAction.ManageCollaborator ||
       action === UnitAction.Delete
     ) {
-      return isOwner
+      return canManage
     }
 
     const object = this.permissionObjects.get(objectID)
     if (!object) {
-      return action === UnitAction.View || this.options.documentRole !== 'viewer'
+      return (
+        action === UnitAction.View ||
+        (action === UnitAction.Copy && this.options.allowCopy === true) ||
+        this.options.documentRole !== 'viewer'
+      )
     }
 
+    const readAccess = resolveSpreadsheetProtectedRangeReadAccess({
+      allowCopy: this.options.allowCopy === true,
+      canManage,
+      currentUserId: this.options.currentUserId,
+      editSubjects: object.editSubjects,
+      viewAllProtectedRanges: this.options.viewAllProtectedRanges,
+      viewMode: object.viewMode,
+      viewSubjects: object.viewSubjects,
+    })
+    if (action === UnitAction.View) {
+      return readAccess.canView
+    }
+    if (action === UnitAction.Copy && this.options.allowCopy) {
+      return readAccess.canCopy
+    }
+    const strategy = object.strategies.find((item) => item.action === action)
+    if (strategy) {
+      if (strategy.role === UnitRole.Owner) return canManage
+      if (strategy.role === UnitRole.Reader) return true
+    }
     const currentUserId = this.options.currentUserId
     const canEditByRule = Boolean(
       currentUserId &&
@@ -546,31 +569,12 @@ export class WeaveOfficeSpreadsheetAuthzService implements IAuthzIoService {
             subject.type === 'user' && subject.id === currentUserId,
         ),
     )
-    const canViewByRule = Boolean(
-      currentUserId &&
-        object.viewSubjects.some(
-          (subject) =>
-            subject.type === 'user' && subject.id === currentUserId,
-        ),
-    )
-    if (action === UnitAction.View) {
-      return (
-        isOwner ||
-        canEditByRule ||
-        object.viewMode === 'allMembers' ||
-        (object.viewMode === 'specified' && canViewByRule)
-      )
-    }
-    const strategy = object.strategies.find((item) => item.action === action)
-    if (strategy) {
-      if (strategy.role === UnitRole.Owner) return isOwner
-      if (strategy.role === UnitRole.Reader) return true
-    }
     return (
-      isOwner ||
+      canManage ||
       (this.options.documentRole !== 'viewer' &&
         object.editState === 'designedUserCanEdit' &&
         canEditByRule)
     )
   }
+
 }

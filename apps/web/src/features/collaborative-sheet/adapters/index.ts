@@ -45,6 +45,11 @@ export {
   type WeaveOfficeSpreadsheetAuthzOptions,
 } from './weaveoffice-spreadsheet-authz.service'
 export {
+  resolveSpreadsheetProtectedRangeReadAccess,
+  type SpreadsheetProtectedRangeReadAccess,
+  type SpreadsheetProtectedRangeReadAccessOptions,
+} from './spreadsheet-permission-access'
+export {
   createUniverYjsRemoteApplyGuard,
   UniverYjsRemoteApplyGuard,
 } from './univer-yjs-remote-apply-guard'

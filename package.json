@@ -13,6 +13,7 @@
   },
   "type": "module",
   "scripts": {
+    "postinstall": "node scripts/patch-univer-context-menu.mjs",
     "dev": "vite --config apps/web/vite.config.ts",
     "dev:web": "vite --config apps/web/vite.config.ts",
     "dev:api": "node --env-file=.env --import tsx apps/api/src/main.ts",

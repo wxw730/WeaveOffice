@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 
 import type { ICollaborator, UnitRole } from '@univerjs/protocol'
+import type { CollaborativeSpreadsheetPermissionRule } from '@weaveoffice/shared'
 
+import { resolveSpreadsheetProtectedRangeReadAccess } from '../src/features/collaborative-sheet/adapters/spreadsheet-permission-access.js'
 import {
   reconcileSpreadsheetPermissionEditSelection,
   spreadsheetPermissionCollaboratorUserId,
@@ -66,6 +68,66 @@ assert.deepEqual(
   [],
 )
 
+const permissionRule: CollaborativeSpreadsheetPermissionRule = {
+  createdBy: 'owner',
+  description: 'version-preview-permission',
+  editState: 'designedUserCanEdit',
+  editSubjects: [{ id: 'range-editor', type: 'user' }],
+  nativeRuleId: 'native-rule',
+  permissionId: 'permission-object',
+  ranges: [
+    {
+      endColumnId: 'column-a',
+      endRowId: 'row-1',
+      startColumnId: 'column-a',
+      startRowId: 'row-1',
+    },
+  ],
+  strategies: [],
+  unitType: 'range',
+  viewMode: 'specified',
+  viewSubjects: [{ id: 'range-viewer', type: 'user' }],
+}
+
+function permissionResults(
+  userId: string,
+  viewAllProtectedRanges = false,
+): { canCopy: boolean; canView: boolean } {
+  return resolveSpreadsheetProtectedRangeReadAccess({
+    allowCopy: true,
+    canManage: false,
+    currentUserId: userId,
+    editSubjects: permissionRule.editSubjects,
+    viewAllProtectedRanges,
+    viewMode: permissionRule.viewMode,
+    viewSubjects: permissionRule.viewSubjects,
+  })
+}
+
+const hiddenUserPermissions = permissionResults('excluded-user')
+assert.deepEqual(hiddenUserPermissions, { canCopy: false, canView: false })
+
+const viewOnlyPermissions = permissionResults('range-viewer')
+assert.deepEqual(viewOnlyPermissions, { canCopy: true, canView: true })
+
+const editorPermissions = permissionResults('range-editor')
+assert.deepEqual(editorPermissions, { canCopy: true, canView: true })
+
+const ownerPreviewPermissions = permissionResults('owner', true)
+assert.deepEqual(ownerPreviewPermissions, { canCopy: true, canView: true })
+
+assert.deepEqual(
+  resolveSpreadsheetProtectedRangeReadAccess({
+    allowCopy: false,
+    canManage: false,
+    currentUserId: 'range-viewer',
+    editSubjects: permissionRule.editSubjects,
+    viewMode: permissionRule.viewMode,
+    viewSubjects: permissionRule.viewSubjects,
+  }),
+  { canCopy: false, canView: true },
+)
+
 console.log(
-  'Spreadsheet permission selection verification passed: edit/view lists remain mutually exclusive and removed editors retain view access under specified-view mode.',
+  'Spreadsheet permission verification passed: edit/view lists remain mutually exclusive, and version-preview view/copy access follows the saved rule without enabling edits.',
 )

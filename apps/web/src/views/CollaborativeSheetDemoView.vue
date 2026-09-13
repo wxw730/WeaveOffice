@@ -179,6 +179,7 @@ const handleExport = async (): Promise<void> => {
         :get-snapshot="() => spreadsheet?.createVersionSnapshot() ?? null"
         :role="documentRole"
         :share-token="shareToken"
+        :user="currentUser ? { id: currentUser.id, name: currentUser.displayName } : undefined"
         @restored="reloadRestoredRoom"
       />
       <el-button

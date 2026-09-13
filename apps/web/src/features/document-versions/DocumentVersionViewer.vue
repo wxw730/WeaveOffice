@@ -13,12 +13,16 @@ import {
   type StandaloneDocumentSession,
 } from '../collaborative-document/services/create-standalone-document'
 import '../collaborative-document/styles/univer-document.css'
+import type { DocumentMemberRole } from '../auth'
+import type { CollaborationUserIdentity } from '../collaborative-sheet/collaboration'
 
 const props = defineProps<{
   documentId: string
   documentTitle: string
+  role: DocumentMemberRole
   shareToken?: string
   snapshot: Uint8Array
+  user?: CollaborationUserIdentity
 }>()
 
 const container = ref<HTMLDivElement | null>(null)

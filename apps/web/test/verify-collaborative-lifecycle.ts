@@ -112,6 +112,7 @@ function createFakeSpreadsheetSession(events: string[]): StandaloneSpreadsheetSe
       getMergedRanges: () => [],
       getPermissionRules: () => [],
       getCellEditable: () => true,
+      getCellViewable: () => true,
       getNote: () => null,
       getCollaborativeNote: () => null,
       getFloatingImages: () => [],

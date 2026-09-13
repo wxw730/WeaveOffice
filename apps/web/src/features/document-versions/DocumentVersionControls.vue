@@ -36,6 +36,7 @@ import 'element-plus/es/components/timeline-item/style/css'
 
 import { toErrorPresentation } from '../../lib/api-client'
 import type { DocumentMemberRole } from '../auth'
+import type { CollaborationUserIdentity } from '../collaborative-sheet/collaboration'
 import {
   createDocumentVersion,
   deleteDocumentVersion,
@@ -59,6 +60,7 @@ const props = defineProps<{
   getSnapshot: () => Uint8Array | null | Promise<Uint8Array | null>
   role: DocumentMemberRole
   shareToken?: string
+  user?: CollaborationUserIdentity
 }>()
 
 const emit = defineEmits<{
@@ -332,8 +334,10 @@ onBeforeUnmount(() =>
       :key="previewVersion?.id"
       :document-id="documentId"
       :document-title="documentTitle"
+      :role="role"
       :share-token="shareToken"
       :snapshot="previewSnapshot"
+      :user="user"
     />
   </el-dialog>
 </template>

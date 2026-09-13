@@ -12,11 +12,15 @@ import {
   type StandaloneSpreadsheetSession,
 } from '../collaborative-sheet/services/create-standalone-spreadsheet'
 import '../collaborative-sheet/styles/univer.css'
+import type { DocumentMemberRole } from '../auth'
+import type { CollaborationUserIdentity } from '../collaborative-sheet/collaboration'
 
 const props = defineProps<{
   documentId: string
+  role: DocumentMemberRole
   shareToken?: string
   snapshot: Uint8Array
+  user?: CollaborationUserIdentity
 }>()
 
 const container = ref<HTMLDivElement | null>(null)
@@ -36,6 +40,7 @@ onMounted(async () => {
       workbook.toWorkbookData(),
       {
         allowCopyInReadOnly: true,
+        canManagePermissions: false,
         collaborativeWorkbook: workbook,
         documentId: props.documentId,
         imageStorage: {
@@ -43,8 +48,13 @@ onMounted(async () => {
           shareToken: props.shareToken,
         },
         readOnly: true,
+        user: props.user,
+        viewAllProtectedRanges: props.role === 'owner',
       },
     )
+    if (import.meta.env.VITE_ENABLE_E2E_DRIVER === 'true') {
+      window.__SPREADSHEET_VERSION_PREVIEW_E2E__ = session.testDriver
+    }
   } catch (reason) {
     console.error('Failed to render spreadsheet version.', reason)
     error.value = true
@@ -52,6 +62,12 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  if (
+    session &&
+    window.__SPREADSHEET_VERSION_PREVIEW_E2E__ === session.testDriver
+  ) {
+    delete window.__SPREADSHEET_VERSION_PREVIEW_E2E__
+  }
   session?.dispose()
   session = null
   workbook?.destroy()

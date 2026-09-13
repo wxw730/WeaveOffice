@@ -203,6 +203,7 @@ export interface StandaloneSpreadsheetTestDriver {
   getMergedRanges(sheetId: string): SpreadsheetRangeSnapshot[]
   getPermissionRules(): import('../adapters').SpreadsheetPermissionRuleSnapshot[]
   getCellEditable(sheetId: string, row: number, column: number): boolean
+  getCellViewable(sheetId: string, row: number, column: number): boolean
   getNote(
     sheetId: string,
     row: number,
@@ -353,6 +354,7 @@ export interface StandaloneSpreadsheetOptions {
   readOnly?: boolean
   signal?: AbortSignal
   user?: CollaborationUserIdentity
+  viewAllProtectedRanges?: boolean
 }
 
 export async function createStandaloneSpreadsheet(
@@ -390,6 +392,7 @@ export async function createStandaloneSpreadsheet(
     currentUserId: options.user?.id,
     documentRole,
     unitId: workbookData.id,
+    viewAllProtectedRanges: options.viewAllProtectedRanges,
   })
   if (options.user) {
     authzService.setKnownMembers([
@@ -933,6 +936,11 @@ export async function createStandaloneSpreadsheet(
       return getSheet(sheetId)
         .getWorksheetPermission()
         .canEditCell(row, column)
+    },
+    getCellViewable(sheetId, row, column) {
+      return getSheet(sheetId)
+        .getWorksheetPermission()
+        .canViewCell(row, column)
     },
     getNote(sheetId, row, column) {
       const note = getSheet(sheetId).getRange(row, column).getNote()
