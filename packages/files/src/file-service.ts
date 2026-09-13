@@ -8,6 +8,7 @@ import type {
 } from './file-metadata-service.js'
 
 export const FILE_UPLOAD_CONTENT_TYPES = [
+  'application/vnd.weaveoffice.yjs-update',
   'image/png',
   'image/jpeg',
   'image/bmp',
@@ -24,9 +25,10 @@ export const FILE_UPLOAD_CONTENT_TYPES = [
 export const MAX_IMAGE_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024
 export const MAX_ATTACHMENT_UPLOAD_SIZE_BYTES = 25 * 1024 * 1024
 export const MAX_FILE_UPLOAD_SIZE_BYTES = MAX_ATTACHMENT_UPLOAD_SIZE_BYTES
+export const MAX_ARCHIVE_UPLOAD_SIZE_BYTES = 100 * 1024 * 1024
 
 export type FileUploadPurpose = 'image' | 'attachment'
-export type FileStoragePurpose = FileUploadPurpose | 'import'
+export type FileStoragePurpose = FileUploadPurpose | 'archive' | 'import'
 
 export type FileServiceErrorCode =
   | 'FILE_CONTENT_EMPTY'
@@ -63,6 +65,7 @@ export interface DownloadedFile {
 
 export interface FileService {
   download(fileId: string, documentId: string): Promise<DownloadedFile>
+  remove(fileId: string, documentId: string): Promise<void>
   upload(input: UploadFileInput): Promise<UploadedFile>
 }
 
@@ -73,6 +76,7 @@ interface CreateFileServiceOptions {
 }
 
 const CONTENT_TYPE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
+  'application/vnd.weaveoffice.yjs-update': ['yjs'],
   'application/pdf': ['pdf'],
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['xlsx'],
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['docx'],
@@ -99,7 +103,6 @@ function normalizeFileName(value: string): { extension: string; name: string } {
   ) {
     throw new FileServiceError('FILE_NAME_INVALID', '文件名格式不正确。')
   }
-
   const extension = name.includes('.')
     ? name.slice(name.lastIndexOf('.') + 1).toLowerCase()
     : ''
@@ -182,6 +185,15 @@ function validateUpload(input: UploadFileInput): {
       '原始导入文件只能使用 XLSX 或 DOCX 格式。',
     )
   }
+  if (
+    input.purpose === 'archive' &&
+    contentType !== 'application/vnd.weaveoffice.yjs-update'
+  ) {
+    throw new FileServiceError(
+      'FILE_CONTENT_TYPE_UNSUPPORTED',
+      '版本存档只能使用 Yjs 快照格式。',
+    )
+  }
 
   const { extension, name: originalName } = normalizeFileName(input.originalName)
   if (!allowedExtensions.includes(extension)) {
@@ -197,14 +209,19 @@ function validateUpload(input: UploadFileInput): {
   const sizeLimit =
     input.purpose === 'image'
       ? MAX_IMAGE_UPLOAD_SIZE_BYTES
-      : MAX_ATTACHMENT_UPLOAD_SIZE_BYTES
+      : input.purpose === 'archive'
+        ? MAX_ARCHIVE_UPLOAD_SIZE_BYTES
+        : MAX_ATTACHMENT_UPLOAD_SIZE_BYTES
   if (input.body.byteLength > sizeLimit) {
     throw new FileServiceError(
       'FILE_TOO_LARGE',
       `文件不能超过 ${sizeLimit / 1024 / 1024} MB。`,
     )
   }
-  if (!hasValidSignature(contentType, input.body)) {
+  if (
+    contentType !== 'application/vnd.weaveoffice.yjs-update' &&
+    !hasValidSignature(contentType, input.body)
+  ) {
     throw new FileServiceError(
       'FILE_CONTENT_INVALID',
       '文件内容与声明的类型不匹配，或文件已经损坏。',
@@ -263,6 +280,29 @@ export function createFileService(options: CreateFileServiceOptions): FileServic
         throw new FileServiceError(
           'FILE_CONTENT_UNAVAILABLE',
           '文件内容暂时无法读取，请稍后重试。',
+          { cause: error },
+        )
+      }
+    },
+
+    async remove(fileId, documentId) {
+      const file = await metadata.findById(fileId)
+      if (
+        !file ||
+        file.status === 'deleted' ||
+        file.documentId !== documentId ||
+        file.bucket !== bucket
+      ) {
+        throw new FileServiceError('FILE_NOT_FOUND', '文件不存在或已被删除。')
+      }
+
+      await metadata.markDeleted(fileId)
+      try {
+        await storage.deleteObject(file.objectKey)
+      } catch (error) {
+        throw new FileServiceError(
+          'FILE_CONTENT_UNAVAILABLE',
+          '文件已经标记删除，但对象存储清理暂时失败。',
           { cause: error },
         )
       }

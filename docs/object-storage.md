@@ -1,18 +1,20 @@
 # WeaveOffice 对象存储设计
 
-最后更新：2026-09-10
+最后更新：2026-09-12
 
 ## 1. 当前范围
 
 对象存储阶段采用 S3 兼容协议：本地使用 MinIO，生产可以切换到兼容 S3 API 的云服务。首轮已经
 完成统一存储接口、MinIO/S3 适配器、MySQL 文件元数据、受保护的上传下载 API 和 API 就绪检查；
-首页 XLSX/DOCX 导入的原始文件，以及表格和 Word 编辑器中新插入的图片已经接入；普通附件与
-导出文件尚未切换。旧文档里的 Base64 图片仍可继续显示、协同和导出，不要求迁移历史数据。
+首页 XLSX/DOCX 导入的原始文件、表格和 Word 编辑器中新插入的图片，以及用户手动保存的文档
+版本已经接入；普通附件与导出文件尚未切换。旧文档里的 Base64 图片仍可继续显示、协同和导出，
+不要求迁移历史数据。
 
 代码边界：
 
 - `packages/object-storage`：只负责对象的健康检查、上传、读取元数据、下载和删除，不负责用户权限。
-- `packages/files`：只负责 `uploaded_files` 元数据生命周期，不直接调用 S3。
+- `packages/files`：组合文件元数据与对象存储，负责文件校验、对象键和上传下载生命周期。
+- `packages/document-versions`：负责不可变版本元数据以及版本正文的保存、读取和删除。
 - `apps/api`：组合鉴权、文件应用服务和对象存储，对外提供受保护的文件接口。
 - `apps/worker`：后续处理导入导出、缩略图、孤儿清理等异步任务。
 
@@ -111,6 +113,11 @@ Word 的剪贴板服务还需要单独注册 `onBeforePasteImage` 钩子，将 C
 字节后写入 OOXML；旧 Base64 图片继续走原有导出逻辑。XLSX 导出同时保留图片所在工作表、位置
 和显示尺寸；当前 ExcelJS 导出链路不保留图片旋转角度，对这类图片会返回非阻断警告。
 
+用户手动保存的表格或 Word 版本使用 `purpose=archive`，以完整 Yjs Update 作为不可变对象正文，
+最大 100 MB；MySQL `document_versions` 只保存版本元数据和 fileId。版本列表不读取对象正文，只有
+预览或切换指定版本时才按当前文档权限下载。删除版本时同步软删除版本和文件元数据并清理对象；
+失败记录后续由 Worker 清理。详细切换流程见 `docs/document-versioning.md`。
+
 ## 6. 本地验证
 
 创建私有 bucket 并配置 `.env` 后执行：
@@ -121,6 +128,7 @@ npm run verify:database
 npm run verify:object-storage
 npm run verify:files
 npm run verify:files:integration
+npm run verify:document-versions
 ```
 
 对象存储验证会在 `verification/` 前缀上传一个临时文本对象，依次检查元数据和正文，最后删除该

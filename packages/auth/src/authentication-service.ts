@@ -16,6 +16,7 @@ export interface AuthenticationGrant {
 
 export interface DocumentAccess {
   document: {
+    collaborationGeneration: number
     id: string
     title: string
     type: DocumentType

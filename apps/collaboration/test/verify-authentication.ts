@@ -57,7 +57,9 @@ function createClient(
     {
       WebSocketPolyfill: createAuthenticatedWebSocketPolyfill(token),
       disableBc: true,
-      params: shareToken ? { shareToken } : {},
+      params: shareToken
+        ? { generation: '1', shareToken }
+        : { generation: '1' },
     },
   )
 
@@ -254,6 +256,11 @@ async function verify(): Promise<void> {
     const roomUrl = `${serverUrl}/${createCollaborationRoomName(collaborationKey)}`
     assert.equal(await expectRejectedUpgrade(roomUrl), 403)
     assert.equal(await expectRejectedUpgrade(roomUrl, outsider.token), 403)
+    assert.equal(await expectRejectedUpgrade(roomUrl, ownerLogin.token), 409)
+    assert.equal(
+      await expectRejectedUpgrade(`${roomUrl}?generation=2`, ownerLogin.token),
+      409,
+    )
 
     const ownerClient = createClient(serverUrl, collaborationKey, ownerLogin.token)
     clients.add(ownerClient)

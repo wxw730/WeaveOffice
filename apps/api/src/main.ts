@@ -9,6 +9,7 @@ import {
 import { createMySqlDocumentService } from '@weaveoffice/documents'
 import { createDocumentExporter } from '@weaveoffice/document-export'
 import { createDocxImporter } from '@weaveoffice/document-import'
+import { createMySqlDocumentVersionService } from '@weaveoffice/document-versions'
 import {
   createFileService,
   createMySqlUploadedFileMetadataService,
@@ -22,6 +23,7 @@ import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import { createSpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
 
 import { readApiServerRuntimeConfig } from './config.js'
+import { createCollaborationDocumentRestorer } from './collaboration-admin-client.js'
 import { createApiServer } from './routes/index.js'
 
 async function startFromCommandLine(): Promise<void> {
@@ -49,6 +51,15 @@ async function startFromCommandLine(): Promise<void> {
   })
   const documentExporter = createDocumentExporter(exportPersistence)
   const spreadsheetExporter = createSpreadsheetExporter(exportPersistence)
+  const versions = files
+    ? createMySqlDocumentVersionService(database, files)
+    : undefined
+  const versionRestorer = versions
+    ? createCollaborationDocumentRestorer({
+        baseUrl: config.collaborationInternalUrl,
+        token: config.collaborationInternalToken,
+      })
+    : undefined
   const server = createApiServer({
     authentication,
     database,
@@ -60,6 +71,8 @@ async function startFromCommandLine(): Promise<void> {
     shares,
     spreadsheetImporter,
     spreadsheetExporter,
+    versionRestorer,
+    versions,
     logger: true,
     secureCookies: config.secureCookies,
   })

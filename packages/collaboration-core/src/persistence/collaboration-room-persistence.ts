@@ -24,6 +24,7 @@ export type CollaborationPersistenceOperation =
   | 'load'
   | 'save'
   | 'compact'
+  | 'replace'
   | 'close'
 
 export interface CollaborationPersistenceHealth {
@@ -40,6 +41,11 @@ export interface CollaborationRoomPersistence {
   prepare(roomName: string, document: WSSharedDoc): Promise<void>
   release(roomName: string, document: WSSharedDoc): Promise<boolean>
   getHealth(): CollaborationPersistenceHealth
+  replace(
+    roomName: string,
+    document: WSSharedDoc | undefined,
+    snapshot: Uint8Array,
+  ): Promise<number>
   close(): Promise<void>
 }
 
@@ -216,6 +222,41 @@ export function createCollaborationRoomPersistence(
         lastFailedOperation,
         compactionCount,
         compactionThreshold,
+      }
+    },
+
+    async replace(roomName, document, snapshot) {
+      if (closed) {
+        throw new Error('Collaboration room persistence is already closed.')
+      }
+      const state = roomStates.get(roomName)
+      if (state && state.document !== document) {
+        throw new Error(`Room ${roomName} is bound to another Y.Doc.`)
+      }
+
+      if (state) {
+        await state.initialization
+        await waitForPersistenceQueue(state)
+        if (state.lastPersistenceError !== null) {
+          throw state.lastPersistenceError
+        }
+        state.document.off('update', state.updateListener)
+      }
+
+      const documentId = parseCollaborationRoomName(roomName)
+      if (!documentId) {
+        if (state) state.document.on('update', state.updateListener)
+        throw new TypeError(`Invalid collaboration room name: ${roomName}`)
+      }
+
+      try {
+        const generation = await persistence.replace(documentId, snapshot)
+        if (state) roomStates.delete(roomName)
+        return generation
+      } catch (error) {
+        recordFailure('replace')
+        if (state) state.document.on('update', state.updateListener)
+        throw error
       }
     },
 

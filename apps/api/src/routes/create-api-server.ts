@@ -2,14 +2,17 @@ import type { AuthenticationService } from '@weaveoffice/auth'
 import type { DocumentService } from '@weaveoffice/documents'
 import type { DocumentExporter } from '@weaveoffice/document-export'
 import type { DocumentImporter } from '@weaveoffice/document-import'
+import type { DocumentVersionService } from '@weaveoffice/document-versions'
 import type { FileService } from '@weaveoffice/files'
 import type { ObjectStorage } from '@weaveoffice/object-storage'
 import type { DocumentShareService } from '@weaveoffice/sharing'
 import type { SpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import type { SpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
+import type { CollaborationDocumentRestorer } from '../collaboration-admin-client.js'
 import { createExpressApiServer, type ApiServer } from './api-server.js'
 import { registerAuthRoutes } from './auth-routes.js'
 import { registerDocumentRoutes } from './document-routes.js'
+import { registerDocumentVersionRoutes } from './document-version-routes.js'
 import { registerExportRoutes } from './export-routes.js'
 import { registerFileRoutes } from './file-routes.js'
 import { registerImportRoutes } from './import-routes.js'
@@ -75,6 +78,8 @@ export interface CreateApiServerOptions {
   shares?: DocumentShareService
   spreadsheetImporter?: SpreadsheetImporter
   spreadsheetExporter?: SpreadsheetExporter
+  versionRestorer?: CollaborationDocumentRestorer
+  versions?: DocumentVersionService
   logger?: boolean
   secureCookies?: boolean
 }
@@ -177,6 +182,14 @@ export function createApiServer(
       registerShareRoutes(server, {
         authentication: options.authentication,
         shares: options.shares,
+      })
+    }
+
+    if (options.versions && options.versionRestorer) {
+      registerDocumentVersionRoutes(server, {
+        authentication: options.authentication,
+        restorer: options.versionRestorer,
+        versions: options.versions,
       })
     }
 

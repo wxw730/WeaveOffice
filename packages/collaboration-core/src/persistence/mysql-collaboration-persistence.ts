@@ -10,6 +10,7 @@ import {
 } from './collaboration-persistence.js'
 
 interface DocumentRow {
+  generation: number | string
   id: string
   sequence: number | string
 }
@@ -38,6 +39,14 @@ function parseSequence(value: number | string): number {
   return sequence
 }
 
+function parseGeneration(value: number | string): number {
+  const generation = Number(value)
+  if (!Number.isSafeInteger(generation) || generation < 1) {
+    throw new Error(`Invalid collaboration generation stored in MySQL: ${value}`)
+  }
+  return generation
+}
+
 async function rollbackQuietly(connection: DatabaseConnection): Promise<void> {
   try {
     await connection.rollback()
@@ -63,7 +72,8 @@ export function createMySqlCollaborationPersistence(
     documentId: string,
   ): Promise<DocumentRow> => {
     const rows = await connection.queryRows<DocumentRow>(
-      `select id, collaboration_sequence as sequence
+      `select id, collaboration_sequence as sequence,
+              collaboration_generation as generation
        from documents
        where collaboration_key = ?
        for update`,
@@ -89,7 +99,8 @@ export function createMySqlCollaborationPersistence(
         )
         await connection.beginTransaction()
         const documentRows = await connection.queryRows<DocumentRow>(
-          `select id, collaboration_sequence as sequence
+          `select id, collaboration_sequence as sequence,
+                  collaboration_generation as generation
            from documents
            where collaboration_key = ?`,
           [documentId],
@@ -246,6 +257,64 @@ export function createMySqlCollaborationPersistence(
           [document.id, currentSequence],
         )
         await connection.commit()
+      } catch (error) {
+        await rollbackQuietly(connection)
+        throw error
+      } finally {
+        connection.release()
+      }
+    },
+
+    async replace(documentId, snapshot) {
+      assertOpen()
+      const snapshotDocument = new Y.Doc()
+      try {
+        Y.applyUpdate(snapshotDocument, snapshot)
+      } catch (error) {
+        snapshotDocument.destroy()
+        throw new TypeError('Replacement collaboration snapshot is invalid.', {
+          cause: error,
+        })
+      }
+
+      const encodedSnapshot = Y.encodeStateAsUpdate(snapshotDocument)
+      const stateVector = Y.encodeStateVector(snapshotDocument)
+      snapshotDocument.destroy()
+      const connection = await database.getConnection()
+
+      try {
+        await connection.beginTransaction()
+        const document = await findLockedDocument(connection, documentId)
+        const sequence = parseSequence(document.sequence) + 1
+        const generation = parseGeneration(document.generation) + 1
+        await connection.execute(
+          `update documents
+           set collaboration_sequence = ?, collaboration_generation = ?,
+               updated_at = utc_timestamp(3)
+           where id = ?`,
+          [sequence, generation, document.id],
+        )
+        await connection.execute(
+          'delete from yjs_document_updates where document_id = ?',
+          [document.id],
+        )
+        await connection.execute(
+          'delete from yjs_document_snapshots where document_id = ?',
+          [document.id],
+        )
+        await connection.execute(
+          `insert into yjs_document_snapshots
+             (document_id, sequence, snapshot, state_vector)
+           values (?, ?, ?, ?)`,
+          [
+            document.id,
+            sequence,
+            Buffer.from(encodedSnapshot),
+            Buffer.from(stateVector),
+          ],
+        )
+        await connection.commit()
+        return generation
       } catch (error) {
         await rollbackQuietly(connection)
         throw error

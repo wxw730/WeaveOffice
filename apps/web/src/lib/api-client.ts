@@ -83,6 +83,26 @@ const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
     title: '未找到用户',
     message: '未找到该邮箱对应的注册用户，请确认对方已经注册。',
   },
+  DOCUMENT_VERSION_CREATE_DENIED: {
+    title: '保存版本失败',
+    message: '只有拥有编辑权限的用户可以保存文档版本。',
+  },
+  DOCUMENT_VERSION_DELETE_DENIED: {
+    title: '删除版本失败',
+    message: '只有文档所有者可以删除文档版本。',
+  },
+  DOCUMENT_VERSION_NOT_FOUND: {
+    title: '版本不存在',
+    message: '该文档版本不存在或已被删除，请刷新版本列表。',
+  },
+  DOCUMENT_VERSION_RESTORE_DENIED: {
+    title: '切换版本失败',
+    message: '只有文档所有者可以切换文档版本。',
+  },
+  DOCUMENT_VERSION_SNAPSHOT_INVALID: {
+    title: '版本内容无效',
+    message: '该版本内容无效或与当前文档类型不匹配。',
+  },
   EMAIL_ALREADY_REGISTERED: {
     title: '该邮箱已注册',
     message: '请直接登录或更换邮箱后重试。',

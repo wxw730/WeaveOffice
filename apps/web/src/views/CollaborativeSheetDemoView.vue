@@ -7,15 +7,18 @@ import 'element-plus/es/components/base/style/css'
 import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/message/style/css'
 
-import { currentUser, logout } from '../features/auth'
+import RoomIdleExitDialog from '../components/RoomIdleExitDialog.vue'
+import { currentUser, type DocumentMemberRole } from '../features/auth'
 import type { CollaborationAwarenessSnapshot } from '../features/collaborative-sheet/collaboration'
 import CollaborationPresenceBar from '../features/collaborative-sheet/components/CollaborationPresenceBar.vue'
 import SpreadsheetLoadingState from '../features/collaborative-sheet/components/SpreadsheetLoadingState.vue'
 import { exportXlsxDocument } from '../features/documents'
+import DocumentVersionControls from '../features/document-versions/DocumentVersionControls.vue'
 import {
   toErrorPresentation,
 } from '../lib/api-client'
 import { useErrorMessage } from '../lib/error-message'
+import { useRoomIdleTimeout } from '../lib/room-idle-timeout'
 
 const route = useRoute()
 const router = useRouter()
@@ -32,6 +35,13 @@ const documentTitle = ref('')
 const exporting = ref(false)
 const errorMessage = useErrorMessage()
 const readOnly = ref(false)
+const documentRole = ref<DocumentMemberRole>('viewer')
+const spreadsheet = ref<{
+  createVersionSnapshot(): Promise<Uint8Array | null>
+} | null>(null)
+const roomActive = ref(true)
+const roomIdleDialogVisible = ref(false)
+const roomSessionVersion = ref(0)
 const awarenessSnapshot = ref<CollaborationAwarenessSnapshot>({
   connections: [],
   connectionStatus: 'connecting',
@@ -46,21 +56,57 @@ const shareToken = computed(() => {
   return typeof value === 'string' ? value : undefined
 })
 
+const resetAwareness = (
+  connectionStatus: CollaborationAwarenessSnapshot['connectionStatus'],
+): void => {
+  awarenessSnapshot.value = {
+    connections: [],
+    connectionStatus,
+    users: [],
+  }
+}
+
+const handleRoomIdleTimeout = (): void => {
+  roomActive.value = false
+  roomIdleDialogVisible.value = true
+  resetAwareness('disconnected')
+}
+
+const roomIdleTimeout = useRoomIdleTimeout({
+  onTimeout: handleRoomIdleTimeout,
+})
+
+const handleRoomReenter = (): void => {
+  roomIdleDialogVisible.value = false
+  roomSessionVersion.value += 1
+  roomActive.value = true
+  resetAwareness('connecting')
+  roomIdleTimeout.restart()
+}
+
+const handleRoomExit = async (): Promise<void> => {
+  roomIdleTimeout.stop()
+  roomIdleDialogVisible.value = false
+  await router.push('/')
+}
+
+const reloadRestoredRoom = (): void => {
+  roomSessionVersion.value += 1
+  roomActive.value = true
+  resetAwareness('connecting')
+  roomIdleTimeout.restart()
+}
+
 watch(documentId, () => {
   documentTitle.value = ''
   errorMessage.close()
   readOnly.value = false
-  awarenessSnapshot.value = {
-    connections: [],
-    connectionStatus: 'connecting',
-    users: [],
-  }
+  roomIdleDialogVisible.value = false
+  roomSessionVersion.value += 1
+  roomActive.value = true
+  resetAwareness('connecting')
+  roomIdleTimeout.restart()
 })
-
-const handleLogout = async (): Promise<void> => {
-  await logout()
-  await router.replace('/login')
-}
 
 const handleDocumentTypeMismatch = async (): Promise<void> => {
   await router.replace({
@@ -125,6 +171,16 @@ const handleExport = async (): Promise<void> => {
         :snapshot="awarenessSnapshot"
       />
       <span class="sheet-page__user">{{ currentUser?.displayName }}</span>
+      <DocumentVersionControls
+        v-if="documentTitle"
+        :document-id="documentId"
+        :document-title="documentTitle"
+        document-type="spreadsheet"
+        :get-snapshot="() => spreadsheet?.createVersionSnapshot() ?? null"
+        :role="documentRole"
+        :share-token="shareToken"
+        @restored="reloadRestoredRoom"
+      />
       <el-button
         type="primary"
         size="small"
@@ -134,7 +190,6 @@ const handleExport = async (): Promise<void> => {
       >
         {{ exporting ? '导出中…' : '导出 XLSX' }}
       </el-button>
-      <el-button size="small" @click="handleLogout">退出</el-button>
     </header>
 
     <CollaborationPresenceBar
@@ -144,7 +199,9 @@ const handleExport = async (): Promise<void> => {
     />
 
     <StandaloneSpreadsheet
-      :key="`${documentId}:${shareToken ?? ''}`"
+      v-if="roomActive"
+      ref="spreadsheet"
+      :key="`${documentId}:${shareToken ?? ''}:${roomSessionVersion}`"
       class="sheet-page__spreadsheet"
       :document-id="documentId"
       :share-token="shareToken"
@@ -152,6 +209,14 @@ const handleExport = async (): Promise<void> => {
       @document-title-change="documentTitle = $event"
       @document-type-mismatch="handleDocumentTypeMismatch"
       @read-only-change="readOnly = $event"
+      @role-change="documentRole = $event"
+      @document-replaced="reloadRestoredRoom"
+    />
+
+    <RoomIdleExitDialog
+      :visible="roomIdleDialogVisible"
+      @exit="handleRoomExit"
+      @reenter="handleRoomReenter"
     />
   </main>
 </template>

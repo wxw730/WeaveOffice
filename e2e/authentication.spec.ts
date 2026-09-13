@@ -86,6 +86,35 @@ test('login cookie protects the document route and authenticates WebSocket acces
     'WeaveOffice Demo',
   )
 
+  await page
+    .locator('.sheet-page__header')
+    .getByRole('button', { name: '保存', exact: true })
+    .click()
+  await expect(page.locator('.el-message--success')).toContainText(
+    '当前内容已保存为新版本',
+  )
+  await page
+    .locator('.sheet-page__header')
+    .getByRole('button', { name: '查看版本', exact: true })
+    .click()
+  const spreadsheetVersionDrawer = page.getByRole('dialog', {
+    name: '文档版本',
+    exact: true,
+  })
+  const newestSpreadsheetVersion = spreadsheetVersionDrawer
+    .locator('.el-timeline-item')
+    .first()
+  await expect(newestSpreadsheetVersion).toContainText('Local Developer')
+  await newestSpreadsheetVersion
+    .getByRole('button', { name: '删除', exact: true })
+    .click()
+  await page
+    .getByRole('dialog', { name: '删除文档版本' })
+    .getByRole('button', { name: '确定删除', exact: true })
+    .click()
+  await expect(newestSpreadsheetVersion).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
   const secondPage = await context.newPage()
   const thirdPage = await context.newPage()
   await Promise.all([
@@ -306,6 +335,34 @@ test('login cookie protects the document route and authenticates WebSocket acces
     '1 人在线',
   )
 
+  await secondDocumentPage.evaluate(() => {
+    window.dispatchEvent(
+      new Event('weaveoffice:test-room-idle-timeout'),
+    )
+  })
+  const documentIdleDialog = secondDocumentPage.getByRole('dialog', {
+    name: '已自动退出协作',
+  })
+  await expect(documentIdleDialog).toContainText(
+    '您已长时间未操作，已自动退出。',
+  )
+  await expect
+    .poll(() =>
+      secondDocumentPage.evaluate(
+        () => window.__COLLABORATIVE_DOCUMENT_E2E__ !== undefined,
+      ),
+    )
+    .toBe(false)
+  await documentIdleDialog
+    .getByRole('button', { name: '重新进入', exact: true })
+    .click()
+  await expect(
+    secondDocumentPage.getByTestId('collaboration-connection'),
+  ).toHaveAttribute('data-status', 'connected')
+  await secondDocumentPage.waitForFunction(() =>
+    Boolean(window.__COLLABORATIVE_DOCUMENT_E2E__),
+  )
+
   await page.evaluate(() =>
     window.__COLLABORATIVE_DOCUMENT_E2E__?.appendText('窗口一'),
   )
@@ -343,6 +400,82 @@ test('login cookie protects the document route and authenticates WebSocket acces
       ),
     )
     .toBe('窗口一窗口二\r\n')
+
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect(page.locator('.el-message--success')).toContainText(
+    '当前内容已保存为新版本',
+  )
+  await secondDocumentPage.evaluate(() =>
+    window.__COLLABORATIVE_DOCUMENT_E2E__?.appendText('版本外内容'),
+  )
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__COLLABORATIVE_DOCUMENT_E2E__?.getDataStream() ?? '',
+      ),
+    )
+    .toBe('窗口一窗口二版本外内容\r\n')
+
+  await page
+    .locator('.document-page__header')
+    .getByRole('button', { name: '查看版本', exact: true })
+    .click()
+  const versionDrawer = page.getByRole('dialog', {
+    name: '文档版本',
+    exact: true,
+  })
+  await expect(versionDrawer).toContainText('Local Developer')
+  await versionDrawer.getByRole('button', { name: '查看', exact: true }).click()
+  const versionPreview = page.getByRole('dialog', { name: /版本预览/ })
+  await expect(versionPreview.locator('.version-viewer')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(versionPreview).toHaveCount(0)
+
+  await versionDrawer
+    .getByRole('button', { name: '切换到此版本', exact: true })
+    .click()
+  await page
+    .getByRole('dialog', { name: '切换文档版本' })
+    .getByRole('button', { name: '确定切换', exact: true })
+    .click()
+  await expect(page.getByTestId('collaboration-connection')).toHaveAttribute(
+    'data-status',
+    'connected',
+  )
+  await expect(
+    secondDocumentPage.getByTestId('collaboration-connection'),
+  ).toHaveAttribute('data-status', 'connected')
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__COLLABORATIVE_DOCUMENT_E2E__?.getDataStream() ?? '',
+      ),
+    )
+    .toBe('窗口一窗口二\r\n')
+  await expect
+    .poll(() =>
+      secondDocumentPage.evaluate(
+        () => window.__COLLABORATIVE_DOCUMENT_E2E__?.getDataStream() ?? '',
+      ),
+    )
+    .toBe('窗口一窗口二\r\n')
+
+  await page
+    .locator('.document-page__header')
+    .getByRole('button', { name: '查看版本', exact: true })
+    .click()
+  const restoredVersionDrawer = page.getByRole('dialog', {
+    name: '文档版本',
+    exact: true,
+  })
+  await restoredVersionDrawer
+    .getByRole('button', { name: '删除', exact: true })
+    .click()
+  await page
+    .getByRole('dialog', { name: '删除文档版本' })
+    .getByRole('button', { name: '确定删除', exact: true })
+    .click()
+  await expect(restoredVersionDrawer).toContainText('暂无已保存版本')
   await secondDocumentPage.close()
 
   await page.reload()
@@ -935,6 +1068,16 @@ test('login cookie protects the document route and authenticates WebSocket acces
     await expect(memberPage.locator('.sheet-page__document')).toHaveText(
       lifecycleTitle,
     )
+    await expect(
+      memberPage
+        .locator('.sheet-page__header')
+        .getByRole('button', { name: '保存', exact: true }),
+    ).toHaveCount(0)
+    await expect(
+      memberPage
+        .locator('.sheet-page__header')
+        .getByRole('button', { name: '查看版本', exact: true }),
+    ).toBeVisible()
     const connectionStatus = memberPage.getByTestId(
       'collaboration-connection',
     )

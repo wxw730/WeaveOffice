@@ -27,6 +27,7 @@ export interface CollaborativeSpreadsheetLifecycleFactories {
 export interface CreateCollaborativeSpreadsheetLifecycleOptions {
   container: HTMLElement
   documentId: string
+  collaborationGeneration?: number
   initialWorkbookData: IWorkbookData
   factories: CollaborativeSpreadsheetLifecycleFactories
   onAwarenessChange(snapshot: CollaborationAwarenessSnapshot): void
@@ -36,6 +37,8 @@ export interface CreateCollaborativeSpreadsheetLifecycleOptions {
   onPerformanceMilestone?(
     milestone: CollaborativeSpreadsheetLifecyclePerformanceMilestone,
   ): void
+  getCurrentGeneration?(): Promise<number>
+  onDocumentReplaced?(): void
   canManagePermissions?: boolean
   readOnly?: boolean
   shareToken?: string
@@ -55,6 +58,7 @@ export type CollaborativeSpreadsheetLifecyclePerformanceMilestone =
 export interface CollaborativeSpreadsheetLifecycle {
   readonly documentId: string
   readonly testDriver: CollaborativeSpreadsheetTestDriver
+  createVersionSnapshot(): Promise<Uint8Array>
   dispose(): void
 }
 
@@ -98,8 +102,11 @@ export async function createCollaborativeSpreadsheetLifecycle(
     collaborationSession =
       await options.factories.createCollaborationSession({
         documentId: options.documentId,
+        collaborationGeneration: options.collaborationGeneration,
+        getCurrentGeneration: options.getCurrentGeneration,
         initialWorkbookData: options.initialWorkbookData,
         onInitialSyncStatus: options.onInitializationStatus,
+        onDocumentReplaced: options.onDocumentReplaced,
         signal: options.signal,
         shareToken: options.shareToken,
         user: options.user,
@@ -151,6 +158,10 @@ export async function createCollaborativeSpreadsheetLifecycle(
     return {
       documentId: options.documentId,
       testDriver,
+      async createVersionSnapshot() {
+        await spreadsheetSession?.commitPendingEdits()
+        return activeCollaborationSession.encodeSnapshot()
+      },
       dispose() {
         if (finalized) {
           return

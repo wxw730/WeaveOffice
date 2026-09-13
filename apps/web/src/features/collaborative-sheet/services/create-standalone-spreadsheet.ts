@@ -141,6 +141,7 @@ import { createSpreadsheetPermissionUserSelector } from '../components/spreadshe
 
 export interface StandaloneSpreadsheetSession {
   readonly testDriver: StandaloneSpreadsheetTestDriver
+  commitPendingEdits(): Promise<void>
   dispose(): void
 }
 
@@ -1199,6 +1200,12 @@ export async function createStandaloneSpreadsheet(
 
   return {
     testDriver,
+    async commitPendingEdits() {
+      const workbook = getWorkbook()
+      if (workbook.isCellEditing()) {
+        await workbook.endEditingAsync(true)
+      }
+    },
     dispose() {
       if (disposed) {
         return

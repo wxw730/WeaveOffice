@@ -1,6 +1,6 @@
 # WeaveOffice 开发路线图与技术栈
 
-最后更新：2026-09-11
+最后更新：2026-09-12
 
 本文档记录当前已经确定的产品方向、技术选型、实施顺序和阶段验收标准。开始新的开发阶段前，
 应先阅读本文件和 `docs/collaborative-sheet-plan.md`，并在阶段完成后更新进度。
@@ -62,6 +62,7 @@ Yjs 二进制增量和快照。Yjs 数据使用 `LONGBLOB`，不能在每次按�
 - `documents`
 - `document_members`
 - `document_shares`
+- `document_versions`
 - `yjs_document_snapshots`
 - `yjs_document_updates`
 - `uploaded_files`
@@ -149,6 +150,7 @@ packages/collaboration-core 协作持久化与房间生命周期
 packages/document-import    DOCX 校验、解析和 Word Yjs 初始编码
 packages/document-export    Word Yjs 解码、DOCX OOXML 生成和图片封装
 packages/files              文件元数据及生命周期
+packages/document-versions  文档版本元数据、对象快照和版本生命周期
 packages/object-storage     S3 兼容对象存储抽象和 MinIO 适配器
 packages/shared             跨端稳定协议与工具
 ```
@@ -227,6 +229,13 @@ packages/shared             跨端稳定协议与工具
     - 两万单元格批量写入、刷新恢复和双客户端收敛浏览器回归已完成。✓
     - 80×20 真实剪贴板粘贴、批量字体/颜色/边框/数字格式/自动换行、样式引用压缩、双客户端
       收敛及刷新恢复浏览器回归已完成。✓
+11. 完善前端协作房间的空闲生命周期。✓
+    - 表格和 Word 详情页在达到运行时配置的空闲时长后（默认 3 分钟），立即卸载编辑器、Awareness、
+      WebSocket 和本地 Y.Doc 会话，但保持当前详情页路由不变。
+    - 空闲弹窗不可通过遮罩、关闭图标或 Escape 绕过；“重新进入”重新创建协作会话并读取房间最新
+      内容，“退出”返回首页。双客户端回归验证在线人数随离房、重进和退出正确变化。
+    - 超时时长由静态 `runtime-config.json` 在页面启动时加载；镜像部署可以挂载配置文件修改，
+      无需重新构建前端镜像，文件响应禁用缓存。✓
 
 大文档性能阶段验收标准：
 
@@ -393,6 +402,14 @@ packages/shared             跨端稳定协议与工具
    - Word 剪贴板的 `onBeforePasteImage` 已接入统一图片上传服务，Ctrl/Command+V 粘贴图片不再
      回退为 Base64。✓
    - 普通附件和导出文件待后续逐项迁移。
+5. 实现用户可见的文档版本存档。✓
+   - owner/editor 可通过详情页“保存”或 `Ctrl/Command + S` 创建不可变版本；所有文档用户可用
+     Element Plus 抽屉查看列表并只读预览，只有 owner 可切换当前版本和删除版本。
+   - `document_versions` 与 `uploaded_files` 只保存元数据，完整 Yjs 版本正文以 `purpose=archive`
+     写入 MinIO/S3；列表按需读取正文，不把历史版本加载进在线房间内存。
+   - 版本切换由 API 通过内网鉴权调用协作服务，在文档级持久化队列清空后原子替换当前 MySQL
+     快照并增加 `collaboration_generation`；旧页面必须重新加载，不能把切换前内容重新合并回来。
+   - 详细规则与部署边界见 `docs/document-versioning.md`。
 
 ### 阶段 F：后台任务 Worker
 
@@ -462,7 +479,8 @@ MySQL 中的最新协同状态。表格排序、共享筛选、会话级个人�
 权限点接入，只有当前所有者可以管理保护规则。阶段 E 首轮已建立 S3 兼容对象存储抽象、MinIO 适配器、
 `uploaded_files` 元数据生命周期、存储健康检查和受鉴权保护的文件上传下载 API；原始 XLSX/DOCX
 导入文件也已保存到对象存储并关联在线文档；表格和 Word 新插入图片已改为稳定文件引用，并兼容
-历史 Base64 图片及 XLSX/DOCX 导出。下一步逐项接入普通附件和导出文件，并补充孤儿文件清理；
+历史 Base64 图片及 XLSX/DOCX 导出。手动版本存档也已完成，版本正文保存到对象存储，当前文档
+通过协作代际实现安全切换。下一步逐项接入普通附件和导出文件，并补充孤儿文件清理；
 之后推进 Worker、统计与审计、生产基础设施、多实例协作
 和容量验收。编辑器内浮动图片及其尺寸
 协同和 XLSX 图片导出已经支持；XLSX 图片导入等高级表格 I/O 能力仍在 Worker 阶段接入。

@@ -228,6 +228,9 @@ async function verifyActiveRoomCompactionThreshold(): Promise<void> {
   let maximumConcurrentSaveCalls = 0
   let saveCalls = 0
   const persistence: CollaborationPersistence = {
+    async replace() {
+      return 1
+    },
     async load() {
       return null
     },
@@ -310,6 +313,9 @@ async function verifyActiveRoomCompactionThreshold(): Promise<void> {
 
 async function verifyCompactionFailureVisibility(): Promise<void> {
   const persistence: CollaborationPersistence = {
+    async replace() {
+      return 1
+    },
     async load() {
       return null
     },
@@ -373,6 +379,9 @@ async function verifyCompactionFailureVisibility(): Promise<void> {
 async function verifyLoadFailureProtection(): Promise<void> {
   let saveCalls = 0
   const persistence: CollaborationPersistence = {
+    async replace() {
+      return 1
+    },
     async load() {
       throw new Error('Injected unreadable persisted data.')
     },
@@ -417,6 +426,9 @@ async function verifyLoadFailureProtection(): Promise<void> {
 
 async function verifyWriteFailureVisibility(): Promise<void> {
   const persistence: CollaborationPersistence = {
+    async replace() {
+      return 1
+    },
     async load() {
       return null
     },

@@ -2,6 +2,8 @@ export const DEFAULT_API_HOST = '0.0.0.0'
 export const DEFAULT_API_PORT = 3000
 
 export interface ApiServerRuntimeConfig {
+  collaborationInternalToken: string
+  collaborationInternalUrl: string
   host: string
   port: number
   secureCookies: boolean
@@ -42,8 +44,23 @@ export function readApiServerRuntimeConfig(
   environment: NodeJS.ProcessEnv = process.env,
 ): ApiServerRuntimeConfig {
   const host = environment.API_HOST?.trim() || DEFAULT_API_HOST
+  const collaborationInternalToken =
+    environment.COLLABORATION_INTERNAL_TOKEN?.trim() ||
+    (environment.NODE_ENV === 'production'
+      ? ''
+      : 'weaveoffice-local-internal-token')
+
+  if (!collaborationInternalToken) {
+    throw new TypeError(
+      'COLLABORATION_INTERNAL_TOKEN is required in production.',
+    )
+  }
 
   return {
+    collaborationInternalToken,
+    collaborationInternalUrl:
+      environment.COLLABORATION_INTERNAL_URL?.trim().replace(/\/$/u, '') ||
+      'http://127.0.0.1:1234',
     host,
     port: parseApiServerPort(environment.API_PORT),
     secureCookies: parseSecureCookies(

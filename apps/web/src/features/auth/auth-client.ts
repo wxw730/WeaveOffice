@@ -16,6 +16,7 @@ export interface AuthUser {
 
 export interface DocumentAccess {
   document: {
+    collaborationGeneration: number
     id: string
     title: string
     type: DocumentType
@@ -147,7 +148,17 @@ export async function getDocumentAccess(
     (access.document.type === 'spreadsheet' ||
       access.document.type === 'document')
   ) {
-    return access as DocumentAccess
+    return {
+      ...access,
+      document: {
+        ...access.document,
+        collaborationGeneration:
+          Number.isSafeInteger(access.document.collaborationGeneration) &&
+          access.document.collaborationGeneration > 0
+            ? access.document.collaborationGeneration
+            : 1,
+      },
+    } as DocumentAccess
   }
 
   // During a local rolling restart, the Vite client can update before the API
@@ -167,6 +178,7 @@ export async function getDocumentAccess(
       return {
         ...access,
         document: {
+          collaborationGeneration: 1,
           id: document.id,
           title: document.title,
           type: document.type,
@@ -178,6 +190,7 @@ export async function getDocumentAccess(
   return {
     ...access,
     document: {
+      collaborationGeneration: 1,
       id: collaborationKey,
       title: '协作文档',
       type: 'spreadsheet',

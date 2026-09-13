@@ -13,6 +13,7 @@ import { createApiServer } from '../src/routes/index.js'
 const EXPECTED_TABLES = [
   'document_members',
   'document_shares',
+  'document_versions',
   'documents',
   'sessions',
   'uploaded_files',

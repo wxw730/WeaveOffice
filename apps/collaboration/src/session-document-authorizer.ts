@@ -28,6 +28,12 @@ export function createSessionDocumentAuthorizer(
       shareToken,
     )
 
-    return access ? { canWrite: access.role !== 'viewer' } : false
+    return access
+      ? {
+          canWrite: access.role !== 'viewer',
+          collaborationGeneration:
+            access.document.collaborationGeneration,
+        }
+      : false
   }
 }

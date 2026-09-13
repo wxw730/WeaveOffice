@@ -3,7 +3,7 @@ import * as Y from 'yjs'
 
 import type { CollaborationPersistence } from './collaboration-persistence.js'
 
-type LeveldbOperation = 'load' | 'save' | 'compact' | 'close'
+type LeveldbOperation = 'load' | 'save' | 'compact' | 'replace' | 'close'
 
 class LeveldbCollaborationPersistenceError extends Error {
   constructor(operation: LeveldbOperation, documentId?: string) {
@@ -74,6 +74,19 @@ export function createLeveldbCollaborationPersistence(
       if (result !== undefined) {
         throw new LeveldbCollaborationPersistenceError('compact', documentId)
       }
+    },
+
+    async replace(documentId, snapshot) {
+      assertOpen()
+      const cleared = await provider.clearDocument(documentId)
+      if (cleared !== undefined) {
+        throw new LeveldbCollaborationPersistenceError('replace', documentId)
+      }
+      const clock = await provider.storeUpdate(documentId, snapshot)
+      if (typeof clock !== 'number' || !Number.isSafeInteger(clock)) {
+        throw new LeveldbCollaborationPersistenceError('replace', documentId)
+      }
+      return 1
     },
 
     async close() {

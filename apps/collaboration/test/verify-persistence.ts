@@ -8,7 +8,10 @@ import { WebsocketProvider } from 'y-websocket'
 import * as Y from 'yjs'
 
 import { createLeveldbCollaborationPersistence } from '@weaveoffice/collaboration-core'
-import { createCollaborationRoomName } from '@weaveoffice/shared'
+import {
+  DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
+  createCollaborationRoomName,
+} from '@weaveoffice/shared'
 
 import { createCollaborationServer } from '../src/main.js'
 
@@ -180,6 +183,7 @@ async function verify(): Promise<void> {
       host: '127.0.0.1',
       port: 0,
       idleRoomTimeoutMs: 40,
+      internalToken: 'persistence-verification-token',
       persistence: createLeveldbCollaborationPersistence(
         persistenceDirectory,
       ),
@@ -224,8 +228,57 @@ async function verify(): Promise<void> {
       false,
     )
 
+    const restoredConnectionClosed = new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(
+        () => reject(new Error('Version restore did not close the active room.')),
+        VERIFY_TIMEOUT_MS,
+      )
+      restoredPrimaryClient.provider.on(
+        'connection-close',
+        (event: CloseEvent | null) => {
+          if (event?.code !== DOCUMENT_VERSION_RESTORED_CLOSE_CODE) return
+          clearTimeout(timeout)
+          restoredPrimaryClient.provider.disconnect()
+          resolve()
+        },
+      )
+    })
+    const versionDocument = new Y.Doc()
+    versionDocument
+      .getMap<string>('persistence')
+      .set('primary', 'restored from an immutable version')
+    const versionSnapshot = Y.encodeStateAsUpdate(versionDocument)
+    versionDocument.destroy()
+    const restoreRequestBody = new Uint8Array(versionSnapshot.byteLength)
+    restoreRequestBody.set(versionSnapshot)
+    const restoreResponse = await fetch(
+      `http://127.0.0.1:${secondAddress.port}/internal/documents/${primaryDocumentId}/restore`,
+      {
+        body: restoreRequestBody,
+        headers: {
+          authorization: 'Bearer persistence-verification-token',
+          'content-type': 'application/vnd.weaveoffice.yjs-update',
+        },
+        method: 'POST',
+      },
+    )
+    assert.equal(restoreResponse.status, 200)
+    assert.deepEqual(await restoreResponse.json(), {
+      collaborationGeneration: 1,
+    })
+    await restoredConnectionClosed
+    destroyClient(restoredPrimaryClient)
+    clients.delete(restoredPrimaryClient)
+
+    const versionClient = createClient(secondServerUrl, primaryDocumentId)
+    clients.add(versionClient)
+    await waitForSync(versionClient.provider)
+    const versionMap = versionClient.document.getMap<string>('persistence')
+    assert.equal(versionMap.get('primary'), 'restored from an immutable version')
+    assert.equal(versionMap.has('after-idle'), false)
+
     console.log(
-      'Persistence verification passed: empty documents, idle-room recovery, process-restart recovery, room isolation, and ephemeral awareness.',
+      'Persistence verification passed: empty documents, idle-room recovery, process-restart recovery, room isolation, version replacement, and ephemeral awareness.',
     )
   } finally {
     for (const client of clients) {

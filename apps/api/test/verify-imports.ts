@@ -328,6 +328,7 @@ async function verify(): Promise<void> {
       async download() {
         throw new Error('Download is not used by this test.')
       },
+      async remove() {},
       async upload() {
         throw new FileServiceError(
           'FILE_CONTENT_UNAVAILABLE',

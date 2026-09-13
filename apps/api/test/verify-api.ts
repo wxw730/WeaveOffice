@@ -7,9 +7,11 @@ import {
   verifyPassword,
 } from '@weaveoffice/auth'
 import { readDatabaseConfig } from '@weaveoffice/database'
+import type { DocumentVersionService } from '@weaveoffice/document-versions'
 import type { FileService, UploadedFile } from '@weaveoffice/files'
 import { readOptionalObjectStorageConfig } from '@weaveoffice/object-storage'
 import type { SpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
+import * as Y from 'yjs'
 
 import {
   parseApiServerPort,
@@ -28,6 +30,8 @@ async function verify(): Promise<void> {
   assert.equal(await verifyPassword('wrong password', 'legacy-value'), false)
 
   assert.deepEqual(readApiServerRuntimeConfig({}), {
+    collaborationInternalToken: 'weaveoffice-local-internal-token',
+    collaborationInternalUrl: 'http://127.0.0.1:1234',
     host: '0.0.0.0',
     port: 3000,
     secureCookies: false,
@@ -36,9 +40,21 @@ async function verify(): Promise<void> {
     readApiServerRuntimeConfig({
       API_HOST: ' 127.0.0.1 ',
       API_PORT: '0',
+      COLLABORATION_INTERNAL_TOKEN: 'production-internal-token',
+      COLLABORATION_INTERNAL_URL: 'http://collaboration:1234/',
       NODE_ENV: 'production',
     }),
-    { host: '127.0.0.1', port: 0, secureCookies: true },
+    {
+      collaborationInternalToken: 'production-internal-token',
+      collaborationInternalUrl: 'http://collaboration:1234',
+      host: '127.0.0.1',
+      port: 0,
+      secureCookies: true,
+    },
+  )
+  assert.throws(
+    () => readApiServerRuntimeConfig({ NODE_ENV: 'production' }),
+    /COLLABORATION_INTERNAL_TOKEN/,
   )
   assert.equal(parseSecureCookies(' false ', 'production'), false)
   assert.equal(parseSecureCookies('TRUE', 'development'), true)
@@ -307,14 +323,21 @@ async function verify(): Promise<void> {
       return token === validToken ? user : null
     },
     async authorizeDocument(token, collaborationKey) {
-      return token === validToken && ['demo', 'demo-editor'].includes(collaborationKey)
+      return token === validToken &&
+        ['demo', 'demo-editor', 'demo-owner'].includes(collaborationKey)
         ? {
             document: {
+              collaborationGeneration: 1,
               id: user.id,
               title: 'API Test Document',
               type: 'spreadsheet',
             },
-            role: collaborationKey === 'demo-editor' ? 'editor' : 'viewer',
+            role:
+              collaborationKey === 'demo-owner'
+                ? 'owner'
+                : collaborationKey === 'demo-editor'
+                  ? 'editor'
+                  : 'viewer',
             user,
           }
         : null
@@ -348,6 +371,7 @@ async function verify(): Promise<void> {
       assert.equal(documentId, user.id)
       return { body: storedFileBody, file: storedFile }
     },
+    async remove() {},
     async upload(input) {
       uploadedFileOwnerId = input.ownerId
       assert.equal(input.documentId, user.id)
@@ -368,10 +392,57 @@ async function verify(): Promise<void> {
       return { data: new Uint8Array([0x50, 0x4b]), warnings: [] }
     },
   }
+  const versionDocument = new Y.Doc()
+  versionDocument.getMap('collaborationMeta').set('schemaVersion', 1)
+  versionDocument.getMap<Y.Map<unknown>>('sheets').set('sheet-1', new Y.Map())
+  const versionSnapshot = Y.encodeStateAsUpdate(versionDocument)
+  versionDocument.destroy()
+  const testVersion = {
+    byteSize: versionSnapshot.byteLength,
+    createdAt: new Date('2026-09-12T01:02:03.000Z'),
+    createdBy: { displayName: user.displayName, id: user.id },
+    documentId: user.id,
+    id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  }
+  let createdVersionCount = 0
+  let deletedVersionCount = 0
+  let restoredVersionCount = 0
+  const versions: DocumentVersionService = {
+    async create(input) {
+      assert.equal(input.createdBy, user.id)
+      assert.equal(input.documentId, user.id)
+      assert.deepEqual(input.snapshot, versionSnapshot)
+      createdVersionCount += 1
+      return testVersion
+    },
+    async delete(documentId, versionId) {
+      assert.equal(documentId, user.id)
+      assert.equal(versionId, testVersion.id)
+      deletedVersionCount += 1
+    },
+    async get(documentId, versionId) {
+      assert.equal(documentId, user.id)
+      assert.equal(versionId, testVersion.id)
+      return { snapshot: versionSnapshot, version: testVersion }
+    },
+    async list(documentId) {
+      assert.equal(documentId, user.id)
+      return [testVersion]
+    },
+  }
   const authServer = createApiServer({
     authentication,
     files,
     spreadsheetExporter,
+    versionRestorer: {
+      async restore(collaborationKey, snapshot) {
+        assert.equal(collaborationKey, 'demo-owner')
+        assert.deepEqual(snapshot, versionSnapshot)
+        restoredVersionCount += 1
+        return 2
+      },
+    },
+    versions,
   })
 
   try {
@@ -432,6 +503,7 @@ async function verify(): Promise<void> {
     assert.equal(access.statusCode, 200)
     assert.deepEqual(access.json(), {
       document: {
+        collaborationGeneration: 1,
         id: user.id,
         title: 'API Test Document',
         type: 'spreadsheet',
@@ -485,6 +557,80 @@ async function verify(): Promise<void> {
     assert.equal(download.headers['content-type'], 'image/png')
     assert.match(download.headers['content-disposition'] ?? '', /^inline;/u)
     assert.equal(download.headers['x-content-type-options'], 'nosniff')
+
+    const viewerVersionCreate = await authServer.inject({
+      method: 'POST',
+      url: '/api/v1/documents/demo/versions',
+      headers: {
+        cookie: cookieHeader,
+        'content-type': 'application/vnd.weaveoffice.yjs-update',
+      },
+      payload: Buffer.from(versionSnapshot),
+    })
+    assert.equal(viewerVersionCreate.statusCode, 403)
+
+    const editorVersionCreate = await authServer.inject({
+      method: 'POST',
+      url: '/api/v1/documents/demo-editor/versions',
+      headers: {
+        cookie: cookieHeader,
+        'content-type': 'application/vnd.weaveoffice.yjs-update',
+      },
+      payload: Buffer.from(versionSnapshot),
+    })
+    assert.equal(editorVersionCreate.statusCode, 201)
+    assert.equal(editorVersionCreate.json().version.id, testVersion.id)
+    assert.equal(createdVersionCount, 1)
+
+    const versionList = await authServer.inject({
+      method: 'GET',
+      url: '/api/v1/documents/demo/versions',
+      headers: { cookie: cookieHeader },
+    })
+    assert.equal(versionList.statusCode, 200)
+    assert.deepEqual(versionList.json().versions, [
+      {
+        ...testVersion,
+        createdAt: testVersion.createdAt.toISOString(),
+      },
+    ])
+
+    const versionContent = await authServer.inject({
+      method: 'GET',
+      url: `/api/v1/documents/demo/versions/${testVersion.id}/content`,
+      headers: { cookie: cookieHeader },
+    })
+    assert.equal(versionContent.statusCode, 200)
+    assert.deepEqual(versionContent.rawPayload, Buffer.from(versionSnapshot))
+
+    const editorRestore = await authServer.inject({
+      method: 'POST',
+      url: `/api/v1/documents/demo-editor/versions/${testVersion.id}/restore`,
+      headers: { cookie: cookieHeader },
+    })
+    assert.equal(editorRestore.statusCode, 403)
+    const ownerRestore = await authServer.inject({
+      method: 'POST',
+      url: `/api/v1/documents/demo-owner/versions/${testVersion.id}/restore`,
+      headers: { cookie: cookieHeader },
+    })
+    assert.equal(ownerRestore.statusCode, 200)
+    assert.deepEqual(ownerRestore.json(), { collaborationGeneration: 2 })
+    assert.equal(restoredVersionCount, 1)
+
+    const editorDelete = await authServer.inject({
+      method: 'DELETE',
+      url: `/api/v1/documents/demo-editor/versions/${testVersion.id}`,
+      headers: { cookie: cookieHeader },
+    })
+    assert.equal(editorDelete.statusCode, 403)
+    const ownerDelete = await authServer.inject({
+      method: 'DELETE',
+      url: `/api/v1/documents/demo-owner/versions/${testVersion.id}`,
+      headers: { cookie: cookieHeader },
+    })
+    assert.equal(ownerDelete.statusCode, 204)
+    assert.equal(deletedVersionCount, 1)
 
     const deniedAccess = await authServer.inject({
       method: 'GET',

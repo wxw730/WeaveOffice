@@ -36,6 +36,7 @@
     "verify:authentication": "node --env-file=.env --import tsx apps/collaboration/test/verify-authentication.ts",
     "verify:database": "node --env-file=.env --import tsx apps/api/test/verify-database.ts",
     "verify:documents": "node --env-file=.env --import tsx apps/api/test/verify-documents.ts",
+    "verify:document-versions": "node --env-file=.env --import tsx packages/document-versions/test/verify-document-versions.ts",
     "verify:imports": "node --env-file=.env --import tsx apps/api/test/verify-imports.ts",
     "verify:shares": "node --env-file=.env --import tsx apps/api/test/verify-shares.ts",
     "verify:mysql-persistence": "node --env-file=.env --import tsx apps/collaboration/test/verify-mysql-persistence.ts",

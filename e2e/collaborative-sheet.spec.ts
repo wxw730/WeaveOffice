@@ -935,6 +935,80 @@ test('two clients synchronize mouse and keyboard edits, formula errors, and loca
   }
 })
 
+test('an idle client leaves the room and can reenter or return home', async ({
+  browser,
+}) => {
+  const roomId = `idle-room-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await Promise.all([
+      firstPage.goto(documentPath),
+      secondPage.goto(documentPath),
+    ])
+    await Promise.all([
+      waitForSpreadsheet(firstPage),
+      waitForSpreadsheet(secondPage),
+    ])
+    await expect(secondPage.getByTestId('collaboration-user-count')).toHaveText(
+      '2 人在线',
+    )
+
+    await firstPage.evaluate(() => {
+      window.dispatchEvent(
+        new Event('weaveoffice:test-room-idle-timeout'),
+      )
+    })
+    const idleDialog = firstPage.getByRole('dialog', {
+      name: '已自动退出协作',
+    })
+    await expect(idleDialog).toContainText(
+      '您已长时间未操作，已自动退出。',
+    )
+    await expect(firstPage).toHaveURL(new RegExp(`${documentPath}$`))
+    await expect
+      .poll(() =>
+        firstPage.evaluate(
+          () => window.__COLLABORATIVE_SHEET_E2E__ !== undefined,
+        ),
+      )
+      .toBe(false)
+    await expect(secondPage.getByTestId('collaboration-user-count')).toHaveText(
+      '1 人在线',
+    )
+
+    await idleDialog
+      .getByRole('button', { name: '重新进入', exact: true })
+      .click()
+    await expect(idleDialog).toBeHidden()
+    await waitForSpreadsheet(firstPage)
+    await expect(secondPage.getByTestId('collaboration-user-count')).toHaveText(
+      '2 人在线',
+    )
+
+    await firstPage.evaluate(() => {
+      window.dispatchEvent(
+        new Event('weaveoffice:test-room-idle-timeout'),
+      )
+    })
+    await firstPage
+      .getByRole('dialog', { name: '已自动退出协作' })
+      .getByRole('button', { name: '退出', exact: true })
+      .click()
+    await expect(firstPage).toHaveURL(/\/$/)
+    await expect(secondPage.getByTestId('collaboration-user-count')).toHaveText(
+      '1 人在线',
+    )
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
 test('native protection panel uses the custom grouped member selector', async ({
   browser,
   page,

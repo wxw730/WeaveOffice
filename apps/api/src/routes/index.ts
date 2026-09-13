@@ -24,3 +24,4 @@ export {
   registerShareRoutes,
   type RegisterShareRoutesOptions,
 } from './share-routes.js'
+export { registerDocumentVersionRoutes } from './document-version-routes.js'

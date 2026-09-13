@@ -15,6 +15,22 @@ const WEBSOCKET_COMPRESSION_THRESHOLD_VARIABLE =
 export const DEFAULT_WEBSOCKET_COMPRESSION_ENABLED = true
 export const DEFAULT_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES = 1024
 
+export function readCollaborationInternalToken(
+  environment: NodeJS.ProcessEnv = process.env,
+): string {
+  const token =
+    environment.COLLABORATION_INTERNAL_TOKEN?.trim() ||
+    (environment.NODE_ENV === 'production'
+      ? ''
+      : 'weaveoffice-local-internal-token')
+  if (!token) {
+    throw new TypeError(
+      'COLLABORATION_INTERNAL_TOKEN is required in production.',
+    )
+  }
+  return token
+}
+
 export type CollaborationPersistenceMode =
   | 'memory'
   | 'leveldb'

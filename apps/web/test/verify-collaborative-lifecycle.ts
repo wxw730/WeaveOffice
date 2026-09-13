@@ -61,6 +61,10 @@ function createFakeCollaborationSession(
     waitForSync() {
       return Promise.resolve()
     },
+    encodeSnapshot() {
+      events.push('encode-snapshot')
+      return new Uint8Array([1, 2, 3])
+    },
     destroy() {
       if (!destroyed) {
         destroyed = true
@@ -152,6 +156,9 @@ function createFakeSpreadsheetSession(events: string[]): StandaloneSpreadsheetSe
       showRows() {},
       unmergeCells() {},
     },
+    async commitPendingEdits() {
+      events.push('commit-pending-edits')
+    },
     dispose() {
       if (!disposed) {
         disposed = true
@@ -194,6 +201,8 @@ async function verifySuccessfulLifecycle(): Promise<void> {
     createOptions(factories, events),
   )
 
+  assert.deepEqual(await lifecycle.createVersionSnapshot(), new Uint8Array([1, 2, 3]))
+
   lifecycle.dispose()
   lifecycle.dispose()
 
@@ -203,6 +212,8 @@ async function verifySuccessfulLifecycle(): Promise<void> {
     'receive-awareness',
     'read-workbook',
     'create-spreadsheet',
+    'commit-pending-edits',
+    'encode-snapshot',
     'dispose-spreadsheet',
     'unsubscribe-awareness',
     'destroy-collaboration',

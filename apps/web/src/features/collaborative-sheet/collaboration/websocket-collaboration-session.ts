@@ -4,12 +4,14 @@ import * as Y from 'yjs'
 
 import {
   COLLABORATION_WEBSOCKET_PATH,
+  DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
   createCollaborationRoomName,
 } from '@weaveoffice/shared'
 import {
   createLocalCollaborativeWorkbook,
   type LocalCollaborativeWorkbook,
 } from './local-collaborative-workbook'
+import { waitForCollaborationGenerationChange } from '../../../lib/collaboration-generation'
 import {
   createCollaborationAwareness,
   type CollaborationAwareness,
@@ -26,6 +28,7 @@ export interface WebsocketCollaborationSession {
   readonly roomName: string
   readonly workbook: LocalCollaborativeWorkbook
   readonly awareness: CollaborationAwareness
+  encodeSnapshot(): Uint8Array
   disconnect(): void
   reconnect(): void
   waitForSync(): Promise<void>
@@ -34,12 +37,15 @@ export interface WebsocketCollaborationSession {
 
 export interface CreateWebsocketCollaborationSessionOptions {
   documentId: string
+  collaborationGeneration?: number
   initialWorkbookData: IWorkbookData
   user?: CollaborationUserIdentity
   serverUrl?: string
   shareToken?: string
   signal?: AbortSignal
   onInitialSyncStatus?(status: CollaborationInitialSyncStatus): void
+  getCurrentGeneration?(): Promise<number>
+  onDocumentReplaced?(): void
 }
 
 function getDefaultServerUrl(): string {
@@ -153,15 +159,51 @@ export async function createWebsocketCollaborationSession(
 
   const roomName = createCollaborationRoomName(options.documentId)
   const document = new Y.Doc()
+  const providerParams: Record<string, string> = {}
+  if (options.shareToken) providerParams.shareToken = options.shareToken
+  if (options.collaborationGeneration !== undefined) {
+    providerParams.generation = String(options.collaborationGeneration)
+  }
   const provider = new WebsocketProvider(
     options.serverUrl ?? getDefaultServerUrl(),
     roomName,
     document,
-    options.shareToken
-      ? { params: { shareToken: options.shareToken }, disableBc: true }
+    Object.keys(providerParams).length > 0
+      ? { params: providerParams, disableBc: true }
       : undefined,
   )
   const awareness = createCollaborationAwareness(provider, options.user)
+  let replacementReported = false
+  let replacementCheck: Promise<void> | null = null
+  const reportReplacement = (): void => {
+    if (replacementReported) return
+    replacementReported = true
+    options.onDocumentReplaced?.()
+  }
+  const handleConnectionClose = (event: CloseEvent | null): void => {
+    if (event?.code === DOCUMENT_VERSION_RESTORED_CLOSE_CODE) {
+      if (!options.getCurrentGeneration || !options.collaborationGeneration) {
+        reportReplacement()
+        return
+      }
+      replacementCheck ??= waitForCollaborationGenerationChange(
+        options.getCurrentGeneration,
+        options.collaborationGeneration,
+      ).then(() => reportReplacement())
+      return
+    }
+    if (!event) return
+    if (!options.getCurrentGeneration || !options.collaborationGeneration) return
+    replacementCheck ??= waitForCollaborationGenerationChange(
+      options.getCurrentGeneration,
+      options.collaborationGeneration,
+      { attempts: 1 },
+    ).then((changed) => {
+      if (changed) reportReplacement()
+      replacementCheck = null
+    })
+  }
+  provider.on('connection-close', handleConnectionClose)
 
   try {
     await waitForInitialSync(
@@ -185,6 +227,9 @@ export async function createWebsocketCollaborationSession(
       roomName,
       workbook,
       awareness,
+      encodeSnapshot() {
+        return Y.encodeStateAsUpdate(workbook.document)
+      },
       disconnect() {
         if (!destroyed) {
           provider.disconnect()
@@ -214,12 +259,14 @@ export async function createWebsocketCollaborationSession(
         }
 
         destroyed = true
+        provider.off('connection-close', handleConnectionClose)
         awareness.destroy()
         provider.destroy()
         workbook.destroy()
       },
     }
   } catch (error) {
+    provider.off('connection-close', handleConnectionClose)
     awareness.destroy()
     provider.destroy()
     document.destroy()

@@ -24,6 +24,7 @@ import {
 import '../styles/univer-document.css'
 
 const props = defineProps<{
+  collaborationGeneration: number
   documentId: string
   documentTitle: string
   readOnly?: boolean
@@ -32,7 +33,14 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   (event: 'awareness-change', snapshot: CollaborationAwarenessSnapshot): void
+  (event: 'document-replaced'): void
 }>()
+
+defineExpose({
+  createVersionSnapshot(): Uint8Array | null {
+    return documentSession?.encodeSnapshot() ?? null
+  },
+})
 
 const container = ref<HTMLDivElement | null>(null)
 const errorPresentation = ref<ErrorPresentation | null>(null)
@@ -100,12 +108,21 @@ onMounted(async () => {
     )
     documentSession = await createWebsocketDocumentSession({
       documentId: props.documentId,
+      collaborationGeneration: props.collaborationGeneration,
+      getCurrentGeneration: async () =>
+        (await import('../../auth')).getDocumentAccess(
+          props.documentId,
+          props.shareToken,
+        ).then((access) => access.document.collaborationGeneration),
       initialDocument,
       user: props.user,
       shareToken: props.shareToken,
       signal: initializationController.signal,
       onInitialSyncStatus(status) {
         syncStatus.value = status
+      },
+      onDocumentReplaced() {
+        emit('document-replaced')
       },
     })
     initializationController.signal.throwIfAborted()

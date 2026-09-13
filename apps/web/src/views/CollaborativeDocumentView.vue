@@ -8,20 +8,22 @@ import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/result/style/css'
 import 'element-plus/es/components/skeleton/style/css'
 
+import RoomIdleExitDialog from '../components/RoomIdleExitDialog.vue'
 import {
   currentUser,
   getDocumentAccess,
-  logout,
   type DocumentAccess,
 } from '../features/auth'
 import type { CollaborationAwarenessSnapshot } from '../features/collaborative-sheet/collaboration'
 import CollaborationPresenceBar from '../features/collaborative-sheet/components/CollaborationPresenceBar.vue'
 import { exportDocxDocument } from '../features/documents'
+import DocumentVersionControls from '../features/document-versions/DocumentVersionControls.vue'
 import {
   toErrorPresentation,
   type ErrorPresentation,
 } from '../lib/api-client'
 import { useErrorMessage } from '../lib/error-message'
+import { useRoomIdleTimeout } from '../lib/room-idle-timeout'
 
 const route = useRoute()
 const router = useRouter()
@@ -36,6 +38,12 @@ const loading = ref(true)
 const errorPresentation = ref<ErrorPresentation | null>(null)
 const errorMessage = useErrorMessage()
 const exporting = ref(false)
+const roomActive = ref(true)
+const roomIdleDialogVisible = ref(false)
+const roomSessionVersion = ref(0)
+const standaloneDocument = ref<{
+  createVersionSnapshot(): Uint8Array | null
+} | null>(null)
 const awarenessSnapshot = ref<CollaborationAwarenessSnapshot>({
   connections: [],
   connectionStatus: 'connecting',
@@ -52,6 +60,56 @@ const shareToken = computed(() => {
   return typeof value === 'string' ? value : undefined
 })
 const readOnly = computed(() => access.value?.role === 'viewer')
+
+const resetAwareness = (
+  connectionStatus: CollaborationAwarenessSnapshot['connectionStatus'],
+): void => {
+  awarenessSnapshot.value = {
+    connections: [],
+    connectionStatus,
+    users: [],
+  }
+}
+
+const handleRoomIdleTimeout = (): void => {
+  roomActive.value = false
+  roomIdleDialogVisible.value = true
+  resetAwareness('disconnected')
+}
+
+const roomIdleTimeout = useRoomIdleTimeout({
+  onTimeout: handleRoomIdleTimeout,
+})
+
+const handleRoomReenter = (): void => {
+  roomIdleDialogVisible.value = false
+  roomSessionVersion.value += 1
+  roomActive.value = true
+  resetAwareness('connecting')
+  roomIdleTimeout.restart()
+}
+
+const handleRoomExit = async (): Promise<void> => {
+  roomIdleTimeout.stop()
+  roomIdleDialogVisible.value = false
+  await router.push('/')
+}
+
+let restoredRoomReloading = false
+const reloadRestoredRoom = async (): Promise<void> => {
+  if (restoredRoomReloading) return
+  restoredRoomReloading = true
+  roomActive.value = false
+  resetAwareness('connecting')
+  try {
+    await loadDocument()
+    roomSessionVersion.value += 1
+    roomActive.value = true
+    roomIdleTimeout.restart()
+  } finally {
+    restoredRoomReloading = false
+  }
+}
 
 async function loadDocument(): Promise<void> {
   const sequence = ++requestSequence
@@ -94,11 +152,6 @@ async function loadDocument(): Promise<void> {
   }
 }
 
-async function handleLogout(): Promise<void> {
-  await logout()
-  await router.replace('/login')
-}
-
 async function handleExport(): Promise<void> {
   if (exporting.value || !access.value) return
   exporting.value = true
@@ -128,7 +181,18 @@ async function handleExport(): Promise<void> {
   }
 }
 
-watch([documentId, shareToken], () => void loadDocument(), { immediate: true })
+watch(
+  [documentId, shareToken],
+  () => {
+    roomIdleDialogVisible.value = false
+    roomSessionVersion.value += 1
+    roomActive.value = true
+    resetAwareness('connecting')
+    roomIdleTimeout.restart()
+    void loadDocument()
+  },
+  { immediate: true },
+)
 onBeforeUnmount(() => {
   requestSequence += 1
 })
@@ -149,6 +213,16 @@ onBeforeUnmount(() => {
         :snapshot="awarenessSnapshot"
       />
       <span class="document-page__user">{{ currentUser?.displayName }}</span>
+      <DocumentVersionControls
+        v-if="access"
+        :document-id="documentId"
+        :document-title="access.document.title"
+        document-type="document"
+        :get-snapshot="() => standaloneDocument?.createVersionSnapshot() ?? null"
+        :role="access.role"
+        :share-token="shareToken"
+        @restored="reloadRestoredRoom"
+      />
       <el-button
         v-if="access"
         type="primary"
@@ -159,7 +233,6 @@ onBeforeUnmount(() => {
       >
         {{ exporting ? '导出中…' : '导出 DOCX' }}
       </el-button>
-      <el-button size="small" @click="handleLogout">退出</el-button>
     </header>
 
     <section v-if="loading" class="document-page__state">
@@ -183,14 +256,23 @@ onBeforeUnmount(() => {
       </el-result>
     </section>
     <StandaloneDocument
-      v-else-if="access"
-      :key="`${documentId}:${shareToken ?? ''}`"
+      v-else-if="access && roomActive"
+      ref="standaloneDocument"
+      :key="`${documentId}:${shareToken ?? ''}:${roomSessionVersion}`"
+      :collaboration-generation="access.document.collaborationGeneration"
       :document-id="documentId"
       :document-title="access.document.title"
       :read-only="readOnly"
       :share-token="shareToken"
       :user="{ id: access.user.id, name: access.user.displayName }"
       @awareness-change="awarenessSnapshot = $event"
+      @document-replaced="reloadRestoredRoom"
+    />
+
+    <RoomIdleExitDialog
+      :visible="roomIdleDialogVisible"
+      @exit="handleRoomExit"
+      @reenter="handleRoomReenter"
     />
   </main>
 </template>

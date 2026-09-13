@@ -19,7 +19,12 @@ export default defineConfig({
   webServer: [
     {
       command: 'node --env-file=.env --import tsx apps/api/src/main.ts',
-      env: { ...process.env, API_HOST: '127.0.0.1', API_PORT: '3100' },
+      env: {
+        ...process.env,
+        API_HOST: '127.0.0.1',
+        API_PORT: '3100',
+        COLLABORATION_INTERNAL_URL: 'http://127.0.0.1:1334',
+      },
       reuseExistingServer: false,
       timeout: 120_000,
       url: 'http://127.0.0.1:3100/ready',

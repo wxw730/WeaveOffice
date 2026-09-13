@@ -1,6 +1,6 @@
 # WeaveOffice 数据库结构与迁移
 
-最后更新：2026-09-07
+最后更新：2026-09-12
 
 ## 当前边界
 
@@ -17,9 +17,11 @@ SQL 和 InnoDB 事务；项目内轻量迁移器负责按版本执行 SQL 文件
 | `database_migrations` | 已执行迁移版本、SHA-256 校验值和执行时间 |
 | `users` | 用户基础信息和密码哈希；应用层必须把邮箱规范化后再写入 |
 | `sessions` | 登录会话的令牌摘要、到期时间和最后访问时间；不保存原始令牌 |
-| `documents` | 文档元数据、公开协作键、文档内序号、类型、所有者、回收站状态和模型版本 |
+| `documents` | 文档元数据、公开协作键、文档内序号、协作代际、类型、所有者、回收站状态和模型版本 |
 | `document_members` | 文档成员及 `owner`、`editor`、`viewer` 角色 |
 | `document_shares` | 分享权限、有效期、令牌摘要及后续密码/取消分享扩展字段 |
+| `document_versions` | 用户手动版本的文档归属、对象文件、创建者和软删除时间，不保存版本正文 |
+| `uploaded_files` | 对象存储文件的归属、对象键、摘要、大小、用途和生命周期 |
 | `yjs_document_snapshots` | Yjs 压缩快照、状态向量和文档内序号 |
 | `yjs_document_updates` | 快照之后的 Yjs 二进制增量和文档内序号 |
 
@@ -35,6 +37,11 @@ SQL 和 InnoDB 事务；项目内轻量迁移器负责按版本执行 SQL 文件
 加载文档时在 Repeatable Read 事务中读取最新快照以及快照后的有序增量；压缩时锁定文档行、
 生成完整 Yjs 快照，并删除已覆盖的增量和旧快照。数据库中不存在对应 `collaboration_key` 时，
 WebSocket 升级返回 404，不会隐式创建空文档。
+
+用户切换历史版本时，在同一事务中清空当前文档的系统快照与增量、写入目标完整快照，并增加
+`documents.collaboration_generation`。WebSocket 连接携带该代际，防止恢复前残留页面把旧内容
+重新合并回来。用户手动保存的版本正文不写入 MySQL，完整 Yjs 二进制位于对象存储，MySQL
+`document_versions.file_id` 关联 `uploaded_files` 元数据。
 
 文档创建、所有者成员关系和可选的首个 Yjs 更新在同一个事务中写入。成员管理、所有权转让、
 回收站和分享链接的领域规则保持不变，并依靠 InnoDB 外键完成级联清理。

@@ -135,6 +135,22 @@ async function verify(): Promise<void> {
   assert.equal(imported.purpose, 'import')
   assert.match(imported.objectKey, /\/import\//u)
 
+  const archived = await harness.service.upload({
+    body: new Uint8Array([1, 2, 3, 4]),
+    contentType: 'application/vnd.weaveoffice.yjs-update',
+    documentId: '11111111-1111-4111-8111-111111111111',
+    originalName: 'version.yjs',
+    ownerId: '22222222-2222-4222-8222-222222222222',
+    purpose: 'archive',
+  })
+  assert.equal(archived.purpose, 'archive')
+  assert.match(archived.objectKey, /\/archive\//u)
+  await harness.service.remove(
+    archived.id,
+    '11111111-1111-4111-8111-111111111111',
+  )
+  assert.equal(harness.files.get(archived.id)?.status, 'deleted')
+
   const downloaded = await harness.service.download(
     file.id,
     '11111111-1111-4111-8111-111111111111',

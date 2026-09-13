@@ -39,7 +39,15 @@ const emit = defineEmits<{
   (event: 'document-title-change', title: string): void
   (event: 'document-type-mismatch', type: 'document'): void
   (event: 'read-only-change', readOnly: boolean): void
+  (event: 'role-change', role: DocumentMemberRole): void
+  (event: 'document-replaced'): void
 }>()
+
+defineExpose({
+  async createVersionSnapshot(): Promise<Uint8Array | null> {
+    return (await lifecycle?.createVersionSnapshot()) ?? null
+  },
+})
 
 const container = ref<HTMLDivElement | null>(null)
 const initializationError = ref<ErrorPresentation | null>(null)
@@ -175,6 +183,7 @@ onMounted(async () => {
 
   try {
     let collaborationUser: CollaborationUserIdentity | undefined
+    let collaborationGeneration: number | undefined
 
     if (import.meta.env.VITE_DISABLE_AUTH === 'true') {
       documentRole.value = 'owner'
@@ -190,9 +199,11 @@ onMounted(async () => {
         id: access.user.id,
         name: access.user.displayName,
       }
+      collaborationGeneration = access.document.collaborationGeneration
     }
     initializationPerformance.mark('document-access-ready')
     emit('read-only-change', isReadOnly.value)
+    emit('role-change', documentRole.value ?? 'owner')
 
     const initialWorkbookData =
       import.meta.env.VITE_DISABLE_AUTH === 'true' || props.documentId === 'demo'
@@ -201,6 +212,10 @@ onMounted(async () => {
     const createdLifecycle = await createCollaborativeSpreadsheetLifecycle({
       container: container.value,
       documentId: props.documentId,
+      collaborationGeneration,
+      getCurrentGeneration: async () =>
+        (await getDocumentAccess(props.documentId, props.shareToken)).document
+          .collaborationGeneration,
       initialWorkbookData,
       factories: {
         createCollaborationSession: createWebsocketCollaborationSession,
@@ -214,6 +229,9 @@ onMounted(async () => {
         if (status === 'syncing') {
           initializationPerformance.mark('collaboration-connected')
         }
+      },
+      onDocumentReplaced() {
+        emit('document-replaced')
       },
       onPerformanceMilestone(milestone) {
         initializationPerformance.mark(milestone)

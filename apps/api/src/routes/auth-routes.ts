@@ -52,8 +52,9 @@ const documentAccessResponseSchema = {
     document: {
       type: 'object',
       additionalProperties: false,
-      required: ['id', 'title', 'type'],
+      required: ['collaborationGeneration', 'id', 'title', 'type'],
       properties: {
+        collaborationGeneration: { type: 'integer', minimum: 1 },
         id: { type: 'string', format: 'uuid' },
         title: { type: 'string' },
         type: { type: 'string', enum: ['spreadsheet', 'document'] },

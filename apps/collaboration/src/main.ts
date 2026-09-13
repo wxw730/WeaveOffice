@@ -9,6 +9,7 @@ import {
   type WSSharedDoc,
 } from '@y/websocket-server/utils'
 import { WebSocketServer, type WebSocket } from 'ws'
+import * as Y from 'yjs'
 
 import {
   createCollaborationRoomPersistence,
@@ -25,6 +26,9 @@ import {
 } from '@weaveoffice/database'
 import {
   COLLABORATION_WEBSOCKET_PATH,
+  DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
+  DOCUMENT_VERSION_RESTORED_CLOSE_REASON,
+  createCollaborationRoomName,
   parseCollaborationRoomName,
 } from '@weaveoffice/shared'
 
@@ -36,6 +40,7 @@ import {
   parseWebSocketCompressionEnabled,
   parseWebSocketCompressionThreshold,
   prepareCollaborationDataDirectory,
+  readCollaborationInternalToken,
 } from './config.js'
 import { setupReadOnlyWebSocketConnection } from './read-only-websocket-connection.js'
 import { createSessionDocumentAuthorizer } from './session-document-authorizer.js'
@@ -44,10 +49,12 @@ const DEFAULT_HOST = '0.0.0.0'
 const DEFAULT_PORT = 1234
 const DEFAULT_IDLE_ROOM_TIMEOUT_MS = 5 * 60 * 1000
 const MAX_WEBSOCKET_PAYLOAD_BYTES = 10 * 1024 * 1024
+const MAX_VERSION_SNAPSHOT_BYTES = 100 * 1024 * 1024
 
 export interface CollaborationConnectionContext {
   documentId: string
   request: IncomingMessage
+  requestedGeneration?: number
   roomName: string
 }
 
@@ -59,6 +66,7 @@ export interface CollaborationServerOptions {
   compactAfterUpdates?: number
   websocketCompression?: boolean
   websocketCompressionThresholdBytes?: number
+  internalToken?: string
   authorize?: (
     context: CollaborationConnectionContext,
   ) =>
@@ -69,6 +77,7 @@ export interface CollaborationServerOptions {
 
 export interface CollaborationConnectionAuthorization {
   canWrite: boolean
+  collaborationGeneration?: number
 }
 
 export interface CollaborationServerAddress {
@@ -138,8 +147,40 @@ function parseConnectionContext(
   }
 
   const documentId = parseCollaborationRoomName(roomName)
+  const generationValue = url.searchParams.get('generation')
+  const requestedGeneration = generationValue
+    ? Number(generationValue)
+    : undefined
 
-  return documentId ? { documentId, request, roomName } : null
+  if (
+    requestedGeneration !== undefined &&
+    (!Number.isSafeInteger(requestedGeneration) || requestedGeneration < 1)
+  ) {
+    return null
+  }
+
+  return documentId
+    ? { documentId, request, requestedGeneration, roomName }
+    : null
+}
+
+async function readBinaryBody(
+  request: IncomingMessage,
+  maximumBytes: number,
+): Promise<Uint8Array> {
+  const chunks: Buffer[] = []
+  let size = 0
+
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buffer.byteLength
+    if (size > maximumBytes) {
+      throw new RangeError('Request body is too large.')
+    }
+    chunks.push(buffer)
+  }
+
+  return Buffer.concat(chunks, size)
 }
 
 function writeJson(
@@ -162,6 +203,7 @@ export function createCollaborationServer(
   const idleRoomTimeoutMs =
     options.idleRoomTimeoutMs ?? DEFAULT_IDLE_ROOM_TIMEOUT_MS
   const idleRoomTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const restoringRooms = new Set<string>()
   const compactionThreshold =
     options.compactAfterUpdates ?? DEFAULT_COLLABORATION_COMPACTION_THRESHOLD
   const websocketCompression =
@@ -285,6 +327,94 @@ export function createCollaborationServer(
         status: ready ? 'ready' : 'not_ready',
         persistence,
       })
+      return
+    }
+
+    const requestUrl = new URL(request.url ?? '/', 'http://localhost')
+    const restoreMatch = requestUrl.pathname.match(
+      /^\/internal\/documents\/([A-Za-z0-9_-]{1,128})\/restore$/u,
+    )
+    if (request.method === 'POST' && restoreMatch) {
+      void (async () => {
+        if (
+          !options.internalToken ||
+          request.headers.authorization !== `Bearer ${options.internalToken}`
+        ) {
+          writeJson(response, 401, { error: 'Unauthorized' })
+          return
+        }
+        if (!roomPersistence) {
+          writeJson(response, 503, { error: 'Persistence unavailable' })
+          return
+        }
+        if (
+          request.headers['content-type']?.split(';', 1)[0]?.trim() !==
+          'application/vnd.weaveoffice.yjs-update'
+        ) {
+          writeJson(response, 415, { error: 'Unsupported Media Type' })
+          return
+        }
+
+        const documentId = restoreMatch[1]!
+        const roomName = createCollaborationRoomName(documentId)
+        if (restoringRooms.has(roomName)) {
+          writeJson(response, 409, { error: 'Restore already in progress' })
+          return
+        }
+
+        restoringRooms.add(roomName)
+        try {
+          const snapshot = await readBinaryBody(
+            request,
+            MAX_VERSION_SNAPSHOT_BYTES,
+          )
+          if (snapshot.byteLength === 0) {
+            writeJson(response, 400, { error: 'Snapshot is empty' })
+            return
+          }
+
+          const versionDocument = new Y.Doc()
+          try {
+            Y.applyUpdate(versionDocument, snapshot)
+          } finally {
+            versionDocument.destroy()
+          }
+
+          clearIdleRoomTimer(roomName)
+          const document = docs.get(roomName)
+          if (document) {
+            for (const websocket of document.conns.keys()) {
+              websocket.close(
+                DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
+                DOCUMENT_VERSION_RESTORED_CLOSE_REASON,
+              )
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50))
+            for (const websocket of document.conns.keys()) {
+              websocket.terminate()
+            }
+          }
+
+          const collaborationGeneration = await roomPersistence.replace(
+            roomName,
+            document,
+            snapshot,
+          )
+          if (document && docs.get(roomName) === document) {
+            document.destroy()
+            docs.delete(roomName)
+          }
+          clearIdleRoomTimer(roomName)
+          writeJson(response, 200, { collaborationGeneration })
+        } catch (error) {
+          console.error(`Failed to restore document ${documentId}.`, error)
+          writeJson(response, error instanceof RangeError ? 413 : 500, {
+            error: 'Document restore failed',
+          })
+        } finally {
+          restoringRooms.delete(roomName)
+        }
+      })()
       return
     }
 
@@ -423,12 +553,27 @@ export function createCollaborationServer(
         return
       }
 
+      if (restoringRooms.has(context.roomName)) {
+        rejectUpgrade(socket, 409, 'Document Restore In Progress')
+        return
+      }
+
       const authorization = options.authorize
         ? await options.authorize(context)
         : true
 
       if (!authorization) {
         rejectUpgrade(socket, 403, 'Forbidden')
+        return
+      }
+
+      if (
+        authorization !== true &&
+        authorization.collaborationGeneration !== undefined &&
+        context.requestedGeneration !==
+          authorization.collaborationGeneration
+      ) {
+        rejectUpgrade(socket, 409, 'Document Generation Changed')
         return
       }
 
@@ -602,6 +747,7 @@ async function startFromCommandLine(): Promise<void> {
       compactAfterUpdates: compactionThreshold,
       websocketCompression,
       websocketCompressionThresholdBytes,
+      internalToken: readCollaborationInternalToken(),
       persistence,
       authorize,
     })
@@ -621,6 +767,7 @@ async function startFromCommandLine(): Promise<void> {
     compactAfterUpdates: compactionThreshold,
     websocketCompression,
     websocketCompressionThresholdBytes,
+    internalToken: readCollaborationInternalToken(),
     persistence,
   })
   await listenFromCommandLine(

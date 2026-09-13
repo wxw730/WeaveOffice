@@ -29,10 +29,19 @@ interface UserRow {
 }
 
 interface AccessRow extends UserRow {
+  collaboration_generation: number | string
   document_id: string
   role: DocumentAccess['role']
   title: string
   type: DocumentAccess['document']['type']
+}
+
+function parseCollaborationGeneration(value: number | string): number {
+  const generation = Number(value)
+  if (!Number.isSafeInteger(generation) || generation < 1) {
+    throw new RangeError(`Invalid collaboration generation: ${value}`)
+  }
+  return generation
 }
 
 export interface MySqlAuthenticationServiceOptions {
@@ -189,7 +198,8 @@ export function createMySqlAuthenticationService(
       const tokenHash = hashSessionToken(token)
       const memberRows = await database.queryRows<AccessRow>(
         `select u.id, u.email, u.display_name, u.password_hash, m.role,
-                d.id as document_id, d.title, d.type
+                d.id as document_id, d.title, d.type,
+                d.collaboration_generation
          from sessions s
          join users u on u.id = s.user_id
          join document_members m on m.user_id = u.id
@@ -205,6 +215,9 @@ export function createMySqlAuthenticationService(
       if (memberRow) {
         return {
           document: {
+            collaborationGeneration: parseCollaborationGeneration(
+              memberRow.collaboration_generation,
+            ),
             id: memberRow.document_id,
             title: memberRow.title,
             type: memberRow.type,
@@ -220,7 +233,8 @@ export function createMySqlAuthenticationService(
 
       const shareRows = await database.queryRows<AccessRow>(
         `select u.id, u.email, u.display_name, u.password_hash, ds.role,
-                d.id as document_id, d.title, d.type
+                d.id as document_id, d.title, d.type,
+                d.collaboration_generation
          from sessions session
          join users u on u.id = session.user_id
          join documents d on d.collaboration_key = ?
@@ -239,6 +253,9 @@ export function createMySqlAuthenticationService(
       return shareRow
         ? {
             document: {
+              collaborationGeneration: parseCollaborationGeneration(
+                shareRow.collaboration_generation,
+              ),
               id: shareRow.document_id,
               title: shareRow.title,
               type: shareRow.type,

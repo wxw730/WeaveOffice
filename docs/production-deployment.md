@@ -12,9 +12,10 @@ Internet
 
 Express API + Collaboration Service
   └── MySQL 8 127.0.0.1:3306
+  └── MinIO / S3 compatible object storage
 ```
 
-首版不引入 Docker、Redis、对象存储或多实例。API、协作服务和 MySQL 不向公网开放，
+当前单机版不引入 Docker、Redis 或多实例。API、协作服务、MySQL 和 MinIO API 不向公网开放，
 腾讯云安全组只放行 SSH、HTTP 和 HTTPS。
 
 ## 1. 前置条件
@@ -87,7 +88,9 @@ sudo chmod 640 /etc/weaveoffice/weaveoffice.env
 sudo editor /etc/weaveoffice/weaveoffice.env
 ```
 
-必须替换 `DATABASE_URL` 中的密码。该文件不能提交到 Git。
+必须替换 `DATABASE_URL`、`COLLABORATION_INTERNAL_TOKEN` 和对象存储凭据。API 与协作服务读取
+同一环境文件，因此使用同一个内部令牌；`/internal` 不配置到 Nginx。文档版本存档、稳定图片和
+原始导入文件需要将 `OBJECT_STORAGE_ENABLED` 设置为 `true`。该文件不能提交到 Git。
 
 执行迁移：
 
@@ -114,6 +117,40 @@ sudo -u weaveoffice env \
 ```
 
 将 `office.example.com` 替换为真实域名。REST API 使用同域相对路径 `/api`，不需要额外配置。
+
+### 前端运行时配置
+
+协作房间的无操作自动退出时间不属于构建变量。前端每次启动页面时会读取
+`/runtime-config.json`，默认配置位于 `apps/web/public/runtime-config.json`：
+
+```json
+{
+  "collaboration": {
+    "roomIdleTimeoutMinutes": 3
+  }
+}
+```
+
+该值必须是大于 `0` 的分钟数。配置缺失、无法读取或格式错误时，前端会安全回退到 3 分钟。
+它是浏览器可以读取的公开配置文件，禁止在其中放置密码、密钥等敏感信息。
+
+当前单机部署可直接修改构建目录中的文件，用户刷新页面后生效，不需要重新构建：
+
+```bash
+sudo editor /opt/weaveoffice/app/dist/web/runtime-config.json
+```
+
+未来将前端打包成镜像时，把外部配置文件只读挂载到 Nginx 静态站点根目录即可。例如镜像静态
+根目录为 `/usr/share/nginx/html` 时：
+
+```bash
+docker run \
+  --mount type=bind,src=/etc/weaveoffice/runtime-config.json,dst=/usr/share/nginx/html/runtime-config.json,readonly \
+  weaveoffice-web:版本号
+```
+
+Kubernetes 中可使用 ConfigMap 以 `subPath` 挂载同一文件。Nginx 模板已对该地址设置
+`Cache-Control: no-store`，所以替换 ConfigMap/挂载文件后只需刷新页面，不需要重建镜像。
 
 ## 6. 安装 systemd 服务
 
@@ -202,6 +239,8 @@ curl --fail https://office.example.com/api/v1/status
 4. 在线人数、只读权限、成员移除和分享链接正常。
 5. 上传 XLSX 后可以打开，导出 XLSX 可以下载。
 6. 暂时断网再恢复，文档最终收敛。
+7. 编辑者使用保存按钮或 `Ctrl/Command + S` 生成版本，viewer 可预览，owner 可切换和删除；两个
+   在线窗口在切换后自动重载为目标版本。
 
 ## 9. 后续发布
 

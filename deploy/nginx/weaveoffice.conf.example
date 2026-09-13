@@ -51,6 +51,14 @@ server {
         proxy_buffering off;
     }
 
+    # Runtime product configuration must never be cached. It can be replaced or
+    # mounted independently from the frontend image, without rebuilding assets.
+    location = /runtime-config.json {
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        expires -1;
+        try_files $uri =404;
+    }
+
     location / {
         try_files $uri $uri/ /index.html;
     }

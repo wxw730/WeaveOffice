@@ -238,8 +238,54 @@ async function verify(): Promise<void> {
     assert.equal(Number(storageRows[0]?.snapshot_count), 1)
     assert.equal(Number(storageRows[0]?.update_count), 0)
 
+    destroyClient(restoredClient)
+    clients.delete(restoredClient)
+    await secondServer.close()
+    secondServer = null
+
+    const replacementDocument = new Y.Doc()
+    replacementDocument
+      .getMap<string>('mysql')
+      .set('restored-version', 'replacement content')
+    const replacementSnapshot = Y.encodeStateAsUpdate(replacementDocument)
+    replacementDocument.destroy()
+    const replacementPersistence = createMySqlCollaborationPersistence(database)
+    const generation = await replacementPersistence.replace(
+      documentKey,
+      replacementSnapshot,
+    )
+    assert.equal(generation, 2)
+    const replacementUpdate = await replacementPersistence.load(documentKey)
+    assert.ok(replacementUpdate)
+    const loadedReplacement = new Y.Doc()
+    Y.applyUpdate(loadedReplacement, replacementUpdate)
+    assert.equal(
+      loadedReplacement.getMap('mysql').get('restored-version'),
+      'replacement content',
+    )
+    assert.equal(loadedReplacement.getMap('mysql').has('first'), false)
+    loadedReplacement.destroy()
+    await replacementPersistence.close()
+
+    const replacementRows = await database.queryRows<{
+      generation: number | string
+      snapshot_count: number | string
+      update_count: number | string
+    }>(
+      `select d.collaboration_generation as generation,
+         (select count(*) from yjs_document_snapshots s
+          where s.document_id = d.id) as snapshot_count,
+         (select count(*) from yjs_document_updates u
+          where u.document_id = d.id) as update_count
+       from documents d where d.collaboration_key = ?`,
+      [documentKey],
+    )
+    assert.equal(Number(replacementRows[0]?.generation), 2)
+    assert.equal(Number(replacementRows[0]?.snapshot_count), 1)
+    assert.equal(Number(replacementRows[0]?.update_count), 0)
+
     console.log(
-      'MySQL persistence verification passed: concurrent sequencing, compaction, unknown-document rejection, WebSocket writes, and restart recovery.',
+      'MySQL persistence verification passed: concurrent sequencing, compaction, unknown-document rejection, WebSocket writes, restart recovery, and atomic version replacement.',
     )
   } finally {
     for (const client of clients) {

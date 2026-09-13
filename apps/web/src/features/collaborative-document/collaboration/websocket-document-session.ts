@@ -4,6 +4,7 @@ import * as Y from 'yjs'
 
 import {
   COLLABORATION_WEBSOCKET_PATH,
+  DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
   createCollaborationRoomName,
 } from '@weaveoffice/shared'
 import {
@@ -16,6 +17,7 @@ import {
   createLocalCollaborativeDocument,
   type LocalCollaborativeDocument,
 } from './local-collaborative-document'
+import { waitForCollaborationGenerationChange } from '../../../lib/collaboration-generation'
 
 const INITIAL_CONNECTION_TIMEOUT_MS = 10_000
 const INITIAL_SYNC_TIMEOUT_MS = 60_000
@@ -24,16 +26,20 @@ export interface WebsocketDocumentSession {
   readonly documentId: string
   readonly collaborativeDocument: LocalCollaborativeDocument
   readonly awareness: CollaborationAwareness
+  encodeSnapshot(): Uint8Array
   destroy(): void
 }
 
 export interface CreateWebsocketDocumentSessionOptions {
   documentId: string
+  collaborationGeneration?: number
   initialDocument: IDocumentData
   user?: CollaborationUserIdentity
   shareToken?: string
   signal?: AbortSignal
   onInitialSyncStatus?(status: CollaborationInitialSyncStatus): void
+  getCurrentGeneration?(): Promise<number>
+  onDocumentReplaced?(): void
 }
 
 function getServerUrl(): string {
@@ -112,15 +118,51 @@ export async function createWebsocketDocumentSession(
   options.signal?.throwIfAborted()
 
   const yDocument = new Y.Doc()
+  const providerParams: Record<string, string> = {}
+  if (options.shareToken) providerParams.shareToken = options.shareToken
+  if (options.collaborationGeneration !== undefined) {
+    providerParams.generation = String(options.collaborationGeneration)
+  }
   const provider = new WebsocketProvider(
     getServerUrl(),
     createCollaborationRoomName(options.documentId),
     yDocument,
-    options.shareToken
-      ? { params: { shareToken: options.shareToken }, disableBc: true }
+    Object.keys(providerParams).length > 0
+      ? { params: providerParams, disableBc: true }
       : undefined,
   )
   const awareness = createCollaborationAwareness(provider, options.user)
+  let replacementReported = false
+  let replacementCheck: Promise<void> | null = null
+  const reportReplacement = (): void => {
+    if (replacementReported) return
+    replacementReported = true
+    options.onDocumentReplaced?.()
+  }
+  const handleConnectionClose = (event: CloseEvent | null): void => {
+    if (event?.code === DOCUMENT_VERSION_RESTORED_CLOSE_CODE) {
+      if (!options.getCurrentGeneration || !options.collaborationGeneration) {
+        reportReplacement()
+        return
+      }
+      replacementCheck ??= waitForCollaborationGenerationChange(
+        options.getCurrentGeneration,
+        options.collaborationGeneration,
+      ).then(() => reportReplacement())
+      return
+    }
+    if (!event) return
+    if (!options.getCurrentGeneration || !options.collaborationGeneration) return
+    replacementCheck ??= waitForCollaborationGenerationChange(
+      options.getCurrentGeneration,
+      options.collaborationGeneration,
+      { attempts: 1 },
+    ).then((changed) => {
+      if (changed) reportReplacement()
+      replacementCheck = null
+    })
+  }
+  provider.on('connection-close', handleConnectionClose)
 
   try {
     await waitForInitialSync(
@@ -138,15 +180,20 @@ export async function createWebsocketDocumentSession(
       documentId: options.documentId,
       collaborativeDocument,
       awareness,
+      encodeSnapshot() {
+        return Y.encodeStateAsUpdate(collaborativeDocument.document)
+      },
       destroy() {
         if (destroyed) return
         destroyed = true
+        provider.off('connection-close', handleConnectionClose)
         awareness.destroy()
         provider.destroy()
         collaborativeDocument.destroy()
       },
     }
   } catch (error) {
+    provider.off('connection-close', handleConnectionClose)
     awareness.destroy()
     provider.destroy()
     yDocument.destroy()
