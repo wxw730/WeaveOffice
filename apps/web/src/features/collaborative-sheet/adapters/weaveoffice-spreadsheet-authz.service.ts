@@ -58,6 +58,7 @@ export interface SpreadsheetPermissionMember {
 }
 
 export interface WeaveOfficeSpreadsheetAuthzOptions {
+  allowCopy?: boolean
   canManage: boolean
   currentUserId?: string
   documentRole: SpreadsheetPermissionMember['role']
@@ -520,6 +521,10 @@ export class WeaveOfficeSpreadsheetAuthzService implements IAuthzIoService {
 
   private isActionAllowed(objectID: string, action: UnitAction): boolean {
     const isOwner = this.options.canManage
+    if (action === UnitAction.Copy && this.options.allowCopy) {
+      return true
+    }
+
     if (
       action === UnitAction.CreatePermissionObject ||
       action === UnitAction.ManageCollaborator ||

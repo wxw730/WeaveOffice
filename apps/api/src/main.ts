@@ -1,7 +1,10 @@
 import { pathToFileURL } from 'node:url'
 
 import { createMySqlAuthenticationService } from '@weaveoffice/auth'
-import { createMySqlCollaborationPersistence } from '@weaveoffice/collaboration-core'
+import {
+  createMySqlCollaborationPersistence,
+  createObjectStorageCollaborationSnapshotStore,
+} from '@weaveoffice/collaboration-core'
 import {
   createMySqlDatabase,
   readDatabaseConfig,
@@ -30,17 +33,18 @@ async function startFromCommandLine(): Promise<void> {
   const config = readApiServerRuntimeConfig()
   const database = createMySqlDatabase(readDatabaseConfig())
   const objectStorageConfig = readOptionalObjectStorageConfig()
-  const objectStorage = objectStorageConfig
-    ? createS3ObjectStorage(objectStorageConfig)
-    : undefined
-  const files =
-    objectStorage && objectStorageConfig
-      ? createFileService({
-          bucket: objectStorageConfig.bucket,
-          metadata: createMySqlUploadedFileMetadataService(database),
-          storage: objectStorage,
-        })
-      : undefined
+  if (!objectStorageConfig) {
+    await database.close()
+    throw new Error(
+      'OBJECT_STORAGE_ENABLED=true is required for MySQL collaboration snapshots.',
+    )
+  }
+  const objectStorage = createS3ObjectStorage(objectStorageConfig)
+  const files = createFileService({
+    bucket: objectStorageConfig.bucket,
+    metadata: createMySqlUploadedFileMetadataService(database),
+    storage: objectStorage,
+  })
   const authentication = createMySqlAuthenticationService(database)
   const documents = createMySqlDocumentService(database)
   const documentImporter = createDocxImporter()
@@ -48,18 +52,15 @@ async function startFromCommandLine(): Promise<void> {
   const spreadsheetImporter = createSpreadsheetImporter()
   const exportPersistence = createMySqlCollaborationPersistence(database, {
     closeDatabaseOnClose: false,
+    snapshots: createObjectStorageCollaborationSnapshotStore(objectStorage),
   })
   const documentExporter = createDocumentExporter(exportPersistence)
   const spreadsheetExporter = createSpreadsheetExporter(exportPersistence)
-  const versions = files
-    ? createMySqlDocumentVersionService(database, files)
-    : undefined
-  const versionRestorer = versions
-    ? createCollaborationDocumentRestorer({
-        baseUrl: config.collaborationInternalUrl,
-        token: config.collaborationInternalToken,
-      })
-    : undefined
+  const versions = createMySqlDocumentVersionService(database, files)
+  const versionRestorer = createCollaborationDocumentRestorer({
+    baseUrl: config.collaborationInternalUrl,
+    token: config.collaborationInternalToken,
+  })
   const server = createApiServer({
     authentication,
     database,

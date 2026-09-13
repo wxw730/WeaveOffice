@@ -18,7 +18,10 @@ import {
   createDocxImporter,
   DOCX_MIME_TYPE,
 } from '@weaveoffice/document-import'
-import { createMySqlCollaborationPersistence } from '@weaveoffice/collaboration-core'
+import {
+  createMySqlCollaborationPersistence,
+  createObjectStorageCollaborationSnapshotStore,
+} from '@weaveoffice/collaboration-core'
 import {
   createFileService,
   createMySqlUploadedFileMetadataService,
@@ -79,6 +82,7 @@ async function verify(): Promise<void> {
   })
   const exportPersistence = createMySqlCollaborationPersistence(database, {
     closeDatabaseOnClose: false,
+    snapshots: createObjectStorageCollaborationSnapshotStore(objectStorage),
   })
   const server = createApiServer({
     authentication,

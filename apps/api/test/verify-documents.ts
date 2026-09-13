@@ -378,9 +378,13 @@ async function verify(): Promise<void> {
       assert.equal(secondTrashResponse.statusCode, 200)
       await database.execute(
         `insert into yjs_document_snapshots
-           (document_id, sequence, snapshot, state_vector)
-         values (?, 0, ?, ?)`,
-        [apiDocument.id, Buffer.from([0]), Buffer.from([0])],
+           (document_id, sequence, object_key, byte_size, sha256)
+         values (?, 0, ?, 1, ?)`,
+        [
+          apiDocument.id,
+          `verification/${randomUUID()}/snapshot.yjs`,
+          'd'.repeat(64),
+        ],
       )
       await database.execute(
         `insert into yjs_document_updates (document_id, sequence, \`update\`)

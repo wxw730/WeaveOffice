@@ -35,6 +35,7 @@ onMounted(async () => {
       container.value,
       workbook.toWorkbookData(),
       {
+        allowCopyInReadOnly: true,
         collaborativeWorkbook: workbook,
         documentId: props.documentId,
         imageStorage: {

@@ -164,14 +164,18 @@ COLLABORATION_COMPACT_AFTER_UPDATES=500
 COLLABORATION_WEBSOCKET_COMPRESSION_ENABLED=true
 COLLABORATION_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES=1024
 DATABASE_URL=mysql://user:password@host:3306/weave_office
+OBJECT_STORAGE_ENABLED=true
+OBJECT_STORAGE_ENDPOINT=http://127.0.0.1:9000
+OBJECT_STORAGE_BUCKET=weaveoffice
 LOCAL_DEVELOPMENT_PASSWORD=replace-with-local-development-password
 ```
 
 服务端支持 `HOST`、`PORT`、`COLLABORATION_PERSISTENCE`、`COLLABORATION_DATA_DIR` 和
 `COLLABORATION_COMPACT_AFTER_UPDATES` 环境变量，并预留了 `authorize` 鉴权钩子。
-`COLLABORATION_PERSISTENCE` 可设为 `mysql`、`leveldb` 或 `memory`。MySQL 模式把每个
-Yjs 增量按文档内原子序号写入 `yjs_document_updates`；单个活跃房间默认累计 500 个更新后，
-合并为 `yjs_document_snapshots` 快照，房间空闲回收或服务关闭前还会执行最终压缩。设置阈值为
+`COLLABORATION_PERSISTENCE` 可设为 `mysql`、`leveldb` 或 `memory`。MySQL 模式必须同时启用
+MinIO/S3 对象存储：每个 Yjs 增量按文档内原子序号写入 `yjs_document_updates`；单个活跃房间默认
+累计 500 个更新后，完整快照正文写入对象存储，`yjs_document_snapshots` 只保存对象键、大小、
+SHA-256、ETag 和序号。房间空闲回收或服务关闭前还会执行最终压缩。设置阈值为
 `0` 可关闭活跃期间的自动压缩，但不会关闭空闲和退出压缩。重新进入房间或重启服务后可以
 恢复，Awareness 在线状态不会落库。LevelDB 模式必须同时配置 `COLLABORATION_DATA_DIR`；
 `memory` 模式不持久化。
@@ -197,9 +201,10 @@ WebSocket 压缩阈值不是非负整数，或者 WebSocket 压缩开关不是 `
 Cookie 会自动增加 `Secure`；服务端只保存会话令牌的 SHA-256 摘要，密码使用带随机盐的 scrypt。
 
 本地开发直接连接安装在主机上的 MySQL 8，默认地址是 `127.0.0.1:3306`，项目数据库为
-`weave_office`。Express API 通过 `mysql2` 和原生参数化 SQL 连接数据库，首批用户、文档、成员、
-Yjs 快照和增量表已经纳入版本化迁移。协作 WebSocket 已由 MySQL 持久化适配器接管；文档元数据
-来自 `documents`，协作内容从最新快照和其后的有序增量恢复。LevelDB 仅保留为显式选择的
+`weave_office`。Express API 通过 `mysql2` 和原生参数化 SQL 连接数据库，用户、文档、成员、
+Yjs 快照元数据和增量表已经纳入版本化迁移。协作 WebSocket 已由 MySQL 持久化适配器接管；
+文档元数据来自 `documents`，协作内容从对象存储中的最新快照和 MySQL 中其后的有序增量恢复。
+LevelDB 仅保留为显式选择的
 单机兼容模式，不会自动迁移到 MySQL。详细结构见
 [数据库结构与迁移](docs/database-schema.md)。
 

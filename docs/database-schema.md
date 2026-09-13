@@ -6,8 +6,9 @@
 
 Express API 和协作 WebSocket 服务均连接 MySQL 8。运行时使用 `mysql2/promise`、参数化原生
 SQL 和 InnoDB 事务；项目内轻量迁移器负责按版本执行 SQL 文件，不依赖 ORM 或数据库代码生成器。
-`documents.collaboration_key` 是路由中的公开文档标识，协作内容由
-`yjs_document_snapshots` 和 `yjs_document_updates` 持久化。LevelDB 只保留为显式启用的单机
+`documents.collaboration_key` 是路由中的公开文档标识。协作增量由 `yjs_document_updates`
+持久化，自动压缩快照正文位于 MinIO/S3，`yjs_document_snapshots` 只保存对象元数据。LevelDB
+只保留为显式启用的单机
 兼容模式，不会与 MySQL 双写，也不会自动迁移历史数据。
 
 ## 首批表
@@ -22,11 +23,12 @@ SQL 和 InnoDB 事务；项目内轻量迁移器负责按版本执行 SQL 文件
 | `document_shares` | 分享权限、有效期、令牌摘要及后续密码/取消分享扩展字段 |
 | `document_versions` | 用户手动版本的文档归属、对象文件、创建者和软删除时间，不保存版本正文 |
 | `uploaded_files` | 对象存储文件的归属、对象键、摘要、大小、用途和生命周期 |
-| `yjs_document_snapshots` | Yjs 压缩快照、状态向量和文档内序号 |
+| `yjs_document_snapshots` | 自动快照的对象键、大小、SHA-256、ETag 和文档内序号；不保存正文 |
 | `yjs_document_updates` | 快照之后的 Yjs 二进制增量和文档内序号 |
 
 `spreadsheet` 和 `document`（Word/DOCX）共用 `documents`，但使用独立的编辑器适配器。Yjs
-二进制内容使用 `LONGBLOB`，不会把整份工作簿 JSON 写入业务表。UUID 由 Node.js 应用层生成，
+增量使用 `LONGBLOB`，完整自动快照二进制和状态向量均不进入 MySQL。需要状态向量时从恢复后的
+`Y.Doc` 即时计算。UUID 由 Node.js 应用层生成，
 以 `CHAR(36)` 和 `ascii_bin` 保存；业务文本统一使用 `utf8mb4_0900_ai_ci`。
 
 时间字段使用 `DATETIME(3)`，应用和连接统一按 UTC 读写。密码使用 Node.js scrypt 和每个密码独立
@@ -34,11 +36,13 @@ SQL 和 InnoDB 事务；项目内轻量迁移器负责按版本执行 SQL 文件
 
 每次增量写入都会在 InnoDB 事务中通过 `SELECT ... FOR UPDATE` 锁定文档行，再原子增加
 `documents.collaboration_sequence`，避免并发写入分配重复序号，同时更新文档的 `updated_at`。
-加载文档时在 Repeatable Read 事务中读取最新快照以及快照后的有序增量；压缩时锁定文档行、
-生成完整 Yjs 快照，并删除已覆盖的增量和旧快照。数据库中不存在对应 `collaboration_key` 时，
+加载文档时在 Repeatable Read 事务中读取最新快照元数据、从对象存储校验并读取正文，再读取快照
+后的有序增量；压缩时锁定文档行、把完整 Yjs 快照写入对象存储、提交新元数据，并删除已覆盖的
+增量和旧快照元数据。数据库中不存在对应 `collaboration_key` 时，
 WebSocket 升级返回 404，不会隐式创建空文档。
 
-用户切换历史版本时，在同一事务中清空当前文档的系统快照与增量、写入目标完整快照，并增加
+用户切换历史版本时，先把目标完整快照写入对象存储，再在同一 MySQL 事务中清空当前文档的旧
+系统快照元数据与增量、写入新快照元数据，并增加
 `documents.collaboration_generation`。WebSocket 连接携带该代际，防止恢复前残留页面把旧内容
 重新合并回来。用户手动保存的版本正文不写入 MySQL，完整 Yjs 二进制位于对象存储，MySQL
 `document_versions.file_id` 关联 `uploaded_files` 元数据。
@@ -78,7 +82,12 @@ npm run verify:database
 npm run verify:mysql-persistence
 ```
 
-迁移器使用 MySQL `GET_LOCK()` 防止多个发布任务同时迁移，并把文件 SHA-256 写入
+应用级迁移入口是 `scripts/migrate-database.ts`。迁移器使用 MySQL `GET_LOCK()` 防止多个发布
+任务同时迁移，并把文件 SHA-256 写入
 `database_migrations`。MySQL DDL 会隐式提交，因此数据库迁移应作为部署前的单独任务运行，不能
 依赖业务进程启动时自动修改表结构。每条迁移语句应设计为可安全重试，并在生产执行前完成备份和
 SQL 审查。
+
+`0004`/`0005` 是受控的数据迁移：先暂存对象元数据列，逐份上传旧 `snapshot`、核对大小与
+SHA-256，再删除 MySQL 二进制列。该首次迁移必须在 API 和协作服务停止写入后执行；失败时可直接
+重跑。运行 MySQL 持久化模式时对象存储是必需依赖，不能再设置为关闭。

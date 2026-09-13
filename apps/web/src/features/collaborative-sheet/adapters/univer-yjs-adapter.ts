@@ -1,9 +1,7 @@
 import type { ICellData, IDisposable } from '@univerjs/core'
 import type { FUniver } from '@univerjs/core/facade'
-import type {
-  FWorksheet,
-  ISheetValueChangedEventParams,
-} from '@univerjs/sheets/facade'
+import type { ISetRangeValuesMutationParams } from '@univerjs/sheets'
+import type { ISheetValueChangedEventParams } from '@univerjs/sheets/facade'
 import type * as Y from 'yjs'
 
 import {
@@ -20,12 +18,6 @@ interface ChangedCell {
   data: ICellData | null
 }
 
-interface ChangedCellRun {
-  row: number
-  startColumn: number
-  cells: ChangedCell[]
-}
-
 interface SheetCellsObserver {
   cells: Y.Map<ICellData>
   handler: (event: Y.YMapEvent<ICellData>, transaction: Y.Transaction) => void
@@ -34,6 +26,12 @@ interface SheetCellsObserver {
 type ResettableCellData = Omit<ICellData, 'custom'> & {
   custom: ICellData['custom'] | null
 }
+
+/** Univer 0.25.1 mutation used to replay peer values without user-edit checks. */
+export const REMOTE_CELL_VALUE_MUTATION_ID = 'sheet.mutation.set-range-values'
+export const REMOTE_CELL_VALUE_EXECUTION_OPTIONS = {
+  fromCollab: true,
+} as const
 
 function createOverwriteCellData(data: ICellData): ICellData {
   const resettableData: ResettableCellData = {
@@ -313,145 +311,36 @@ export class UniverYjsAdapter {
       })
     }
 
-    const updatedRuns = this.createHorizontalRuns(
-      changedCells.filter((cell) => cell.data !== null),
-    )
-    const deletedRuns = this.createHorizontalRuns(
-      changedCells.filter((cell) => cell.data === null),
-    )
+    if (changedCells.length === 0) {
+      return
+    }
 
+    const cellValue: NonNullable<
+      ISetRangeValuesMutationParams['cellValue']
+    > = {}
+
+    for (const cell of changedCells) {
+      const rowValues = cellValue[cell.row] ?? {}
+      rowValues[cell.column] =
+        cell.data === null ? null : createOverwriteCellData(cell.data)
+      cellValue[cell.row] = rowValues
+    }
     this.applyingYjsChanges += 1
 
     try {
-      this.applyUpdatedRuns(worksheet, updatedRuns)
-      this.applyDeletedRuns(worksheet, deletedRuns)
+      this.options.remoteApplyGuard.run(() => {
+        this.options.univerAPI.syncExecuteCommand<ISetRangeValuesMutationParams>(
+          REMOTE_CELL_VALUE_MUTATION_ID,
+          {
+            unitId: this.options.workbookId,
+            subUnitId: sheetId,
+            cellValue,
+          },
+          REMOTE_CELL_VALUE_EXECUTION_OPTIONS,
+        )
+      })
     } finally {
       this.applyingYjsChanges -= 1
-    }
-  }
-
-  private createHorizontalRuns(changes: ChangedCell[]): ChangedCellRun[] {
-    const sortedChanges = [...changes].sort(
-      (left, right) => left.row - right.row || left.column - right.column,
-    )
-    const runs: ChangedCellRun[] = []
-
-    for (const change of sortedChanges) {
-      const currentRun = runs.at(-1)
-
-      if (
-        currentRun &&
-        currentRun.row === change.row &&
-        currentRun.startColumn + currentRun.cells.length === change.column
-      ) {
-        currentRun.cells.push(change)
-      } else {
-        runs.push({
-          row: change.row,
-          startColumn: change.column,
-          cells: [change],
-        })
-      }
-    }
-
-    return runs
-  }
-
-  private applyUpdatedRuns(
-    worksheet: FWorksheet,
-    runs: readonly ChangedCellRun[],
-  ): void {
-    let runIndex = 0
-
-    while (runIndex < runs.length) {
-      const firstRun = runs[runIndex]
-
-      if (!firstRun) {
-        break
-      }
-
-      const values: ICellData[][] = [
-        firstRun.cells.map((cell) =>
-          createOverwriteCellData(cell.data as ICellData),
-        ),
-      ]
-      let nextRunIndex = runIndex + 1
-
-      while (nextRunIndex < runs.length) {
-        const nextRun = runs[nextRunIndex]
-
-        if (
-          !nextRun ||
-          nextRun.row !== firstRun.row + values.length ||
-          nextRun.startColumn !== firstRun.startColumn ||
-          nextRun.cells.length !== firstRun.cells.length
-        ) {
-          break
-        }
-
-        values.push(
-          nextRun.cells.map((cell) =>
-            createOverwriteCellData(cell.data as ICellData),
-          ),
-        )
-        nextRunIndex += 1
-      }
-
-      worksheet
-        .getRange(
-          firstRun.row,
-          firstRun.startColumn,
-          values.length,
-          firstRun.cells.length,
-        )
-        .setValues(values)
-
-      runIndex = nextRunIndex
-    }
-  }
-
-  private applyDeletedRuns(
-    worksheet: FWorksheet,
-    runs: readonly ChangedCellRun[],
-  ): void {
-    let runIndex = 0
-
-    while (runIndex < runs.length) {
-      const firstRun = runs[runIndex]
-
-      if (!firstRun) {
-        break
-      }
-
-      let rowCount = 1
-      let nextRunIndex = runIndex + 1
-
-      while (nextRunIndex < runs.length) {
-        const nextRun = runs[nextRunIndex]
-
-        if (
-          !nextRun ||
-          nextRun.row !== firstRun.row + rowCount ||
-          nextRun.startColumn !== firstRun.startColumn ||
-          nextRun.cells.length !== firstRun.cells.length
-        ) {
-          break
-        }
-
-        rowCount += 1
-        nextRunIndex += 1
-      }
-
-      worksheet
-        .getRange(
-          firstRun.row,
-          firstRun.startColumn,
-          rowCount,
-          firstRun.cells.length,
-        )
-        .clear()
-
-      runIndex = nextRunIndex
     }
   }
 }

@@ -3,12 +3,17 @@ import * as Y from 'yjs'
 import {
   analyzeCollaborationDocument,
   createMySqlCollaborationPersistence,
+  createObjectStorageCollaborationSnapshotStore,
   type CollaborationDocumentMetrics,
 } from '@weaveoffice/collaboration-core'
 import {
   createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
+import {
+  createS3ObjectStorage,
+  readOptionalObjectStorageConfig,
+} from '@weaveoffice/object-storage'
 
 interface CliOptions {
   all: boolean
@@ -203,9 +208,11 @@ function printResults(results: DocumentDiagnosticResult[]): void {
       样式引用单元格: result.metrics.totals.cells.styleReferenceCells,
       样式字典: result.metrics.styleCatalogEntries,
       合并后Yjs: formatBytes(result.metrics.encodedBytes),
-      数据库存储: formatBytes(
+      持久化总量: formatBytes(
         result.storage.snapshotBytes + result.storage.updateBytes,
       ),
+      对象快照: formatBytes(result.storage.snapshotBytes),
+      MySQL增量: formatBytes(result.storage.updateBytes),
       加载毫秒: result.timings.loadMilliseconds,
     })),
   )
@@ -239,7 +246,15 @@ async function main(): Promise<void> {
   if (!options) return
 
   const database = createMySqlDatabase(readDatabaseConfig())
-  const persistence = createMySqlCollaborationPersistence(database)
+  const storageConfig = readOptionalObjectStorageConfig()
+  if (!storageConfig) {
+    await database.close()
+    throw new Error('对象存储未启用，无法读取协作文档快照。')
+  }
+  const objectStorage = createS3ObjectStorage(storageConfig)
+  const persistence = createMySqlCollaborationPersistence(database, {
+    snapshots: createObjectStorageCollaborationSnapshotStore(objectStorage),
+  })
 
   try {
     const rows = selectDocuments(await database.queryRows<DocumentStorageRow>(
@@ -250,8 +265,8 @@ async function main(): Promise<void> {
          d.status,
          d.collaboration_sequence as sequence,
          coalesce((select count(*) from yjs_document_snapshots s where s.document_id = d.id), 0) as snapshot_count,
-         coalesce((select sum(octet_length(s.snapshot)) from yjs_document_snapshots s where s.document_id = d.id), 0) as snapshot_bytes,
-         coalesce((select octet_length(s.snapshot) from yjs_document_snapshots s where s.document_id = d.id order by s.sequence desc limit 1), 0) as latest_snapshot_bytes,
+         coalesce((select sum(s.byte_size) from yjs_document_snapshots s where s.document_id = d.id), 0) as snapshot_bytes,
+         coalesce((select s.byte_size from yjs_document_snapshots s where s.document_id = d.id order by s.sequence desc limit 1), 0) as latest_snapshot_bytes,
          coalesce((select count(*) from yjs_document_updates u where u.document_id = d.id), 0) as update_count,
          coalesce((select sum(octet_length(u.\`update\`)) from yjs_document_updates u where u.document_id = d.id), 0) as update_bytes
        from documents d
@@ -309,6 +324,7 @@ async function main(): Promise<void> {
     }
   } finally {
     await persistence.close()
+    await objectStorage.close()
     await database.close()
   }
 }

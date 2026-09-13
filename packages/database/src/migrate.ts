@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
-import { readDatabaseConfig } from './config.js'
-import { createMySqlDatabase, type AppDatabase } from './database.js'
+import {
+  type AppDatabase,
+  type DatabaseConnection,
+} from './database.js'
 
 const MIGRATION_LOCK_NAME = 'weaveoffice_database_migrations'
 const MIGRATION_DIRECTORY = fileURLToPath(
@@ -14,6 +16,15 @@ const STATEMENT_BREAKPOINT = '-- statement-breakpoint'
 interface MigrationRow {
   checksum: string
   version: string
+}
+
+export interface DatabaseMigrationContext {
+  connection: DatabaseConnection
+  version: string
+}
+
+export interface DatabaseMigrationOptions {
+  beforeApply?: (context: DatabaseMigrationContext) => Promise<void>
 }
 
 function checksum(content: string): string {
@@ -27,7 +38,10 @@ function splitStatements(content: string): string[] {
     .filter(Boolean)
 }
 
-export async function migrateDatabase(database: AppDatabase): Promise<void> {
+export async function migrateDatabase(
+  database: AppDatabase,
+  options: DatabaseMigrationOptions = {},
+): Promise<void> {
   const connection = await database.getConnection()
 
   try {
@@ -76,6 +90,8 @@ export async function migrateDatabase(database: AppDatabase): Promise<void> {
         continue
       }
 
+      await options.beforeApply?.({ connection, version })
+
       for (const statement of splitStatements(content)) {
         await connection.execute(statement)
       }
@@ -95,24 +111,4 @@ export async function migrateDatabase(database: AppDatabase): Promise<void> {
       connection.release()
     }
   }
-}
-
-async function runMigrations(): Promise<void> {
-  const database = createMySqlDatabase(readDatabaseConfig())
-
-  try {
-    await migrateDatabase(database)
-    console.log('Database migrations completed successfully.')
-  } finally {
-    await database.close()
-  }
-}
-
-const entryPath = process.argv[1]
-
-if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
-  void runMigrations().catch((error: unknown) => {
-    console.error('Database migration failed.', error)
-    process.exitCode = 1
-  })
 }

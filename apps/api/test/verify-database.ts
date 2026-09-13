@@ -118,9 +118,13 @@ async function verify(): Promise<void> {
       assert.equal((await files.findById(reservedFile.id))?.status, 'deleted')
       await connection.execute(
         `insert into yjs_document_snapshots
-           (document_id, sequence, snapshot, state_vector)
-         values (?, 1, ?, ?)`,
-        [documentId, Buffer.from([1, 2, 3]), Buffer.from([4, 5])],
+           (document_id, sequence, object_key, byte_size, sha256)
+         values (?, 1, ?, 3, ?)`,
+        [
+          documentId,
+          `verification/${randomUUID()}/snapshot.yjs`,
+          'c'.repeat(64),
+        ],
       )
       await connection.execute(
         `insert into yjs_document_updates (document_id, sequence, \`update\`)
@@ -132,7 +136,7 @@ async function verify(): Promise<void> {
         snapshot_size: number | string
         update_size: number | string
       }>(
-        `select octet_length(s.snapshot) as snapshot_size,
+        `select s.byte_size as snapshot_size,
                 octet_length(u.\`update\`) as update_size
          from yjs_document_snapshots s
          join yjs_document_updates u on u.document_id = s.document_id
@@ -149,6 +153,17 @@ async function verify(): Promise<void> {
           update_size: 3,
         },
       )
+
+      const removedSnapshotColumnRows = await connection.queryRows<{
+        count: number
+      }>(
+        `select count(*) as count
+         from information_schema.columns
+         where table_schema = database()
+           and table_name = 'yjs_document_snapshots'
+           and column_name in ('snapshot', 'state_vector')`,
+      )
+      assert.equal(Number(removedSnapshotColumnRows[0]?.count), 0)
     } finally {
       await connection.rollback()
       connection.release()
@@ -180,7 +195,7 @@ async function verify(): Promise<void> {
     }
 
     console.log(
-      'MySQL verification passed: connectivity, migrations, file metadata lifecycle, binary Yjs storage, rollback, and API readiness.',
+      'MySQL verification passed: connectivity, migrations, object-backed Yjs snapshot metadata, binary Yjs updates, rollback, and API readiness.',
     )
   } finally {
     await database.close()

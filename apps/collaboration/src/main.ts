@@ -15,6 +15,7 @@ import {
   createCollaborationRoomPersistence,
   createLeveldbCollaborationPersistence,
   createMySqlCollaborationPersistence,
+  createObjectStorageCollaborationSnapshotStore,
   DEFAULT_COLLABORATION_COMPACTION_THRESHOLD,
   CollaborationDocumentNotFoundError,
   type CollaborationPersistence,
@@ -24,6 +25,10 @@ import {
   createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
+import {
+  createS3ObjectStorage,
+  readOptionalObjectStorageConfig,
+} from '@weaveoffice/object-storage'
 import {
   COLLABORATION_WEBSOCKET_PATH,
   DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
@@ -727,20 +732,31 @@ async function startFromCommandLine(): Promise<void> {
     persistenceDescription = `LevelDB: ${persistenceDirectory}`
   } else if (persistenceMode === 'mysql') {
     const database = createMySqlDatabase(readDatabaseConfig())
-    try {
-      await database.check()
-    } catch (error) {
+    const objectStorageConfig = readOptionalObjectStorageConfig()
+    if (!objectStorageConfig) {
       await database.close()
-      throw new Error('Unable to connect to MySQL collaboration storage.', {
-        cause: error,
-      })
+      throw new Error(
+        'OBJECT_STORAGE_ENABLED=true is required for MySQL collaboration snapshots.',
+      )
+    }
+    const objectStorage = createS3ObjectStorage(objectStorageConfig)
+    try {
+      await Promise.all([database.check(), objectStorage.check()])
+    } catch (error) {
+      await Promise.all([database.close(), objectStorage.close()])
+      throw new Error(
+        'Unable to connect to MySQL or object-storage collaboration persistence.',
+        { cause: error },
+      )
     }
     persistence = createMySqlCollaborationPersistence(database, {
       closeDatabaseOnClose: true,
+      closeSnapshotsOnClose: true,
+      snapshots: createObjectStorageCollaborationSnapshotStore(objectStorage),
     })
     const authentication = createMySqlAuthenticationService(database)
     const authorize = createSessionDocumentAuthorizer(authentication)
-    persistenceDescription = 'MySQL with session authorization'
+    persistenceDescription = 'MySQL updates + object-storage snapshots with session authorization'
     const server = createCollaborationServer({
       host: process.env.HOST ?? DEFAULT_HOST,
       port: configuredPort,

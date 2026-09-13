@@ -1006,7 +1006,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
     await memberDialog
       .getByLabel('通过已注册邮箱添加成员')
       .fill(viewerGrant.user.email)
-    await memberDialog.getByLabel('新成员权限').selectOption('viewer')
+    await memberDialog.getByLabel('新成员权限').selectOption('editor')
     await memberDialog.getByRole('button', { name: '添加成员' }).click()
     await expect(
       memberDialog.locator('.member-row').filter({
@@ -1281,7 +1281,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
       expect(permissionMemberListRequests).toBe(1)
       await permissionPicker
         .locator('.el-tree-node')
-        .filter({ hasText: 'Browser Member' })
+        .filter({ hasText: 'Browser Viewer' })
         .last()
         .locator('.el-checkbox')
         .click()
@@ -1303,14 +1303,14 @@ test('login cookie protects the document route and authenticates WebSocket acces
       })
       const editorAsViewerNode = viewPermissionPicker
         .locator('.el-tree-node')
-        .filter({ hasText: 'Browser Member' })
+        .filter({ hasText: 'Browser Viewer' })
         .last()
       await expect(editorAsViewerNode.locator('.el-checkbox')).toHaveClass(
         /is-disabled/,
       )
       await viewPermissionPicker
         .locator('.el-tree-node')
-        .filter({ hasText: 'Browser Viewer' })
+        .filter({ hasText: 'Browser Member' })
         .last()
         .locator('.el-checkbox')
         .click()
@@ -1331,17 +1331,29 @@ test('login cookie protects the document route and authenticates WebSocket acces
           ),
         )
         .toMatchObject({
-          allowedUserIds: [memberGrant.user.id],
+          allowedUserIds: [viewerGrant.user.id],
           description: '指定成员保护',
           unitType: 'range',
           viewMode: 'specified',
-          viewUserIds: [viewerGrant.user.id],
+          viewUserIds: [memberGrant.user.id],
         })
       const protectedSheetId = await ownerPermissionPage.evaluate(
         () =>
           window.__COLLABORATIVE_SHEET_E2E__?.getPermissionRules()[0]
             ?.sheetId ?? '',
       )
+      let protectedPermissionId = await ownerPermissionPage.evaluate(
+        () =>
+          window.__COLLABORATIVE_SHEET_E2E__?.getPermissionRules()[0]
+            ?.permissionId ?? '',
+      )
+      const protectedNativeRuleId = await ownerPermissionPage.evaluate(
+        () =>
+          window.__COLLABORATIVE_SHEET_E2E__?.getPermissionRules()[0]
+            ?.nativeRuleId ?? '',
+      )
+      expect(protectedPermissionId).toBeTruthy()
+      expect(protectedNativeRuleId).toBeTruthy()
       await expect
         .poll(() =>
           memberPage.evaluate(
@@ -1354,7 +1366,232 @@ test('login cookie protects the document route and authenticates WebSocket acces
             protectedSheetId,
           ),
         )
+        .toBe(false)
+
+      const protectedValue = `owner-protected-${randomUUID()}`
+      await ownerPermissionPage.evaluate(
+        ({ sheetId, value }) => {
+          window.__COLLABORATIVE_SHEET_E2E__?.setCellValue(
+            sheetId,
+            0,
+            0,
+            value,
+          )
+        },
+        { sheetId: protectedSheetId, value: protectedValue },
+      )
+      await expect
+        .poll(() =>
+          memberPage.evaluate(
+            (sheetId) =>
+              window.__COLLABORATIVE_SHEET_E2E__?.getCellValue(
+                sheetId,
+                0,
+                0,
+              ),
+            protectedSheetId,
+          ),
+        )
+        .toBe(protectedValue)
+      await expect(
+        memberPage.getByText(
+          '该范围已被保护，目前无编辑权限。如需编辑，请联系创建者。',
+          { exact: true },
+        ),
+      ).toHaveCount(0)
+
+      await ownerPermissionPage.evaluate(async (permissionId) => {
+        const driver = window.__COLLABORATIVE_SHEET_E2E__
+        if (!driver || !(await driver.openPermissionRule(permissionId))) {
+          throw new Error('Failed to open the existing permission rule.')
+        }
+      }, protectedPermissionId)
+      await ownerPermissionPage
+        .getByRole('button', { name: '添加人员' })
+        .first()
+        .click()
+      const editGrantPicker = ownerPermissionPage.getByRole('dialog', {
+        name: '添加编辑成员',
+      })
+      await editGrantPicker
+        .locator('.el-tree-node')
+        .filter({ hasText: 'Browser Member' })
+        .last()
+        .locator('.el-checkbox')
+        .click()
+      await editGrantPicker
+        .getByRole('button', { name: '确定', exact: true })
+        .click()
+      await ownerPermissionPage
+        .getByRole('button', { name: '确认', exact: true })
+        .click()
+
+      await expect
+        .poll(() =>
+          ownerPermissionPage.evaluate(
+            ({ memberUserId, nativeRuleId }) => {
+              const rule = window.__COLLABORATIVE_SHEET_E2E__
+                ?.getPermissionRules()
+                .find((item) => item.nativeRuleId === nativeRuleId)
+              return Boolean(
+                rule?.editUserIds.includes(memberUserId) &&
+                  !rule.viewUserIds.includes(memberUserId),
+              )
+            },
+            {
+              memberUserId: memberGrant.user.id,
+              nativeRuleId: protectedNativeRuleId,
+            },
+          ),
+        )
         .toBe(true)
+      protectedPermissionId = await ownerPermissionPage.evaluate(
+        (nativeRuleId) =>
+          window.__COLLABORATIVE_SHEET_E2E__
+            ?.getPermissionRules()
+            .find((item) => item.nativeRuleId === nativeRuleId)?.permissionId ??
+          '',
+        protectedNativeRuleId,
+      )
+      expect(protectedPermissionId).toBeTruthy()
+      await expect
+        .poll(() =>
+          memberPage.evaluate(
+            ({ sheetId }) =>
+              window.__COLLABORATIVE_SHEET_E2E__?.getCellEditable(
+                sheetId,
+                0,
+                0,
+              ),
+            { sheetId: protectedSheetId },
+          ),
+        )
+        .toBe(true)
+
+      await ownerPermissionPage.evaluate(async (permissionId) => {
+        const driver = window.__COLLABORATIVE_SHEET_E2E__
+        if (!driver || !(await driver.openPermissionRule(permissionId))) {
+          throw new Error('Failed to reopen the permission rule.')
+        }
+      }, protectedPermissionId)
+      await ownerPermissionPage
+        .getByRole('button', { name: '添加人员' })
+        .first()
+        .click()
+      const editRevokePicker = ownerPermissionPage.getByRole('dialog', {
+        name: '添加编辑成员',
+      })
+      await editRevokePicker
+        .locator('.el-tree-node')
+        .filter({ hasText: 'Browser Member' })
+        .last()
+        .locator('.el-checkbox')
+        .click()
+      await editRevokePicker
+        .getByRole('button', { name: '确定', exact: true })
+        .click()
+      await ownerPermissionPage
+        .getByRole('button', { name: '确认', exact: true })
+        .click()
+
+      await expect
+        .poll(() =>
+          ownerPermissionPage.evaluate(
+            ({ memberUserId, nativeRuleId }) => {
+              const rule = window.__COLLABORATIVE_SHEET_E2E__
+                ?.getPermissionRules()
+                .find((item) => item.nativeRuleId === nativeRuleId)
+              return Boolean(
+                !rule?.editUserIds.includes(memberUserId) &&
+                  rule?.viewUserIds.includes(memberUserId),
+              )
+            },
+            {
+              memberUserId: memberGrant.user.id,
+              nativeRuleId: protectedNativeRuleId,
+            },
+          ),
+        )
+        .toBe(true)
+      protectedPermissionId = await ownerPermissionPage.evaluate(
+        (nativeRuleId) =>
+          window.__COLLABORATIVE_SHEET_E2E__
+            ?.getPermissionRules()
+            .find((item) => item.nativeRuleId === nativeRuleId)?.permissionId ??
+          '',
+        protectedNativeRuleId,
+      )
+      expect(protectedPermissionId).toBeTruthy()
+      await expect
+        .poll(() =>
+          memberPage.evaluate(
+            ({ sheetId }) =>
+              window.__COLLABORATIVE_SHEET_E2E__?.getCellEditable(
+                sheetId,
+                0,
+                0,
+              ),
+            { sheetId: protectedSheetId },
+          ),
+        )
+        .toBe(false)
+      await expect
+        .poll(() =>
+          memberPage.evaluate(
+            ({ sheetId }) =>
+              window.__COLLABORATIVE_SHEET_E2E__?.getCellValue(
+                sheetId,
+                0,
+                0,
+              ),
+            { sheetId: protectedSheetId },
+          ),
+        )
+        .toBe(protectedValue)
+
+      await ownerPermissionPage.evaluate(async (permissionId) => {
+        const driver = window.__COLLABORATIVE_SHEET_E2E__
+        if (!driver || !(await driver.deletePermissionRule(permissionId))) {
+          throw new Error('Failed to delete the permission rule.')
+        }
+      }, protectedPermissionId)
+      await expect
+        .poll(() =>
+          ownerPermissionPage.evaluate(
+            (permissionId) =>
+              window.__COLLABORATIVE_SHEET_E2E__
+                ?.getPermissionRules()
+                .some((item) => item.permissionId === permissionId),
+            protectedPermissionId,
+          ),
+        )
+        .toBe(false)
+      await expect
+        .poll(() =>
+          memberPage.evaluate(
+            ({ sheetId }) =>
+              window.__COLLABORATIVE_SHEET_E2E__?.getCellEditable(
+                sheetId,
+                0,
+                0,
+              ),
+            { sheetId: protectedSheetId },
+          ),
+        )
+        .toBe(true)
+      await expect
+        .poll(() =>
+          memberPage.evaluate(
+            ({ sheetId }) =>
+              window.__COLLABORATIVE_SHEET_E2E__?.getCellValue(
+                sheetId,
+                0,
+                0,
+              ),
+            { sheetId: protectedSheetId },
+          ),
+        )
+        .toBe(protectedValue)
     } finally {
       await ownerPermissionPage.close()
     }

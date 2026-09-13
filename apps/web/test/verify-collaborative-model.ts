@@ -1665,6 +1665,75 @@ function verifyCollaborativePermissionsAndMigration(): void {
 
   concurrentWorkbook.destroy()
   concurrentPeerWorkbook.destroy()
+
+  const replacementDocument = new Y.Doc()
+  const replacementWorkbook = createLocalCollaborativeWorkbook(
+    initialWorkbook,
+    replacementDocument,
+  )
+  const replacementSheet = replacementWorkbook.getSheet('sheet-1')
+  assert(replacementSheet)
+  const originalCellValue = replacementSheet.getCell(0, 0)?.v
+  replacementDocument.transact(() => {
+    replacementSheet.setPermissionRule({
+      createdBy: 'owner-1',
+      description: 'Original permission object',
+      editSubjects: [{ id: 'editor-1', type: 'user' }],
+      editState: 'designedUserCanEdit',
+      nativeRuleId: 'stable-native-rule',
+      permissionId: 'replaced-permission-id',
+      ranges: [
+        { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 },
+      ],
+      strategies: [],
+      unitType: 'range',
+      viewMode: 'specified',
+      viewSubjects: [{ id: 'viewer-1', type: 'user' }],
+    })
+    replacementSheet.setPermissionRule({
+      createdBy: 'owner-1',
+      description: 'Replacement permission object',
+      editSubjects: [{ id: 'editor-2', type: 'user' }],
+      editState: 'designedUserCanEdit',
+      nativeRuleId: 'stable-native-rule',
+      permissionId: 'replacement-permission-id',
+      ranges: [
+        { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 },
+      ],
+      strategies: [],
+      unitType: 'range',
+      viewMode: 'specified',
+      viewSubjects: [{ id: 'editor-1', type: 'user' }],
+    })
+  }, 'verify-permission-id-replacement')
+  assert.deepEqual(
+    replacementSheet.getPermissionRules().map((rule) => rule.permissionId),
+    ['replacement-permission-id'],
+  )
+  assert.equal(replacementSheet.getCell(0, 0)?.v, originalCellValue)
+
+  const replacementPeerDocument = new Y.Doc()
+  Y.applyUpdate(
+    replacementPeerDocument,
+    Y.encodeStateAsUpdate(replacementDocument),
+  )
+  const replacementPeerWorkbook = createLocalCollaborativeWorkbook(
+    undefined,
+    replacementPeerDocument,
+  )
+  assert.deepEqual(
+    replacementPeerWorkbook
+      .getSheet('sheet-1')
+      ?.getPermissionRules()
+      .map((rule) => rule.permissionId),
+    ['replacement-permission-id'],
+  )
+  assert.equal(
+    replacementPeerWorkbook.getSheet('sheet-1')?.getCell(0, 0)?.v,
+    originalCellValue,
+  )
+  replacementWorkbook.destroy()
+  replacementPeerWorkbook.destroy()
 }
 
 verifyHttpCompatibleUuidGeneration()

@@ -442,6 +442,21 @@ export class LocalCollaborativeSheet {
       endColumnId: this.getRequiredColumnId(range.endColumn),
       ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }),
     }))
+
+    // One Univer native rule must map to exactly one collaborative permission
+    // object. Univer may replace permissionId while editing collaborators.
+    // Removing the superseded key in the same Yjs transaction prevents two
+    // permission objects from competing for the same protected range.
+    for (const [storedPermissionId, storedRule] of this.permissionRules) {
+      if (
+        storedPermissionId !== input.permissionId &&
+        storedRule.get('nativeRuleId') === input.nativeRuleId &&
+        storedRule.get('unitType') === input.unitType
+      ) {
+        this.permissionRules.delete(storedPermissionId)
+      }
+    }
+
     const rule =
       this.permissionRules.get(input.permissionId) ?? new Y.Map<unknown>()
     rule.set('createdBy', input.createdBy)

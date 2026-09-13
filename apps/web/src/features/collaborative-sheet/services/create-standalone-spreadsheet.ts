@@ -24,8 +24,10 @@ import {
   UniverRenderEnginePlugin,
 } from '@univerjs/engine-render'
 import {
+  DeleteRangeProtectionCommand,
   RangeProtectionRuleModel,
   ReorderRangeMutation,
+  SheetPermissionInitController,
   UniverSheetsPlugin,
   WorksheetProtectionRuleModel,
 } from '@univerjs/sheets'
@@ -138,6 +140,7 @@ import {
   type DocumentImageIoService,
 } from '../../documents'
 import { createSpreadsheetPermissionUserSelector } from '../components/spreadsheet-permission-user-selector'
+import { resolveSpreadsheetReadOnlyPolicy } from './spreadsheet-read-only-policy'
 
 export interface StandaloneSpreadsheetSession {
   readonly testDriver: StandaloneSpreadsheetTestDriver
@@ -251,7 +254,9 @@ export interface StandaloneSpreadsheetTestDriver {
     rowCount: number,
     columnCount: number,
   ): void
+  deletePermissionRule(permissionId: string): Promise<boolean>
   openPermissionPanel(): Promise<boolean>
+  openPermissionRule(permissionId: string): Promise<boolean>
   moveSheet(sheetId: string, index: number): void
   renameSheet(sheetId: string, name: string): void
   removeSharedFilter(sheetId: string): void
@@ -339,6 +344,7 @@ export interface SpreadsheetCollaborationStorageMetrics {
 }
 
 export interface StandaloneSpreadsheetOptions {
+  allowCopyInReadOnly?: boolean
   canManagePermissions?: boolean
   collaborativeWorkbook?: LocalCollaborativeWorkbook
   collaborationAwareness?: CollaborationAwareness
@@ -377,7 +383,9 @@ export async function createStandaloneSpreadsheet(
     : options.readOnly
       ? 'viewer'
       : 'editor'
+  const readOnlyPolicy = resolveSpreadsheetReadOnlyPolicy(options)
   const authzService = new WeaveOfficeSpreadsheetAuthzService({
+    allowCopy: readOnlyPolicy.allowCopy,
     canManage: options.canManagePermissions === true,
     currentUserId: options.user?.id,
     documentRole,
@@ -684,6 +692,9 @@ export async function createStandaloneSpreadsheet(
       permissionAdapter = createUniverYjsPermissionAdapter({
         authzService,
         collaborativeWorkbook: options.collaborativeWorkbook,
+        permissionInitController: univer
+          .__getInjector()
+          .get(SheetPermissionInitController),
         rangeRuleModel: univer.__getInjector().get(RangeProtectionRuleModel),
         userId: options.user?.id,
         workbookId: workbookData.id,
@@ -725,7 +736,7 @@ export async function createStandaloneSpreadsheet(
       })
     }
 
-    if (options.readOnly) {
+    if (readOnlyPolicy.disableSelection) {
       await disableReadOnlySelection()
     }
   } catch (error) {
@@ -1048,11 +1059,61 @@ export async function createStandaloneSpreadsheet(
         .getRange(row, column, rowCount, columnCount)
         .merge()
     },
+    async deletePermissionRule(permissionId) {
+      const collaborativeRule = permissionAdapter
+        ?.getRules()
+        .find((rule) => rule.permissionId === permissionId)
+      if (!collaborativeRule || collaborativeRule.unitType !== 'range') {
+        return false
+      }
+      const rule = univer
+        .__getInjector()
+        .get(RangeProtectionRuleModel)
+        .getRule(
+          workbookData.id,
+          collaborativeRule.sheetId,
+          collaborativeRule.nativeRuleId,
+        )
+      if (!rule) return false
+      return univer
+        .__getInjector()
+        .get(ICommandService)
+        .executeCommand(DeleteRangeProtectionCommand.id, {
+          rule,
+          subUnitId: collaborativeRule.sheetId,
+          unitId: workbookData.id,
+        })
+    },
     openPermissionPanel() {
       return univer
         .__getInjector()
         .get(ICommandService)
         .executeCommand(AddRangeProtectionFromToolbarCommand.id)
+    },
+    openPermissionRule(permissionId) {
+      const collaborativeRule = permissionAdapter
+        ?.getRules()
+        .find((rule) => rule.permissionId === permissionId)
+      if (!collaborativeRule || collaborativeRule.unitType !== 'range') {
+        return Promise.resolve(false)
+      }
+      const rule = univer
+        .__getInjector()
+        .get(RangeProtectionRuleModel)
+        .getRule(
+          workbookData.id,
+          collaborativeRule.sheetId,
+          collaborativeRule.nativeRuleId,
+        )
+      if (!rule) return Promise.resolve(false)
+      return univer
+        .__getInjector()
+        .get(ICommandService)
+        .executeCommand(SheetPermissionOpenPanelOperation.id, {
+          oldRule: structuredClone(rule),
+          rule: structuredClone(rule),
+          showDetail: true,
+        })
     },
     moveSheet(sheetId, index) {
       getWorkbook().moveSheet(getSheet(sheetId), index)

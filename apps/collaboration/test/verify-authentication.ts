@@ -11,13 +11,20 @@ import {
   SESSION_COOKIE_NAME,
   type AuthenticationGrant,
 } from '@weaveoffice/auth'
-import { createMySqlCollaborationPersistence } from '@weaveoffice/collaboration-core'
+import {
+  createMySqlCollaborationPersistence,
+  createObjectStorageCollaborationSnapshotStore,
+} from '@weaveoffice/collaboration-core'
 import {
   createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createCollaborationRoomName } from '@weaveoffice/shared'
 import { createMySqlDocumentShareService } from '@weaveoffice/sharing'
+import {
+  createS3ObjectStorage,
+  readOptionalObjectStorageConfig,
+} from '@weaveoffice/object-storage'
 
 import { createCollaborationServer } from '../src/main.js'
 import { createSessionDocumentAuthorizer } from '../src/session-document-authorizer.js'
@@ -178,6 +185,13 @@ async function registerTestUser(
 
 async function verify(): Promise<void> {
   const database = createMySqlDatabase(readDatabaseConfig())
+  const storageConfig = readOptionalObjectStorageConfig()
+  if (!storageConfig) {
+    await database.close()
+    throw new Error('Object storage is required for authentication verification.')
+  }
+  const objectStorage = createS3ObjectStorage(storageConfig)
+  const snapshots = createObjectStorageCollaborationSnapshotStore(objectStorage)
   const authentication = createMySqlAuthenticationService(database)
   const shares = createMySqlDocumentShareService(database)
   const suffix = randomUUID()
@@ -248,7 +262,7 @@ async function verify(): Promise<void> {
     server = createCollaborationServer({
       host: '127.0.0.1',
       port: 0,
-      persistence: createMySqlCollaborationPersistence(database),
+      persistence: createMySqlCollaborationPersistence(database, { snapshots }),
       authorize: createSessionDocumentAuthorizer(authentication),
     })
     const address = await server.listen()
@@ -338,6 +352,16 @@ async function verify(): Promise<void> {
     try {
       if (userIds.length > 0) {
         const placeholders = userIds.map(() => '?').join(', ')
+        const snapshotRows = await database.queryRows<{ object_key: string }>(
+          `select s.object_key
+           from yjs_document_snapshots s
+           join documents d on d.id = s.document_id
+           where d.owner_id in (${placeholders})`,
+          userIds,
+        )
+        await Promise.all(
+          snapshotRows.map((row) => objectStorage.deleteObject(row.object_key)),
+        )
         await database.execute(
           `delete from documents where owner_id in (${placeholders})`,
           userIds,
@@ -345,6 +369,7 @@ async function verify(): Promise<void> {
         await database.execute(`delete from users where id in (${placeholders})`, userIds)
       }
     } finally {
+      await objectStorage.close()
       await database.close()
     }
   }

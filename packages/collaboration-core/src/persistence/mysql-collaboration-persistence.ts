@@ -8,6 +8,10 @@ import {
   CollaborationDocumentNotFoundError,
   type CollaborationPersistence,
 } from './collaboration-persistence.js'
+import type {
+  CollaborationSnapshotDescriptor,
+  CollaborationSnapshotStore,
+} from './collaboration-snapshot-store.js'
 
 interface DocumentRow {
   generation: number | string
@@ -21,30 +25,51 @@ interface PersistedUpdateRow {
 }
 
 interface PersistedSnapshotRow {
+  byte_size: number | string
+  etag: string | null
+  object_key: string
   sequence: number | string
-  snapshot: Buffer
+  sha256: string
 }
 
 export interface MySqlCollaborationPersistenceOptions {
   closeDatabaseOnClose?: boolean
+  closeSnapshotsOnClose?: boolean
+  snapshots: CollaborationSnapshotStore
+}
+
+function parseNonNegativeInteger(
+  value: number | string,
+  field: string,
+): number {
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new Error(`Invalid collaboration ${field} stored in MySQL: ${value}`)
+  }
+  return parsed
 }
 
 function parseSequence(value: number | string): number {
-  const sequence = Number(value)
-
-  if (!Number.isSafeInteger(sequence) || sequence < 0) {
-    throw new Error(`Invalid collaboration sequence stored in MySQL: ${value}`)
-  }
-
-  return sequence
+  return parseNonNegativeInteger(value, 'sequence')
 }
 
 function parseGeneration(value: number | string): number {
-  const generation = Number(value)
-  if (!Number.isSafeInteger(generation) || generation < 1) {
+  const generation = parseNonNegativeInteger(value, 'generation')
+  if (generation < 1) {
     throw new Error(`Invalid collaboration generation stored in MySQL: ${value}`)
   }
   return generation
+}
+
+function toSnapshotDescriptor(
+  row: PersistedSnapshotRow,
+): CollaborationSnapshotDescriptor {
+  return {
+    byteSize: parseNonNegativeInteger(row.byte_size, 'snapshot byte size'),
+    etag: row.etag,
+    objectKey: row.object_key,
+    sha256: row.sha256,
+  }
 }
 
 async function rollbackQuietly(connection: DatabaseConnection): Promise<void> {
@@ -55,9 +80,24 @@ async function rollbackQuietly(connection: DatabaseConnection): Promise<void> {
   }
 }
 
+async function deleteSnapshotsQuietly(
+  store: CollaborationSnapshotStore,
+  descriptors: readonly Pick<CollaborationSnapshotDescriptor, 'objectKey'>[],
+): Promise<void> {
+  const results = await Promise.allSettled(
+    descriptors.map((descriptor) => store.delete(descriptor)),
+  )
+  const failed = results.filter((result) => result.status === 'rejected').length
+  if (failed > 0) {
+    console.warn(
+      `Failed to clean up ${failed} obsolete collaboration snapshot object(s).`,
+    )
+  }
+}
+
 export function createMySqlCollaborationPersistence(
   database: AppDatabase,
-  options: MySqlCollaborationPersistenceOptions = {},
+  options: MySqlCollaborationPersistenceOptions,
 ): CollaborationPersistence {
   let closed = false
 
@@ -88,6 +128,20 @@ export function createMySqlCollaborationPersistence(
     return document
   }
 
+  const readSnapshotRows = (
+    connection: DatabaseConnection,
+    documentId: string,
+    suffix = '',
+  ): Promise<PersistedSnapshotRow[]> =>
+    connection.queryRows<PersistedSnapshotRow>(
+      `select sequence, object_key, byte_size, sha256, etag
+       from yjs_document_snapshots
+       where document_id = ?
+       order by sequence desc
+       ${suffix}`,
+      [documentId],
+    )
+
   return {
     async load(documentId) {
       assertOpen()
@@ -111,13 +165,10 @@ export function createMySqlCollaborationPersistence(
           throw new CollaborationDocumentNotFoundError(documentId)
         }
 
-        const snapshotRows = await connection.queryRows<PersistedSnapshotRow>(
-          `select sequence, snapshot
-           from yjs_document_snapshots
-           where document_id = ?
-           order by sequence desc
-           limit 1`,
-          [document.id],
+        const snapshotRows = await readSnapshotRows(
+          connection,
+          document.id,
+          'limit 1 for share',
         )
         const snapshot = snapshotRows[0]
         const snapshotSequence = snapshot ? parseSequence(snapshot.sequence) : -1
@@ -138,7 +189,10 @@ export function createMySqlCollaborationPersistence(
 
         try {
           if (snapshot) {
-            Y.applyUpdate(yDocument, snapshot.snapshot)
+            Y.applyUpdate(
+              yDocument,
+              await options.snapshots.load(toSnapshotDescriptor(snapshot)),
+            )
           }
 
           for (const persistedUpdate of updateRows) {
@@ -191,19 +245,15 @@ export function createMySqlCollaborationPersistence(
     async compact(documentId) {
       assertOpen()
       const connection = await database.getConnection()
+      let writtenSnapshot: CollaborationSnapshotDescriptor | undefined
+      let obsoleteSnapshots: CollaborationSnapshotDescriptor[] = []
+      let commitAttempted = false
 
       try {
         await connection.beginTransaction()
         const document = await findLockedDocument(connection, documentId)
         const currentSequence = parseSequence(document.sequence)
-        const snapshotRows = await connection.queryRows<PersistedSnapshotRow>(
-          `select sequence, snapshot
-           from yjs_document_snapshots
-           where document_id = ?
-           order by sequence desc
-           limit 1`,
-          [document.id],
-        )
+        const snapshotRows = await readSnapshotRows(connection, document.id)
         const previousSnapshot = snapshotRows[0]
         const previousSequence = previousSnapshot
           ? parseSequence(previousSnapshot.sequence)
@@ -221,7 +271,12 @@ export function createMySqlCollaborationPersistence(
 
         try {
           if (previousSnapshot) {
-            Y.applyUpdate(yDocument, previousSnapshot.snapshot)
+            Y.applyUpdate(
+              yDocument,
+              await options.snapshots.load(
+                toSnapshotDescriptor(previousSnapshot),
+              ),
+            )
           }
 
           for (const persistedUpdate of updateRows) {
@@ -229,17 +284,26 @@ export function createMySqlCollaborationPersistence(
             Y.applyUpdate(yDocument, persistedUpdate.update)
           }
 
+          writtenSnapshot = await options.snapshots.save({
+            documentId: document.id,
+            sequence: currentSequence,
+            snapshot: Y.encodeStateAsUpdate(yDocument),
+          })
           await connection.execute(
             `insert into yjs_document_snapshots
-               (document_id, sequence, snapshot, state_vector)
-             values (?, ?, ?, ?)
-             on duplicate key update snapshot = values(snapshot),
-                                     state_vector = values(state_vector)`,
+               (document_id, sequence, object_key, byte_size, sha256, etag)
+             values (?, ?, ?, ?, ?, ?)
+             on duplicate key update object_key = values(object_key),
+                                     byte_size = values(byte_size),
+                                     sha256 = values(sha256),
+                                     etag = values(etag)`,
             [
               document.id,
               currentSequence,
-              Buffer.from(Y.encodeStateAsUpdate(yDocument)),
-              Buffer.from(Y.encodeStateVector(yDocument)),
+              writtenSnapshot.objectKey,
+              writtenSnapshot.byteSize,
+              writtenSnapshot.sha256,
+              writtenSnapshot.etag,
             ],
           )
         } finally {
@@ -256,13 +320,24 @@ export function createMySqlCollaborationPersistence(
            where document_id = ? and sequence < ?`,
           [document.id, currentSequence],
         )
+        commitAttempted = true
         await connection.commit()
+        obsoleteSnapshots = snapshotRows
+          .map(toSnapshotDescriptor)
+          .filter(
+            (descriptor) => descriptor.objectKey !== writtenSnapshot?.objectKey,
+          )
       } catch (error) {
         await rollbackQuietly(connection)
+        if (writtenSnapshot && !commitAttempted) {
+          await options.snapshots.delete(writtenSnapshot).catch(() => undefined)
+        }
         throw error
       } finally {
         connection.release()
       }
+
+      await deleteSnapshotsQuietly(options.snapshots, obsoleteSnapshots)
     },
 
     async replace(documentId, snapshot) {
@@ -278,15 +353,22 @@ export function createMySqlCollaborationPersistence(
       }
 
       const encodedSnapshot = Y.encodeStateAsUpdate(snapshotDocument)
-      const stateVector = Y.encodeStateVector(snapshotDocument)
       snapshotDocument.destroy()
       const connection = await database.getConnection()
+      let writtenSnapshot: CollaborationSnapshotDescriptor | undefined
+      let commitAttempted = false
 
       try {
         await connection.beginTransaction()
         const document = await findLockedDocument(connection, documentId)
         const sequence = parseSequence(document.sequence) + 1
         const generation = parseGeneration(document.generation) + 1
+        const snapshotRows = await readSnapshotRows(connection, document.id)
+        writtenSnapshot = await options.snapshots.save({
+          documentId: document.id,
+          sequence,
+          snapshot: encodedSnapshot,
+        })
         await connection.execute(
           `update documents
            set collaboration_sequence = ?, collaboration_generation = ?,
@@ -304,19 +386,33 @@ export function createMySqlCollaborationPersistence(
         )
         await connection.execute(
           `insert into yjs_document_snapshots
-             (document_id, sequence, snapshot, state_vector)
-           values (?, ?, ?, ?)`,
+             (document_id, sequence, object_key, byte_size, sha256, etag)
+           values (?, ?, ?, ?, ?, ?)`,
           [
             document.id,
             sequence,
-            Buffer.from(encodedSnapshot),
-            Buffer.from(stateVector),
+            writtenSnapshot.objectKey,
+            writtenSnapshot.byteSize,
+            writtenSnapshot.sha256,
+            writtenSnapshot.etag,
           ],
         )
+        commitAttempted = true
         await connection.commit()
+        await deleteSnapshotsQuietly(
+          options.snapshots,
+          snapshotRows
+            .map(toSnapshotDescriptor)
+            .filter(
+              (descriptor) => descriptor.objectKey !== writtenSnapshot?.objectKey,
+            ),
+        )
         return generation
       } catch (error) {
         await rollbackQuietly(connection)
+        if (writtenSnapshot && !commitAttempted) {
+          await options.snapshots.delete(writtenSnapshot).catch(() => undefined)
+        }
         throw error
       } finally {
         connection.release()
@@ -324,15 +420,15 @@ export function createMySqlCollaborationPersistence(
     },
 
     async close() {
-      if (closed) {
-        return
-      }
-
+      if (closed) return
       closed = true
 
-      if (options.closeDatabaseOnClose) {
-        await database.close()
-      }
+      await Promise.all([
+        options.closeDatabaseOnClose ? database.close() : Promise.resolve(),
+        options.closeSnapshotsOnClose
+          ? options.snapshots.close?.() ?? Promise.resolve()
+          : Promise.resolve(),
+      ])
     },
   }
 }

@@ -8,12 +8,17 @@ import * as Y from 'yjs'
 import {
   CollaborationDocumentNotFoundError,
   createMySqlCollaborationPersistence,
+  createObjectStorageCollaborationSnapshotStore,
 } from '@weaveoffice/collaboration-core'
 import {
   createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createCollaborationRoomName } from '@weaveoffice/shared'
+import {
+  createS3ObjectStorage,
+  readOptionalObjectStorageConfig,
+} from '@weaveoffice/object-storage'
 
 import { createCollaborationServer } from '../src/main.js'
 
@@ -117,6 +122,13 @@ function destroyClient(client: TestClient): void {
 
 async function verify(): Promise<void> {
   const database = createMySqlDatabase(readDatabaseConfig())
+  const storageConfig = readOptionalObjectStorageConfig()
+  if (!storageConfig) {
+    await database.close()
+    throw new Error('Object storage is required for MySQL persistence verification.')
+  }
+  const objectStorage = createS3ObjectStorage(storageConfig)
+  const snapshots = createObjectStorageCollaborationSnapshotStore(objectStorage)
   const suffix = randomUUID()
   const documentKey = `mysql-${suffix}`
   const email = `mysql-persistence-${suffix}@example.test`
@@ -138,8 +150,12 @@ async function verify(): Promise<void> {
       [randomUUID(), userId, documentKey, 'MySQL Persistence Verification'],
     )
 
-    const firstPersistence = createMySqlCollaborationPersistence(database)
-    const concurrentPersistence = createMySqlCollaborationPersistence(database)
+    const firstPersistence = createMySqlCollaborationPersistence(database, {
+      snapshots,
+    })
+    const concurrentPersistence = createMySqlCollaborationPersistence(database, {
+      snapshots,
+    })
     await Promise.all([
       firstPersistence.save(documentKey, createUpdate('first', 'one')),
       concurrentPersistence.save(documentKey, createUpdate('second', 'two')),
@@ -169,7 +185,9 @@ async function verify(): Promise<void> {
     await firstPersistence.close()
     await concurrentPersistence.close()
 
-    const missingPersistence = createMySqlCollaborationPersistence(database)
+    const missingPersistence = createMySqlCollaborationPersistence(database, {
+      snapshots,
+    })
     await assert.rejects(
       missingPersistence.load(`missing-${suffix}`),
       CollaborationDocumentNotFoundError,
@@ -180,7 +198,7 @@ async function verify(): Promise<void> {
       host: '127.0.0.1',
       port: 0,
       compactAfterUpdates: 2,
-      persistence: createMySqlCollaborationPersistence(database),
+      persistence: createMySqlCollaborationPersistence(database, { snapshots }),
     })
     const firstAddress = await firstServer.listen()
     const missingUpgradeStatus = await expectRejectedUpgrade(
@@ -206,7 +224,7 @@ async function verify(): Promise<void> {
     secondServer = createCollaborationServer({
       host: '127.0.0.1',
       port: 0,
-      persistence: createMySqlCollaborationPersistence(database),
+      persistence: createMySqlCollaborationPersistence(database, { snapshots }),
     })
     const secondAddress = await secondServer.listen()
     const restoredClient = createClient(
@@ -249,7 +267,9 @@ async function verify(): Promise<void> {
       .set('restored-version', 'replacement content')
     const replacementSnapshot = Y.encodeStateAsUpdate(replacementDocument)
     replacementDocument.destroy()
-    const replacementPersistence = createMySqlCollaborationPersistence(database)
+    const replacementPersistence = createMySqlCollaborationPersistence(database, {
+      snapshots,
+    })
     const generation = await replacementPersistence.replace(
       documentKey,
       replacementSnapshot,
@@ -296,12 +316,23 @@ async function verify(): Promise<void> {
 
     try {
       if (userId) {
+        const snapshotRows = await database.queryRows<{ object_key: string }>(
+          `select s.object_key
+           from yjs_document_snapshots s
+           join documents d on d.id = s.document_id
+           where d.owner_id = ?`,
+          [userId],
+        )
+        await Promise.all(
+          snapshotRows.map((row) => objectStorage.deleteObject(row.object_key)),
+        )
         await database.execute('delete from documents where owner_id = ?', [
           userId,
         ])
         await database.execute('delete from users where id = ?', [userId])
       }
     } finally {
+      await objectStorage.close()
       await database.close()
     }
   }

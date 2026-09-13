@@ -1,0 +1,6 @@
+ALTER TABLE yjs_document_snapshots
+  MODIFY COLUMN snapshot LONGBLOB NULL,
+  ADD COLUMN object_key VARCHAR(1024) CHARACTER SET ascii COLLATE ascii_bin NULL AFTER sequence,
+  ADD COLUMN byte_size BIGINT UNSIGNED NULL AFTER object_key,
+  ADD COLUMN sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL AFTER byte_size,
+  ADD COLUMN etag VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL AFTER sha256;

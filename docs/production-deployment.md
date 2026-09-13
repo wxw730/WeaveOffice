@@ -89,8 +89,8 @@ sudo editor /etc/weaveoffice/weaveoffice.env
 ```
 
 必须替换 `DATABASE_URL`、`COLLABORATION_INTERNAL_TOKEN` 和对象存储凭据。API 与协作服务读取
-同一环境文件，因此使用同一个内部令牌；`/internal` 不配置到 Nginx。文档版本存档、稳定图片和
-原始导入文件需要将 `OBJECT_STORAGE_ENABLED` 设置为 `true`。该文件不能提交到 Git。
+同一环境文件，因此使用同一个内部令牌；`/internal` 不配置到 Nginx。MySQL 协作持久化、文档版本
+存档、稳定图片和原始导入文件都要求将 `OBJECT_STORAGE_ENABLED` 设置为 `true`。该文件不能提交到 Git。
 
 执行迁移：
 
@@ -99,7 +99,7 @@ cd /opt/weaveoffice/app
 sudo -u weaveoffice /usr/bin/node \
   --env-file=/etc/weaveoffice/weaveoffice.env \
   --import tsx \
-  packages/database/src/migrate.ts
+  scripts/migrate-database.ts
 ```
 
 `DATABASE_URL` 中的用户名和密码需要按 URL 规则编码。例如密码中的 `@` 应写成 `%40`，避免
@@ -253,7 +253,7 @@ sudo -u weaveoffice npm ci
 sudo -u weaveoffice /usr/bin/node \
   --env-file=/etc/weaveoffice/weaveoffice.env \
   --import tsx \
-  packages/database/src/migrate.ts
+  scripts/migrate-database.ts
 sudo -u weaveoffice env \
   VITE_COLLABORATION_WS_URL=wss://office.example.com/collaboration \
   npm run build
@@ -261,5 +261,7 @@ sudo systemctl restart weaveoffice-api weaveoffice-collaboration
 sudo systemctl reload nginx
 ```
 
-数据库迁移必须在服务重启前执行。正式上线前还需要建立 MySQL 定时备份，并把备份复制到
-服务器之外的位置。
+从 MySQL 二进制快照迁移到对象存储的首次发布，必须先停止 API 和协作服务，再执行迁移；迁移器会
+先上传并校验所有旧快照，成功后才删除 MySQL `snapshot` 列。对象存储不可用或任一对象写入失败时
+迁移会终止，不会删除尚未迁移的快照。其他数据库迁移仍必须在服务重启前执行。正式上线前还需要
+同时建立 MySQL 与对象存储备份，并把备份复制到服务器之外的位置。

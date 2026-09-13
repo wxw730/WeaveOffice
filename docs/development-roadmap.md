@@ -38,8 +38,8 @@ WeaveOffice 是开源实时协同办公套件，当前先完成协作电子表�
 | HTTP API | Express 5.2.1 | 账号、文档、分享、上传和统计 API |
 | API Schema | JSON Schema、项目内校验中间件 | 请求校验与稳定错误响应 |
 | 数据访问 | `mysql2`、参数化原生 SQL、版本化 SQL Migration | MySQL 查询、事务与迁移 |
-| 主数据库 | MySQL 8 | 业务数据、Yjs 增量和快照 |
-| 对象存储 | MinIO（本地）、S3 兼容服务（生产） | XLSX、DOCX、图片、附件和归档 |
+| 主数据库 | MySQL 8 | 业务数据、Yjs 增量和自动快照元数据 |
+| 对象存储 | MinIO（本地）、S3 兼容服务（生产） | Yjs 自动快照、XLSX、DOCX、图片、附件和归档 |
 | 分布式中间件 | Valkey 或 Redis | 跨实例广播、缓存、限流和会话 |
 | 后台任务 | BullMQ | 导入导出、快照压缩和统计聚合 |
 | 日志与监控 | Pino、Prometheus、OpenTelemetry | 日志、指标和链路追踪 |
@@ -52,8 +52,9 @@ I/O 密集型工作；XLSX/DOCX 转换等 CPU 密集任务放入独立 Worker，
 
 ### MySQL 8
 
-保存用户、会话、文档元数据、成员权限、分享链接、审计日志、统计数据，以及生产环境的
-Yjs 二进制增量和快照。Yjs 数据使用 `LONGBLOB`，不能在每次按键时写入完整工作簿 JSON。
+保存用户、会话、文档元数据、成员权限、分享链接、审计日志、统计数据、Yjs 二进制增量，以及
+自动快照的对象键和校验元数据。完整 Yjs 快照正文不写入 MySQL；增量使用 `LONGBLOB`，不能在
+每次按键时写入完整工作簿 JSON。
 
 计划中的核心表：
 
@@ -76,7 +77,7 @@ Yjs 二进制增量和快照。Yjs 数据使用 `LONGBLOB`，不能在每次按�
 
 ### 对象存储
 
-保存用户上传的 XLSX/DOCX、图片、附件、导出文件、大型归档快照和备份。MySQL 只保存
+保存 Yjs 自动压缩快照、用户上传的 XLSX/DOCX、图片、附件、导出文件、手动版本归档和备份。MySQL 只保存
 对象键、大小、摘要、内容类型和归属关系。
 
 ### Valkey / Redis
@@ -87,8 +88,9 @@ Yjs 二进制增量和快照。Yjs 数据使用 `LONGBLOB`，不能在每次按�
 
 当前 MySQL 持久化采用“增量 + 快照”：服务端 `Y.Doc` 每触发一次 `update`，就按文档
 递增 `collaboration_sequence`，并将该二进制增量写入 `yjs_document_updates`；累计达到默认
-阈值 500 条后，将最新快照与后续增量合并为 `yjs_document_snapshots`，再在同一数据库事务中
-删除已经进入快照的旧增量和旧快照。加载文档时使用“最新快照 + 快照之后的顺序增量”恢复。
+阈值 500 条后，将最新快照与后续增量合并，完整正文写入对象存储，并将对象键、大小和摘要写入
+`yjs_document_snapshots`，再删除已经进入快照的旧增量和旧快照元数据。加载文档时
+使用“对象存储最新快照 + MySQL 中快照之后的顺序增量”恢复。该迁移已完成。✓
 
 这一数据模型继续保留：它避免每次编辑保存整个工作簿，同时通过快照控制恢复成本。Awareness、
 鼠标位置、选区和公式派生计算结果不进入持久化；编辑次数与用户审计也不能通过 Yjs 更新行数推算。
@@ -127,7 +129,8 @@ Vue / Univer / Yjs
 ├── REST API ──────> Express API ──────> MySQL 8
 │                         └────────────> S3 / MinIO
 └── WebSocket ─────> Collaboration Server
-                          ├────────────> Yjs 增量与快照
+                          ├────────────> MySQL：Yjs 增量与快照元数据
+                          ├────────────> S3 / MinIO：Yjs 自动快照正文
                           └────────────> Valkey / Redis 跨实例广播
 
 BullMQ Worker

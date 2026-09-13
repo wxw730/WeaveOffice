@@ -91,10 +91,10 @@ viewer 只能下载；下载前再次检查当前用户或分享链接对文档�
 CSV、ZIP、XLSX 和 DOCX，不接收 SVG/HTML 等可执行内容。这里的签名校验是基础格式防护，不能替代
 后续生产环境的病毒扫描和内容安全策略。
 
-XLSX/DOCX 导入继续先完成格式解析和 Yjs 初始编码，再创建在线文档并保存原始文件。只有对象存储
-启用时才保存原文件，以兼容尚未部署对象存储的环境；一旦启用，如果 MinIO/S3 写入失败，接口返回
-503，并将刚创建的文档、成员关系和首个 Yjs Update 补偿删除，避免向用户返回半成功文档。成功时
-原始文件记录使用 `purpose=import`，关联新文档 ID，导入接口的现有响应结构保持不变。
+XLSX/DOCX 导入继续先完成格式解析和 Yjs 初始编码，再创建在线文档并保存原始文件。MySQL 持久化
+模式必须启用对象存储；如果 MinIO/S3 写入失败，接口返回 503，并将刚创建的文档、成员关系和首个
+Yjs Update 补偿删除，避免向用户返回半成功文档。成功时原始文件记录使用 `purpose=import`，关联
+新文档 ID，导入接口的现有响应结构保持不变。
 
 表格和 Word 复用 Univer Drawing 插件提供的 `IImageIoService` 扩展点：用户选择或粘贴图片时，
 浏览器先把原始二进制上传到文件 API，上传成功后 Univer 才创建 drawing。Yjs 中只保存
@@ -107,7 +107,7 @@ Word 的剪贴板服务还需要单独注册 `onBeforePasteImage` 钩子，将 C
 都经过 `IImageIoService`；早期版本保存为 `URL` 类型的同类引用会在进入 Univer 前自动转换，
 不需要修改 Yjs 中的引用或迁移对象文件。
 
-如果轻量环境完全没有配置对象存储、文件路由返回 404，编辑器会回退到原有 Base64 存储方式，
+如果 `memory`/`leveldb` 轻量环境完全没有配置对象存储、文件路由返回 404，编辑器会回退到原有 Base64 存储方式，
 避免可选依赖缺失时丢失插图能力；对象存储已经启用但暂时不可用时不会回退，以免用户误以为文件
 已经可靠保存。XLSX 和 DOCX 导出均识别稳定引用，由 API 在服务端重新鉴权并从对象存储读取图片
 字节后写入 OOXML；旧 Base64 图片继续走原有导出逻辑。XLSX 导出同时保留图片所在工作表、位置
@@ -117,6 +117,11 @@ Word 的剪贴板服务还需要单独注册 `onBeforePasteImage` 钩子，将 C
 最大 100 MB；MySQL `document_versions` 只保存版本元数据和 fileId。版本列表不读取对象正文，只有
 预览或切换指定版本时才按当前文档权限下载。删除版本时同步软删除版本和文件元数据并清理对象；
 失败记录后续由 Worker 清理。详细切换流程见 `docs/document-versioning.md`。
+
+系统自动压缩的当前文档快照同样使用对象存储，但不进入 `uploaded_files`：正文位于
+`documents/{documentId}/collaboration-snapshots/{sequence}-{uuid}.yjs`，MySQL
+`yjs_document_snapshots` 只记录对象键、字节数、SHA-256、ETag 和序号。读取时必须核对
+正文大小与 SHA-256；快照对象与用户可见的 `archive` 手动版本相互独立。
 
 ## 6. 本地验证
 

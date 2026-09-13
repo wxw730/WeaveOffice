@@ -3,6 +3,7 @@ import { UnitObject } from '@univerjs/protocol'
 import {
   EditStateEnum,
   RangeProtectionRuleModel,
+  type SheetPermissionInitController,
   type IRangeProtectionRule,
   type IWorksheetProtectionRule,
   ViewStateEnum,
@@ -39,6 +40,10 @@ export interface SpreadsheetPermissionRuleSnapshot {
 export interface UniverYjsPermissionAdapterOptions {
   authzService: WeaveOfficeSpreadsheetAuthzService
   collaborativeWorkbook: LocalCollaborativeWorkbook
+  permissionInitController: Pick<
+    SheetPermissionInitController,
+    'refreshPermission'
+  >
   rangeRuleModel: RangeProtectionRuleModel
   userId?: string
   workbookId: string
@@ -115,22 +120,24 @@ export class UniverYjsPermissionAdapter implements IDisposable {
     options.collaborativeWorkbook.sheets.observe(this.sheetsObserver)
 
     this.subscriptions.push(
-      options.rangeRuleModel.ruleChange$.subscribe(({ rule, type }) => {
+      options.rangeRuleModel.ruleChange$.subscribe(({ oldRule, rule, type }) => {
         if (this.applyingCollaborativeRules) return
         if (type === 'delete') {
           this.deleteNativeRule(rule.subUnitId, rule.permissionId)
         } else {
-          this.persistRangeRule(rule)
+          this.persistRangeRule(rule, oldRule)
         }
       }),
-      options.worksheetRuleModel.ruleChange$.subscribe(({ rule, type }) => {
-        if (this.applyingCollaborativeRules) return
-        if (type === 'delete') {
-          this.deleteNativeRule(rule.subUnitId, rule.permissionId)
-        } else {
-          this.persistWorksheetRule(rule)
-        }
-      }),
+      options.worksheetRuleModel.ruleChange$.subscribe(
+        ({ oldRule, rule, type }) => {
+          if (this.applyingCollaborativeRules) return
+          if (type === 'delete') {
+            this.deleteNativeRule(rule.subUnitId, rule.permissionId)
+          } else {
+            this.persistWorksheetRule(rule, oldRule)
+          }
+        },
+      ),
     )
 
     this.unsubscribeAuthz = options.authzService.subscribe((permissionId) => {
@@ -186,7 +193,10 @@ export class UniverYjsPermissionAdapter implements IDisposable {
     }
   }
 
-  private persistRangeRule(rule: IRangeProtectionRule): void {
+  private persistRangeRule(
+    rule: IRangeProtectionRule,
+    oldRule?: IRangeProtectionRule,
+  ): void {
     const sheet = this.options.collaborativeWorkbook.getSheet(rule.subUnitId)
     if (!sheet) return
     this.options.authzService.commitPermissionViewDraft(rule.permissionId)
@@ -194,6 +204,12 @@ export class UniverYjsPermissionAdapter implements IDisposable {
       rule.permissionId,
     )
     this.options.collaborativeWorkbook.document.transact(() => {
+      if (
+        oldRule?.permissionId &&
+        oldRule.permissionId !== rule.permissionId
+      ) {
+        sheet.deletePermissionRule(oldRule.permissionId)
+      }
       const existing = sheet.getPermissionRule(rule.permissionId)
       sheet.setPermissionRule({
         createdBy: existing?.createdBy ?? this.options.userId ?? 'local-owner',
@@ -212,9 +228,18 @@ export class UniverYjsPermissionAdapter implements IDisposable {
           authorization?.viewSubjects ?? existing?.viewSubjects ?? [],
       })
     }, this.localOrigin)
+    if (
+      oldRule?.permissionId &&
+      oldRule.permissionId !== rule.permissionId
+    ) {
+      this.options.authzService.deleteCollaborativeRule(oldRule.permissionId)
+    }
   }
 
-  private persistWorksheetRule(rule: IWorksheetProtectionRule): void {
+  private persistWorksheetRule(
+    rule: IWorksheetProtectionRule,
+    oldRule?: IWorksheetProtectionRule,
+  ): void {
     const sheet = this.options.collaborativeWorkbook.getSheet(rule.subUnitId)
     if (!sheet) return
     this.options.authzService.commitPermissionViewDraft(rule.permissionId)
@@ -222,6 +247,12 @@ export class UniverYjsPermissionAdapter implements IDisposable {
       rule.permissionId,
     )
     this.options.collaborativeWorkbook.document.transact(() => {
+      if (
+        oldRule?.permissionId &&
+        oldRule.permissionId !== rule.permissionId
+      ) {
+        sheet.deletePermissionRule(oldRule.permissionId)
+      }
       const existing = sheet.getPermissionRule(rule.permissionId)
       sheet.setPermissionRule({
         createdBy: existing?.createdBy ?? this.options.userId ?? 'local-owner',
@@ -240,6 +271,12 @@ export class UniverYjsPermissionAdapter implements IDisposable {
           authorization?.viewSubjects ?? existing?.viewSubjects ?? [],
       })
     }, this.localOrigin)
+    if (
+      oldRule?.permissionId &&
+      oldRule.permissionId !== rule.permissionId
+    ) {
+      this.options.authzService.deleteCollaborativeRule(oldRule.permissionId)
+    }
   }
 
   private persistAuthorizationChange(permissionId: string): void {
@@ -265,6 +302,10 @@ export class UniverYjsPermissionAdapter implements IDisposable {
       } else {
         this.options.worksheetRuleModel.ruleRefresh(permissionId)
       }
+      this.options.permissionInitController.refreshPermission(
+        this.options.workbookId,
+        permissionId,
+      )
       return
     }
   }
@@ -322,7 +363,7 @@ export class UniverYjsPermissionAdapter implements IDisposable {
   }
 
   private reconcileSheet(sheetId: string, sheet: LocalCollaborativeSheet): void {
-    const rules = sheet.getPermissionRules()
+    const rules = this.removeDuplicateCollaborativeRules(sheet)
     const rangeRules = rules.filter((rule) => rule.unitType === 'range')
     const worksheetRule = rules.find((rule) => rule.unitType === 'worksheet')
 
@@ -383,6 +424,11 @@ export class UniverYjsPermissionAdapter implements IDisposable {
           nativeRule,
         )
       } else if (!rangeRuleEqual(existing, nativeRule)) {
+        if (existing.permissionId !== nativeRule.permissionId) {
+          this.options.authzService.deleteCollaborativeRule(
+            existing.permissionId,
+          )
+        }
         this.options.rangeRuleModel.setRule(
           this.options.workbookId,
           sheetId,
@@ -390,6 +436,10 @@ export class UniverYjsPermissionAdapter implements IDisposable {
           nativeRule,
         )
       }
+      this.options.permissionInitController.refreshPermission(
+        this.options.workbookId,
+        collaborativeRule.permissionId,
+      )
       this.options.rangeRuleModel.ruleRefresh(nativeRule.permissionId)
     }
 
@@ -407,14 +457,56 @@ export class UniverYjsPermissionAdapter implements IDisposable {
       if (!existingWorksheetRule) {
         this.options.worksheetRuleModel.addRule(this.options.workbookId, nativeRule)
       } else if (!worksheetRuleEqual(existingWorksheetRule, nativeRule)) {
+        if (existingWorksheetRule.permissionId !== nativeRule.permissionId) {
+          this.options.authzService.deleteCollaborativeRule(
+            existingWorksheetRule.permissionId,
+          )
+        }
         this.options.worksheetRuleModel.setRule(
           this.options.workbookId,
           sheetId,
           nativeRule,
         )
       }
+      this.options.permissionInitController.refreshPermission(
+        this.options.workbookId,
+        worksheetRule.permissionId,
+      )
       this.options.worksheetRuleModel.ruleRefresh(nativeRule.permissionId)
     }
+  }
+
+  private removeDuplicateCollaborativeRules(
+    sheet: LocalCollaborativeSheet,
+  ): CollaborativeSpreadsheetPermissionRule[] {
+    const rules = sheet.getPermissionRules()
+    const canonicalRuleByNativeId = new Map<
+      string,
+      CollaborativeSpreadsheetPermissionRule
+    >()
+
+    for (const rule of rules) {
+      canonicalRuleByNativeId.set(`${rule.unitType}:${rule.nativeRuleId}`, rule)
+    }
+
+    const canonicalPermissionIds = new Set(
+      [...canonicalRuleByNativeId.values()].map((rule) => rule.permissionId),
+    )
+    const duplicatePermissionIds = rules
+      .filter((rule) => !canonicalPermissionIds.has(rule.permissionId))
+      .map((rule) => rule.permissionId)
+    if (duplicatePermissionIds.length === 0) return rules
+
+    this.options.collaborativeWorkbook.document.transact(() => {
+      for (const permissionId of duplicatePermissionIds) {
+        sheet.deletePermissionRule(permissionId)
+      }
+    }, this.localOrigin)
+    for (const permissionId of duplicatePermissionIds) {
+      this.options.authzService.deleteCollaborativeRule(permissionId)
+    }
+
+    return rules.filter((rule) => canonicalPermissionIds.has(rule.permissionId))
   }
 
   private toNativeRangeRule(

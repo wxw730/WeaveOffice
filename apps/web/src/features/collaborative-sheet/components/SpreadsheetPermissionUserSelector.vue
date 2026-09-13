@@ -34,6 +34,11 @@ import type {
   SpreadsheetPermissionUserSelectorBridge,
 } from './spreadsheet-permission-user-selector'
 import { getSpreadsheetPermissionDirectoryMembers } from './spreadsheet-permission-user-selector'
+import {
+  reconcileSpreadsheetPermissionEditSelection,
+  spreadsheetPermissionCollaboratorUserId,
+  uniqueSpreadsheetPermissionCollaborators,
+} from './spreadsheet-permission-user-selection'
 
 const props = defineProps<{
   bridge: SpreadsheetPermissionUserSelectorBridge
@@ -57,7 +62,7 @@ const viewMode = ref<SpreadsheetPermissionViewMode>('allMembers')
 const viewSelected = ref<ICollaborator[]>([])
 
 function collaboratorUserId(collaborator: ICollaborator): string {
-  return collaborator.subject?.userID ?? collaborator.id
+  return spreadsheetPermissionCollaboratorUserId(collaborator)
 }
 
 const editUserIds = computed(() =>
@@ -116,14 +121,7 @@ function flattenNodes(
 function uniqueCollaborators(
   collaborators: readonly ICollaborator[],
 ): ICollaborator[] {
-  return Array.from(
-    new Map(
-      collaborators.map((collaborator) => [
-        collaboratorUserId(collaborator),
-        collaborator,
-      ]),
-    ).values(),
-  )
+  return uniqueSpreadsheetPermissionCollaborators(collaborators)
 }
 
 function syncEditSelection(): void {
@@ -185,21 +183,21 @@ function confirmPicker(): void {
   const checkedNodes = (tree.value?.getCheckedNodes(false, true) ?? []) as
     | SpreadsheetPermissionDirectoryNode[]
   if (pickerTarget.value === 'edit') {
-    const upgradedUserIds = new Set(
-      checkedNodes
-        .filter((node) => node.type === 'user')
-        .map((node) => node.id),
-    )
-    editSelected.value = checkedNodes
+    const nextEditSelection = checkedNodes
       .map((node) => createCollaborator(node, UnitRole.Editor))
       .filter(
         (collaborator): collaborator is ICollaborator =>
           collaborator !== undefined,
       )
-    viewSelected.value = viewSelected.value.filter(
-      (collaborator) =>
-        !upgradedUserIds.has(collaboratorUserId(collaborator)),
+    const reconciledSelection = reconcileSpreadsheetPermissionEditSelection(
+      editSelected.value,
+      nextEditSelection,
+      viewSelected.value,
+      viewMode.value,
+      UnitRole.Reader,
     )
+    editSelected.value = reconciledSelection.editSelection
+    viewSelected.value = reconciledSelection.viewSelection
     syncEditSelection()
     syncViewSelection()
   } else {
