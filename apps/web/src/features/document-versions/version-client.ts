@@ -8,8 +8,8 @@ export interface DocumentVersion {
   byteSize: number
   createdAt: string
   createdBy: {
-    displayName: string
-    id: string
+    userId: string
+    userName: string
   }
   documentId: string
   id: string

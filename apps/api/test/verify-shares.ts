@@ -19,40 +19,40 @@ async function verify(): Promise<void> {
   const authentication = createMySqlAuthenticationService(database)
   const documents = createMySqlDocumentService(database)
   const shares = createMySqlDocumentShareService(database)
-  const suffix = randomUUID()
+  const suffix = randomUUID().slice(0, 8)
   const userIds: string[] = []
 
   try {
     const owner = await authentication.register({
-      displayName: 'Share Owner',
-      email: `share-owner-${suffix}@example.test`,
+      userName: 'Share Owner',
+      userId: `share-owner-${suffix}`,
       password: 'verification-password',
     })
     const visitor = await authentication.register({
-      displayName: 'Share Visitor',
-      email: `share-visitor-${suffix}@example.test`,
+      userName: 'Share Visitor',
+      userId: `share-visitor-${suffix}`,
       password: 'verification-password',
     })
     const member = await authentication.register({
-      displayName: 'Share Member',
-      email: `share-member-${suffix}@example.test`,
+      userName: 'Share Member',
+      userId: `share-member-${suffix}`,
       password: 'verification-password',
     })
-    userIds.push(owner.user.id, visitor.user.id, member.user.id)
+    userIds.push(owner.user.userId, visitor.user.userId, member.user.userId)
 
-    const document = await documents.create(owner.user.id, {
+    const document = await documents.create(owner.user.userId, {
       title: 'Share Verification Sheet',
       type: 'spreadsheet',
     })
     await documents.addMember(
-      owner.user.id,
+      owner.user.userId,
       document.id,
-      member.user.email,
+      member.user.userId,
       'editor',
     )
 
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-    const created = await shares.create(owner.user.id, document.id, {
+    const created = await shares.create(owner.user.userId, document.id, {
       role: 'viewer',
       expiresAt,
     })
@@ -78,7 +78,7 @@ async function verify(): Promise<void> {
     const resolved = await shares.resolve(created.token)
     assert.equal(resolved?.document.collaborationKey, document.collaborationKey)
     assert.equal(resolved?.share.role, 'viewer')
-    assert.equal((await shares.list(owner.user.id, document.id)).length, 1)
+    assert.equal((await shares.list(owner.user.userId, document.id)).length, 1)
 
     assert.equal(
       await authentication.authorizeDocument(
@@ -236,7 +236,10 @@ async function verify(): Promise<void> {
           `delete from documents where owner_id in (${placeholders})`,
           userIds,
         )
-        await database.execute(`delete from users where id in (${placeholders})`, userIds)
+        await database.execute(
+          `delete from users where user_id in (${placeholders})`,
+          userIds,
+        )
       }
     } finally {
       await database.close()

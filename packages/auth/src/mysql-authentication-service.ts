@@ -10,7 +10,7 @@ import {
   isValidDocumentShareToken,
 } from '@weaveoffice/sharing'
 import {
-  AuthEmailAlreadyRegisteredError,
+  AuthUserIdAlreadyRegisteredError,
   type AuthenticatedUser,
   type AuthenticationGrant,
   type AuthenticationService,
@@ -22,9 +22,8 @@ import { hashPassword, verifyPassword } from './password.js'
 const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
 interface UserRow {
-  display_name: string
-  email: string
-  id: string
+  user_id: string
+  user_name: string
   password_hash: string
 }
 
@@ -48,8 +47,8 @@ export interface MySqlAuthenticationServiceOptions {
   sessionTtlMs?: number
 }
 
-function normalizeEmail(email: string): string {
-  return email.trim().toLowerCase()
+function normalizeUserId(userId: string): string {
+  return userId.trim()
 }
 
 function createSessionToken(): string {
@@ -62,9 +61,8 @@ function hashSessionToken(token: string): string {
 
 function toAuthenticatedUser(row: UserRow): AuthenticatedUser {
   return {
-    id: row.id,
-    displayName: row.display_name,
-    email: row.email,
+    userId: row.user_id,
+    userName: row.user_name,
   }
 }
 
@@ -96,7 +94,7 @@ async function insertSession(
   await executor.execute(
     `insert into sessions (id, user_id, token_hash, expires_at)
      values (?, ?, ?, ?)`,
-    [randomUUID(), user.id, hashSessionToken(token), expiresAt],
+    [randomUUID(), user.userId, hashSessionToken(token), expiresAt],
   )
 
   return { expiresAt, token, user }
@@ -114,26 +112,29 @@ export function createMySqlAuthenticationService(
 
   return {
     async register(input: RegisterUserInput) {
-      const displayName = input.displayName.trim()
+      const userName = input.userName.trim()
+      const userId = normalizeUserId(input.userId)
 
-      if (!displayName) {
-        throw new TypeError('displayName must contain a non-whitespace character.')
+      if (!userName) {
+        throw new TypeError('userName must contain a non-whitespace character.')
+      }
+      if (!userId) {
+        throw new TypeError('userId must contain a non-whitespace character.')
       }
 
       const connection = await database.getConnection()
       const passwordHash = await hashPassword(input.password)
       const user: AuthenticatedUser = {
-        id: randomUUID(),
-        displayName,
-        email: normalizeEmail(input.email),
+        userId,
+        userName,
       }
 
       try {
         await connection.beginTransaction()
         await connection.execute(
-          `insert into users (id, email, display_name, password_hash)
-           values (?, ?, ?, ?)`,
-          [user.id, user.email, user.displayName, passwordHash],
+          `insert into users (user_id, user_name, password_hash)
+           values (?, ?, ?)`,
+          [user.userId, user.userName, passwordHash],
         )
         const grant = await insertSession(connection, user, sessionTtlMs)
         await connection.commit()
@@ -142,7 +143,7 @@ export function createMySqlAuthenticationService(
         await rollbackQuietly(connection)
 
         if (isUniqueViolation(error)) {
-          throw new AuthEmailAlreadyRegisteredError()
+          throw new AuthUserIdAlreadyRegisteredError()
         }
 
         throw error
@@ -151,12 +152,12 @@ export function createMySqlAuthenticationService(
       }
     },
 
-    async login(email, password) {
+    async login(userId, password) {
       const rows = await database.queryRows<UserRow>(
-        `select id, email, display_name, password_hash
+        `select user_id, user_name, password_hash
          from users
-         where email = ?`,
-        [normalizeEmail(email)],
+         where user_id = ?`,
+        [normalizeUserId(userId)],
       )
       const row = rows[0]
       const passwordMatches = await verifyPassword(
@@ -185,9 +186,9 @@ export function createMySqlAuthenticationService(
       }
 
       const rows = await database.queryRows<UserRow>(
-        `select u.id, u.email, u.display_name, u.password_hash
+        `select u.user_id, u.user_name, u.password_hash
          from sessions s
-         join users u on u.id = s.user_id
+         join users u on u.user_id = s.user_id
          where s.token_hash = ? and s.expires_at > utc_timestamp(3)`,
         [tokenHash],
       )
@@ -197,12 +198,12 @@ export function createMySqlAuthenticationService(
     async authorizeDocument(token, collaborationKey, shareToken) {
       const tokenHash = hashSessionToken(token)
       const memberRows = await database.queryRows<AccessRow>(
-        `select u.id, u.email, u.display_name, u.password_hash, m.role,
+        `select u.user_id, u.user_name, u.password_hash, m.role,
                 d.id as document_id, d.title, d.type,
                 d.collaboration_generation
          from sessions s
-         join users u on u.id = s.user_id
-         join document_members m on m.user_id = u.id
+         join users u on u.user_id = s.user_id
+         join document_members m on m.user_id = u.user_id
          join documents d on d.id = m.document_id
          where s.token_hash = ?
            and s.expires_at > utc_timestamp(3)
@@ -232,11 +233,11 @@ export function createMySqlAuthenticationService(
       }
 
       const shareRows = await database.queryRows<AccessRow>(
-        `select u.id, u.email, u.display_name, u.password_hash, ds.role,
+        `select u.user_id, u.user_name, u.password_hash, ds.role,
                 d.id as document_id, d.title, d.type,
                 d.collaboration_generation
          from sessions session
-         join users u on u.id = session.user_id
+         join users u on u.user_id = session.user_id
          join documents d on d.collaboration_key = ?
          join document_shares ds on ds.document_id = d.id
          where session.token_hash = ?

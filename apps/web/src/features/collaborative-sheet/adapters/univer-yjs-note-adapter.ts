@@ -133,14 +133,14 @@ function sanitizeAuthor(
     typeof value.userId !== 'string' ||
     value.userId.length === 0 ||
     value.userId.length > 128 ||
-    typeof value.displayName !== 'string' ||
-    value.displayName.length === 0 ||
-    value.displayName.length > 120
+    typeof value.userName !== 'string' ||
+    value.userName.length === 0 ||
+    value.userName.length > 120
   ) {
     return undefined
   }
 
-  return { userId: value.userId, displayName: value.displayName }
+  return { userId: value.userId, userName: value.userName }
 }
 
 function sanitizeCollaborativeNote(
@@ -217,7 +217,7 @@ export class UniverYjsNoteAdapter {
   constructor(private readonly options: UniverYjsNoteAdapterOptions) {
     this.actor = {
       userId: options.user?.id ?? 'local-user',
-      displayName: options.user?.name ?? '本地用户',
+      userName: options.user?.name ?? '本地用户',
     }
     this.sheetsObserver = (event) => {
       for (const sheetId of event.keysChanged) {

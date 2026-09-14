@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS uploaded_files (
   KEY uploaded_files_owner_status_created_idx (owner_id, status, created_at),
   KEY uploaded_files_document_status_created_idx (document_id, status, created_at),
   CONSTRAINT uploaded_files_owner_id_users_id_fk
-    FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE RESTRICT,
+    FOREIGN KEY (owner_id) REFERENCES users (user_id) ON DELETE RESTRICT,
   CONSTRAINT uploaded_files_document_id_documents_id_fk
     FOREIGN KEY (document_id) REFERENCES documents (id) ON DELETE SET NULL
 ) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;

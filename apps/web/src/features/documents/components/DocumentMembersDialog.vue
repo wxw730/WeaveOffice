@@ -16,7 +16,7 @@ import {
   type ErrorPresentation,
 } from '../../../lib/api-client'
 import { useErrorMessage } from '../../../lib/error-message'
-import { isValidEmailAddress } from '../../../lib/form-validation'
+import { isValidUserId } from '../../../lib/form-validation'
 
 const props = defineProps<{
   document: DocumentSummary
@@ -32,7 +32,7 @@ const loading = ref(true)
 const adding = ref(false)
 const operatingUserId = ref<string | null>(null)
 const ownershipTransferred = ref(false)
-const email = ref('')
+const memberUserId = ref('')
 const newMemberRole = ref<AssignableDocumentMemberRole>('editor')
 const successMessage = ref('')
 const errorMessage = useErrorMessage()
@@ -63,7 +63,7 @@ function sortMembers(items: DocumentMember[]): DocumentMember[] {
   return [...items].sort(
     (left, right) =>
       roleOrder[left.role] - roleOrder[right.role] ||
-      left.displayName.localeCompare(right.displayName, 'zh-CN'),
+      left.userName.localeCompare(right.userName, 'zh-CN'),
   )
 }
 
@@ -81,25 +81,25 @@ async function loadMembers(): Promise<void> {
 }
 
 async function handleAddMember(): Promise<void> {
-  const normalizedEmail = email.value.trim()
+  const normalizedUserId = memberUserId.value.trim()
 
   if (adding.value) return
 
   errorMessage.close()
   successMessage.value = ''
 
-  if (!normalizedEmail) {
+  if (!normalizedUserId) {
     errorMessage.show({
-      title: '请输入成员邮箱',
-      message: '请输入已注册用户的邮箱地址。',
+      title: '请输入成员工号',
+      message: '请输入已注册用户的工号。',
     })
     return
   }
 
-  if (!isValidEmailAddress(normalizedEmail)) {
+  if (!isValidUserId(normalizedUserId)) {
     errorMessage.show({
-      title: '邮箱格式不正确',
-      message: '请输入类似 name@example.com 的有效邮箱地址。',
+      title: '工号格式不正确',
+      message: '工号仅支持字母、数字、点、下划线和短横线，最多 36 个字符。',
     })
     return
   }
@@ -109,12 +109,12 @@ async function handleAddMember(): Promise<void> {
   try {
     const member = await addDocumentMember(
       props.document.id,
-      normalizedEmail,
+      normalizedUserId,
       newMemberRole.value,
     )
     members.value = sortMembers([...members.value, member])
-    email.value = ''
-    successMessage.value = `已添加 ${member.displayName}。`
+    memberUserId.value = ''
+    successMessage.value = `已添加 ${member.userName}。`
   } catch (error) {
     errorMessage.show(presentError(error))
   } finally {
@@ -148,7 +148,7 @@ async function handleRoleChange(
         item.userId === updated.userId ? updated : item,
       ),
     )
-    successMessage.value = `已将 ${updated.displayName} 设置为${roleLabels[updated.role]}。`
+    successMessage.value = `已将 ${updated.userName} 设置为${roleLabels[updated.role]}。`
   } catch (error) {
     ;(event.target as HTMLSelectElement).value = member.role
     errorMessage.show(presentError(error))
@@ -160,7 +160,7 @@ async function handleRoleChange(
 async function handleRemoveMember(member: DocumentMember): Promise<void> {
   if (
     operatingUserId.value ||
-    !window.confirm(`确定移除成员“${member.displayName}”吗？`)
+    !window.confirm(`确定移除成员“${member.userName}”吗？`)
   ) {
     return
   }
@@ -174,7 +174,7 @@ async function handleRemoveMember(member: DocumentMember): Promise<void> {
     members.value = members.value.filter(
       (item) => item.userId !== member.userId,
     )
-    successMessage.value = `已移除 ${member.displayName}。`
+    successMessage.value = `已移除 ${member.userName}。`
   } catch (error) {
     errorMessage.show(presentError(error))
   } finally {
@@ -186,7 +186,7 @@ async function handleTransferOwnership(member: DocumentMember): Promise<void> {
   if (
     operatingUserId.value ||
     !window.confirm(
-      `确定将“${props.document.title}”的所有权转让给“${member.displayName}”吗？转让后你将变为编辑者。`,
+      `确定将“${props.document.title}”的所有权转让给“${member.userName}”吗？转让后你将变为编辑者。`,
     )
   ) {
     return
@@ -201,7 +201,7 @@ async function handleTransferOwnership(member: DocumentMember): Promise<void> {
       await transferDocumentOwnership(props.document.id, member.userId),
     )
     ownershipTransferred.value = true
-    successMessage.value = `已将所有权转让给 ${member.displayName}，你现在是编辑者。`
+    successMessage.value = `已将所有权转让给 ${member.userName}，你现在是编辑者。`
     emit('ownershipTransferred')
   } catch (error) {
     errorMessage.show(presentError(error))
@@ -246,16 +246,15 @@ onMounted(() => void loadMembers())
           novalidate
           @submit.prevent="handleAddMember"
         >
-          <label for="member-email">通过已注册邮箱添加成员</label>
+          <label for="member-user-id">通过已注册工号添加成员</label>
           <div class="member-invite__controls">
             <input
-              id="member-email"
-              v-model="email"
-              type="email"
+              id="member-user-id"
+              v-model="memberUserId"
               required
-              maxlength="320"
+              maxlength="36"
               autocomplete="off"
-              placeholder="name@example.com"
+              placeholder="请输入工号"
             />
             <select v-model="newMemberRole" aria-label="新成员权限">
               <option value="editor">可编辑</option>
@@ -265,7 +264,7 @@ onMounted(() => void loadMembers())
               {{ adding ? '添加中…' : '添加成员' }}
             </button>
           </div>
-          <p>对方需要先注册 WeaveOffice；邮件邀请将在分享功能阶段提供。</p>
+          <p>对方需要先注册 WeaveOffice 账号。</p>
         </form>
 
         <p v-else class="members-dialog__readonly">
@@ -280,11 +279,11 @@ onMounted(() => void loadMembers())
         <ul v-else class="member-list" data-testid="document-member-list">
           <li v-for="member in members" :key="member.userId" class="member-row">
             <span class="member-row__avatar" aria-hidden="true">
-              {{ member.displayName.slice(0, 1).toUpperCase() }}
+              {{ member.userName.slice(0, 1).toUpperCase() }}
             </span>
             <div class="member-row__identity">
-              <strong>{{ member.displayName }}</strong>
-              <span>{{ member.email }}</span>
+              <strong>{{ member.userName }}</strong>
+              <span>工号：{{ member.userId }}</span>
             </div>
             <span v-if="member.role === 'owner'" class="member-row__owner">
               所有者
@@ -292,7 +291,7 @@ onMounted(() => void loadMembers())
             <template v-else-if="canManage">
               <select
                 :value="member.role"
-                :aria-label="`${member.displayName}的权限`"
+                :aria-label="`${member.userName}的权限`"
                 :disabled="operatingUserId === member.userId"
                 @change="handleRoleChange(member, $event)"
               >

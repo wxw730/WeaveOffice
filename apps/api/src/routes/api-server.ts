@@ -36,7 +36,7 @@ interface JsonSchema {
   anyOf?: readonly JsonSchema[]
   const?: unknown
   enum?: readonly unknown[]
-  format?: 'date-time' | 'email' | 'uuid'
+  format?: 'date-time' | 'uuid'
   items?: JsonSchema
   maxLength?: number
   minLength?: number
@@ -143,10 +143,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function matchesFormat(value: string, format: JsonSchema['format']): boolean {
-  if (format === 'email') {
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(value)
-  }
-
   if (format === 'uuid') {
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(
       value,

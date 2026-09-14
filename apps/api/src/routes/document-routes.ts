@@ -29,7 +29,7 @@ interface DocumentMemberParams extends DocumentParams {
 }
 
 interface AddDocumentMemberBody {
-  email: string
+  userId: string
   role: 'editor' | 'viewer'
 }
 
@@ -115,16 +115,14 @@ const documentMemberSchema = {
   additionalProperties: false,
   required: [
     'userId',
-    'displayName',
-    'email',
+    'userName',
     'role',
     'createdAt',
     'updatedAt',
   ],
   properties: {
-    userId: { type: 'string', format: 'uuid' },
-    displayName: { type: 'string', minLength: 1, maxLength: 120 },
-    email: { type: 'string', format: 'email', maxLength: 320 },
+    userId: { type: 'string', minLength: 1, maxLength: 36 },
+    userName: { type: 'string', minLength: 1, maxLength: 120 },
     role: { type: 'string', enum: ['owner', 'editor', 'viewer'] },
     createdAt: { type: 'string', format: 'date-time' },
     updatedAt: { type: 'string', format: 'date-time' },
@@ -224,7 +222,7 @@ export function registerDocumentRoutes(
 
       return user
         ? {
-            documents: await documents.list(user.id, {
+            documents: await documents.list(user.userId, {
               status: request.query.status ?? 'active',
             }),
           }
@@ -261,7 +259,7 @@ export function registerDocumentRoutes(
         return sendAuthenticationRequired(reply)
       }
 
-      const document = await documents.create(user.id, {
+      const document = await documents.create(user.userId, {
         title: request.body.title,
         type: request.body.type ?? 'spreadsheet',
       })
@@ -296,7 +294,7 @@ export function registerDocumentRoutes(
       try {
         return {
           members: await documents.listMembers(
-            user.id,
+            user.userId,
             request.params.documentId,
           ),
         }
@@ -322,9 +320,14 @@ export function registerDocumentRoutes(
         body: {
           type: 'object',
           additionalProperties: false,
-          required: ['email', 'role'],
+          required: ['userId', 'role'],
           properties: {
-            email: { type: 'string', format: 'email', maxLength: 320 },
+            userId: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 36,
+              pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$',
+            },
             role: { type: 'string', enum: ['editor', 'viewer'] },
           },
         },
@@ -346,9 +349,9 @@ export function registerDocumentRoutes(
 
       try {
         const member = await documents.addMember(
-          user.id,
+          user.userId,
           request.params.documentId,
-          request.body.email,
+          request.body.userId,
           request.body.role,
         )
         return reply.code(201).send({ member })
@@ -374,7 +377,7 @@ export function registerDocumentRoutes(
           required: ['documentId', 'memberUserId'],
           properties: {
             documentId: { type: 'string', format: 'uuid' },
-            memberUserId: { type: 'string', format: 'uuid' },
+            memberUserId: { type: 'string', minLength: 1, maxLength: 36 },
           },
         },
         body: {
@@ -404,7 +407,7 @@ export function registerDocumentRoutes(
       try {
         return {
           member: await documents.updateMemberRole(
-            user.id,
+            user.userId,
             request.params.documentId,
             request.params.memberUserId,
             request.body.role,
@@ -429,7 +432,7 @@ export function registerDocumentRoutes(
           required: ['documentId', 'memberUserId'],
           properties: {
             documentId: { type: 'string', format: 'uuid' },
-            memberUserId: { type: 'string', format: 'uuid' },
+            memberUserId: { type: 'string', minLength: 1, maxLength: 36 },
           },
         },
         response: {
@@ -450,7 +453,7 @@ export function registerDocumentRoutes(
 
       try {
         await documents.removeMember(
-          user.id,
+          user.userId,
           request.params.documentId,
           request.params.memberUserId,
         )
@@ -479,7 +482,7 @@ export function registerDocumentRoutes(
           additionalProperties: false,
           required: ['memberUserId'],
           properties: {
-            memberUserId: { type: 'string', format: 'uuid' },
+            memberUserId: { type: 'string', minLength: 1, maxLength: 36 },
           },
         },
         response: {
@@ -500,7 +503,7 @@ export function registerDocumentRoutes(
       try {
         return {
           members: await documents.transferOwnership(
-            user.id,
+            user.userId,
             request.params.documentId,
             request.body.memberUserId,
           ),
@@ -545,7 +548,7 @@ export function registerDocumentRoutes(
       }
 
       const document = await documents.rename(
-        user.id,
+        user.userId,
         request.params.documentId,
         request.body.title,
       )
@@ -588,7 +591,7 @@ export function registerDocumentRoutes(
       }
 
       const document = await documents.trash(
-        user.id,
+        user.userId,
         request.params.documentId,
       )
 
@@ -630,7 +633,7 @@ export function registerDocumentRoutes(
       }
 
       const document = await documents.restore(
-        user.id,
+        user.userId,
         request.params.documentId,
       )
 
@@ -672,7 +675,7 @@ export function registerDocumentRoutes(
       }
 
       const deleted = await documents.permanentlyDelete(
-        user.id,
+        user.userId,
         request.params.documentId,
       )
 

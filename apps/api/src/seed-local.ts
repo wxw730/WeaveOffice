@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { hashPassword } from '@weaveoffice/auth'
 import { createMySqlDatabase, readDatabaseConfig } from '@weaveoffice/database'
 
-const LOCAL_USER_EMAIL = 'local@weaveoffice.dev'
+const LOCAL_USER_ID = 'local'
+const LOCAL_USER_NAME = 'Local Developer'
 const LOCAL_DOCUMENT_KEY = 'demo'
 const LOCAL_USER_PASSWORD =
   process.env.LOCAL_DEVELOPMENT_PASSWORD?.trim() || 'weaveoffice-local'
@@ -16,18 +17,18 @@ async function seedLocalDatabase(): Promise<void> {
   try {
     await connection.beginTransaction()
     await connection.execute(
-      `insert into users (id, email, display_name, password_hash)
-       values (?, ?, ?, ?)
-       on duplicate key update display_name = values(display_name),
+      `insert into users (user_id, user_name, password_hash)
+       values (?, ?, ?)
+       on duplicate key update user_name = values(user_name),
                                password_hash = values(password_hash),
                                updated_at = utc_timestamp(3)`,
-      [randomUUID(), LOCAL_USER_EMAIL, 'Local Developer', passwordHash],
+      [LOCAL_USER_ID, LOCAL_USER_NAME, passwordHash],
     )
-    const users = await connection.queryRows<{ id: string }>(
-      'select id from users where email = ?',
-      [LOCAL_USER_EMAIL],
+    const users = await connection.queryRows<{ user_id: string }>(
+      'select user_id from users where user_id = ?',
+      [LOCAL_USER_ID],
     )
-    const userId = users[0]?.id
+    const userId = users[0]?.user_id
 
     if (!userId) {
       throw new Error('Failed to create the local development user.')
@@ -61,7 +62,7 @@ async function seedLocalDatabase(): Promise<void> {
     )
     await connection.commit()
     console.log(
-      `Local database seed completed: ${LOCAL_USER_EMAIL}, document ${LOCAL_DOCUMENT_KEY}.`,
+      `Local database seed completed: ${LOCAL_USER_ID}, document ${LOCAL_DOCUMENT_KEY}.`,
     )
   } catch (error) {
     try {

@@ -52,16 +52,13 @@ async function verify(): Promise<void> {
     const connection = await database.getConnection()
     const userId = randomUUID()
     const documentId = randomUUID()
-    const verificationEmail = `database-verification-${randomUUID()}@example.test`
-
     try {
       await connection.beginTransaction()
       await connection.execute(
-        `insert into users (id, email, display_name, password_hash)
-         values (?, ?, ?, ?)`,
+        `insert into users (user_id, user_name, password_hash)
+         values (?, ?, ?)`,
         [
           userId,
-          verificationEmail,
           'Database Verification',
           'not-a-real-password-hash',
         ],

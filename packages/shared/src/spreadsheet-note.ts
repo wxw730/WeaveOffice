@@ -1,6 +1,6 @@
 export interface CollaborativeSpreadsheetNoteAuthor {
   userId: string
-  displayName: string
+  userName: string
 }
 
 /**

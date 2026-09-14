@@ -17,5 +17,5 @@ CREATE TABLE document_versions (
   CONSTRAINT document_versions_file_id_uploaded_files_id_fk
     FOREIGN KEY (file_id) REFERENCES uploaded_files (id) ON DELETE RESTRICT,
   CONSTRAINT document_versions_created_by_users_id_fk
-    FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE RESTRICT
+    FOREIGN KEY (created_by) REFERENCES users (user_id) ON DELETE RESTRICT
 ) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;

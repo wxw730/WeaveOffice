@@ -106,7 +106,7 @@ function createCollaborator(
     role,
     subject: {
       avatar: node.member.avatar ?? '',
-      name: node.member.displayName,
+      name: node.member.userName,
       userID: node.member.id,
     },
   }

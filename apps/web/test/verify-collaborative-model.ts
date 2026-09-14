@@ -513,9 +513,9 @@ function verifyCollaborativeNotesAndMigration(): void {
       width: 180,
       height: 96,
       createdAt,
-      createdBy: { userId: 'user-a', displayName: '用户 A' },
+      createdBy: { userId: 'user-a', userName: '用户 A' },
       updatedAt: createdAt,
-      updatedBy: { userId: 'user-a', displayName: '用户 A' },
+      updatedBy: { userId: 'user-a', userName: '用户 A' },
     })
   }, 'verify-note-create')
 
@@ -549,7 +549,7 @@ function verifyCollaborativeNotesAndMigration(): void {
       >),
       content: '数量已复核',
       updatedAt: createdAt + 1_000,
-      updatedBy: { userId: 'user-b', displayName: '用户 B' },
+      updatedBy: { userId: 'user-b', userName: '用户 B' },
     })
   }, 'verify-note-update')
   assert.equal(peerSheet.getNote(2, 2)?.createdAt, createdAt)

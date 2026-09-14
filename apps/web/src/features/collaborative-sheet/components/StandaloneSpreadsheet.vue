@@ -196,8 +196,8 @@ onMounted(async () => {
       documentRole.value = access.role
       emit('document-title-change', access.document.title)
       collaborationUser = {
-        id: access.user.id,
-        name: access.user.displayName,
+        id: access.user.userId,
+        name: access.user.userName,
       }
       collaborationGeneration = access.document.collaborationGeneration
     }

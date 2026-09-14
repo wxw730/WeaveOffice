@@ -16,8 +16,8 @@ export interface DocumentVersion {
   byteSize: number
   createdAt: Date
   createdBy: {
-    displayName: string
-    id: string
+    userId: string
+    userName: string
   }
   documentId: string
   id: string
@@ -107,7 +107,7 @@ interface DocumentVersionRow {
 }
 
 const VERSION_COLUMNS = `v.id, v.document_id, v.file_id, v.created_by,
-  v.created_at, f.byte_size, u.display_name as creator_name`
+  v.created_at, f.byte_size, u.user_name as creator_name`
 
 function toDocumentVersion(row: DocumentVersionRow): DocumentVersion {
   const byteSize = Number(row.byte_size)
@@ -119,8 +119,8 @@ function toDocumentVersion(row: DocumentVersionRow): DocumentVersion {
     byteSize,
     createdAt: row.created_at,
     createdBy: {
-      displayName: row.creator_name,
-      id: row.created_by,
+      userId: row.created_by,
+      userName: row.creator_name,
     },
     documentId: row.document_id,
     id: row.id,
@@ -139,7 +139,7 @@ export function createMySqlDocumentVersionService(
       `select ${VERSION_COLUMNS}
        from document_versions v
        join uploaded_files f on f.id = v.file_id and f.status = 'ready'
-       join users u on u.id = v.created_by
+       join users u on u.user_id = v.created_by
        where v.id = ? and v.document_id = ? and v.deleted_at is null`,
       [versionId, documentId],
     )
@@ -214,7 +214,7 @@ export function createMySqlDocumentVersionService(
         `select ${VERSION_COLUMNS}
          from document_versions v
          join uploaded_files f on f.id = v.file_id and f.status = 'ready'
-         join users u on u.id = v.created_by
+         join users u on u.user_id = v.created_by
          where v.document_id = ? and v.deleted_at is null
          order by v.created_at desc, v.id desc`,
         [documentId],

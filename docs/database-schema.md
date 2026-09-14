@@ -1,6 +1,6 @@
 # WeaveOffice 数据库结构与迁移
 
-最后更新：2026-09-12
+最后更新：2026-09-13
 
 ## 当前边界
 
@@ -16,7 +16,7 @@ SQL 和 InnoDB 事务；项目内轻量迁移器负责按版本执行 SQL 文件
 | 表 | 用途 |
 | --- | --- |
 | `database_migrations` | 已执行迁移版本、SHA-256 校验值和执行时间 |
-| `users` | 用户基础信息和密码哈希；应用层必须把邮箱规范化后再写入 |
+| `users` | 唯一工号 `user_id`、用户名 `user_name` 和密码哈希；不保存邮箱 |
 | `sessions` | 登录会话的令牌摘要、到期时间和最后访问时间；不保存原始令牌 |
 | `documents` | 文档元数据、公开协作键、文档内序号、协作代际、类型、所有者、回收站状态和模型版本 |
 | `document_members` | 文档成员及 `owner`、`editor`、`viewer` 角色 |
@@ -28,8 +28,13 @@ SQL 和 InnoDB 事务；项目内轻量迁移器负责按版本执行 SQL 文件
 
 `spreadsheet` 和 `document`（Word/DOCX）共用 `documents`，但使用独立的编辑器适配器。Yjs
 增量使用 `LONGBLOB`，完整自动快照二进制和状态向量均不进入 MySQL。需要状态向量时从恢复后的
-`Y.Doc` 即时计算。UUID 由 Node.js 应用层生成，
-以 `CHAR(36)` 和 `ascii_bin` 保存；业务文本统一使用 `utf8mb4_0900_ai_ci`。
+`Y.Doc` 即时计算。文档、会话、文件等技术主键由 Node.js 应用层生成 UUID，以 `CHAR(36)` 和
+`ascii_bin` 保存。用户表直接以工号 `user_id` 作为稳定主键，最长 36 个 ASCII 字符；
+所有用户外键均引用该工号。业务文本统一使用 `utf8mb4_0900_ai_ci`。
+
+账号 API 和前端用户对象只使用 `userId` 和 `userName`；登录、成员添加、在线人数、
+表格保护指定人员、批注作者和版本创建者均使用同一工号身份。本次变更不提供旧邮箱
+账号迁移，已有环境必须清空业务数据并从头执行迁移文件。
 
 时间字段使用 `DATETIME(3)`，应用和连接统一按 UTC 读写。密码使用 Node.js scrypt 和每个密码独立
 的随机盐。浏览器只持有 `HttpOnly` 会话 Cookie，数据库只保存 SHA-256 令牌摘要。

@@ -46,11 +46,11 @@ test('login cookie protects the document route and authenticates WebSocket acces
   await expect(activeErrorMessage).toContainText('请输入用户名')
   await page.getByLabel('用户名').fill('表单校验用户')
   await page.getByRole('button', { name: '创建账号', exact: true }).click()
-  await expect(activeErrorMessage).toContainText('请输入邮箱')
-  await page.getByLabel('邮箱').fill('invalid-email')
+  await expect(activeErrorMessage).toContainText('请输入工号')
+  await page.getByLabel('工号').fill('invalid user')
   await page.getByRole('button', { name: '创建账号', exact: true }).click()
-  await expect(activeErrorMessage).toContainText('邮箱格式不正确')
-  await page.getByLabel('邮箱').fill('validation@example.test')
+  await expect(activeErrorMessage).toContainText('工号格式不正确')
+  await page.getByLabel('工号').fill('validation')
   await page.getByRole('button', { name: '创建账号', exact: true }).click()
   await expect(activeErrorMessage).toContainText('请输入密码')
   await page.getByLabel('密码').fill('short')
@@ -58,12 +58,12 @@ test('login cookie protects the document route and authenticates WebSocket acces
   await expect(activeErrorMessage).toContainText('密码长度不足')
   await page.getByRole('button', { name: '已有账号？返回登录' }).click()
 
-  await page.getByLabel('邮箱').fill('local@weaveoffice.dev')
+  await page.getByLabel('工号').fill('local')
   await page.getByLabel('密码').fill('wrong-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(activeErrorMessage).toContainText('登录失败')
   await expect(activeErrorMessage).toContainText(
-    '邮箱或密码不正确，请重新输入。',
+    '工号或密码不正确，请重新输入。',
   )
   await page.getByLabel('密码').fill('weaveoffice-local')
   await page.getByRole('button', { name: '登录', exact: true }).click()
@@ -839,11 +839,11 @@ test('login cookie protects the document route and authenticates WebSocket acces
       documentViewerDatabase,
     )
     const documentViewerGrant = await documentViewerAuthentication.register({
-      displayName: 'Document Share Viewer',
-      email: `document-viewer-${randomUUID()}@example.test`,
+      userName: 'Document Share Viewer',
+      userId: `document-viewer-${randomUUID().slice(0, 8)}`,
       password: 'document-viewer-password',
     })
-    documentViewerUserId = documentViewerGrant.user.id
+    documentViewerUserId = documentViewerGrant.user.userId
     await documentViewerContext.addCookies([
       {
         name: SESSION_COOKIE_NAME,
@@ -882,7 +882,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
     if (documentViewerDatabase) {
       try {
         if (documentViewerUserId) {
-          await documentViewerDatabase.execute('delete from users where id = ?', [
+          await documentViewerDatabase.execute('delete from users where user_id = ?', [
             documentViewerUserId,
           ])
         }
@@ -948,13 +948,13 @@ test('login cookie protects the document route and authenticates WebSocket acces
   const memberDatabase = createMySqlDatabase(readDatabaseConfig())
   const memberAuthentication = createMySqlAuthenticationService(memberDatabase)
   const memberGrant = await memberAuthentication.register({
-    displayName: 'Browser Member',
-    email: `browser-member-${randomUUID()}@example.test`,
+    userName: 'Browser Member',
+    userId: `browser-member-${randomUUID().slice(0, 8)}`,
     password: 'browser-member-password',
   })
   const viewerGrant = await memberAuthentication.register({
-    displayName: 'Browser Viewer',
-    email: `browser-viewer-${randomUUID()}@example.test`,
+    userName: 'Browser Viewer',
+    userId: `browser-viewer-${randomUUID().slice(0, 8)}`,
     password: 'browser-viewer-password',
   })
   const browser = context.browser()
@@ -971,46 +971,46 @@ test('login cookie protects the document route and authenticates WebSocket acces
     await expect(memberDialog).toBeVisible()
     await memberDialog.getByRole('button', { name: '添加成员' }).click()
     await expect(activeErrorMessage).toContainText(
-      '请输入成员邮箱',
+      '请输入成员工号',
     )
     await memberDialog
-      .getByLabel('通过已注册邮箱添加成员')
-      .fill('invalid-email')
+      .getByLabel('通过已注册工号添加成员')
+      .fill('invalid user')
     await memberDialog.getByRole('button', { name: '添加成员' }).click()
     await expect(activeErrorMessage).toContainText(
-      '邮箱格式不正确',
+      '工号格式不正确',
     )
     await memberDialog
-      .getByLabel('通过已注册邮箱添加成员')
-      .fill(`missing-member-${randomUUID()}@example.test`)
+      .getByLabel('通过已注册工号添加成员')
+      .fill(`missing-${randomUUID().slice(0, 8)}`)
     await memberDialog.getByRole('button', { name: '添加成员' }).click()
     await expect(activeErrorMessage).toContainText(
       '未找到用户',
     )
     await expect(activeErrorMessage).toContainText(
-      '请确认对方已经注册',
+      '请确认工号是否正确',
     )
     await memberDialog
-      .getByLabel('通过已注册邮箱添加成员')
-      .fill(memberGrant.user.email)
+      .getByLabel('通过已注册工号添加成员')
+      .fill(memberGrant.user.userId)
     await memberDialog.getByLabel('新成员权限').selectOption('viewer')
     await memberDialog.getByRole('button', { name: '添加成员' }).click()
 
     const memberRow = memberDialog
       .locator('.member-row')
-      .filter({ hasText: memberGrant.user.email })
+      .filter({ hasText: memberGrant.user.userId })
     await expect(memberRow).toContainText('Browser Member')
     await expect(
       memberRow.getByLabel('Browser Member的权限'),
     ).toHaveValue('viewer')
     await memberDialog
-      .getByLabel('通过已注册邮箱添加成员')
-      .fill(viewerGrant.user.email)
+      .getByLabel('通过已注册工号添加成员')
+      .fill(viewerGrant.user.userId)
     await memberDialog.getByLabel('新成员权限').selectOption('editor')
     await memberDialog.getByRole('button', { name: '添加成员' }).click()
     await expect(
       memberDialog.locator('.member-row').filter({
-        hasText: viewerGrant.user.email,
+        hasText: viewerGrant.user.userId,
       }),
     ).toContainText('Browser Viewer')
 
@@ -1331,11 +1331,11 @@ test('login cookie protects the document route and authenticates WebSocket acces
           ),
         )
         .toMatchObject({
-          allowedUserIds: [viewerGrant.user.id],
+          allowedUserIds: [viewerGrant.user.userId],
           description: '指定成员保护',
           unitType: 'range',
           viewMode: 'specified',
-          viewUserIds: [memberGrant.user.id],
+          viewUserIds: [memberGrant.user.userId],
         })
       const protectedSheetId = await ownerPermissionPage.evaluate(
         () =>
@@ -1439,7 +1439,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
               )
             },
             {
-              memberUserId: memberGrant.user.id,
+              memberUserId: memberGrant.user.userId,
               nativeRuleId: protectedNativeRuleId,
             },
           ),
@@ -1507,7 +1507,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
               )
             },
             {
-              memberUserId: memberGrant.user.id,
+              memberUserId: memberGrant.user.userId,
               nativeRuleId: protectedNativeRuleId,
             },
           ),
@@ -1588,7 +1588,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
               )
             },
             {
-              memberUserId: memberGrant.user.id,
+              memberUserId: memberGrant.user.userId,
               nativeRuleId: protectedNativeRuleId,
             },
           ),
@@ -1755,11 +1755,11 @@ test('login cookie protects the document route and authenticates WebSocket acces
     await shareDialog.getByRole('button', { name: '关闭分享窗口' }).click()
   } finally {
     await memberContext.close()
-    await memberDatabase.execute('delete from users where id = ?', [
-      memberGrant.user.id,
+    await memberDatabase.execute('delete from users where user_id = ?', [
+      memberGrant.user.userId,
     ])
-    await memberDatabase.execute('delete from users where id = ?', [
-      viewerGrant.user.id,
+    await memberDatabase.execute('delete from users where user_id = ?', [
+      viewerGrant.user.userId,
     ])
     await memberDatabase.close()
   }
@@ -1817,7 +1817,7 @@ test('imports DOCX into the collaborative Word model and survives refresh', asyn
   page,
 }) => {
   await page.goto('/login')
-  await page.getByLabel('邮箱').fill('local@weaveoffice.dev')
+  await page.getByLabel('工号').fill('local')
   await page.getByLabel('密码').fill('weaveoffice-local')
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(page).toHaveURL(/\/$/)

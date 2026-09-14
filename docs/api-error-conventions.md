@@ -31,8 +31,8 @@
 | 错误码 | 用户含义 |
 | --- | --- |
 | `AUTHENTICATION_REQUIRED` | 登录状态无效，需要重新登录 |
-| `INVALID_CREDENTIALS` | 邮箱或密码错误 |
-| `EMAIL_ALREADY_REGISTERED` | 注册邮箱已经存在 |
+| `INVALID_CREDENTIALS` | 工号或密码错误 |
+| `USER_ID_ALREADY_REGISTERED` | 注册工号已经存在 |
 | `DOCUMENT_ACCESS_DENIED` | 文档已删除、在回收站或当前用户无权限 |
 | `DOCUMENT_RENAME_DENIED` | 当前用户不能重命名文档 |
 | `DOCUMENT_TRASH_DENIED` | 当前用户不能把文档移入回收站 |

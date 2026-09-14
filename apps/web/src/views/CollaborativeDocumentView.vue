@@ -205,35 +205,37 @@ onBeforeUnmount(() => {
       <strong class="document-page__title">
         {{ access?.document.title || '加载中…' }}
       </strong>
-      <CollaborationPresenceBar
-        v-if="access"
-        class="document-page__presence"
-        compact
-        :read-only="readOnly"
-        :snapshot="awarenessSnapshot"
-      />
-      <span class="document-page__user">{{ currentUser?.displayName }}</span>
-      <DocumentVersionControls
-        v-if="access"
-        :document-id="documentId"
-        :document-title="access.document.title"
-        document-type="document"
-        :get-snapshot="() => standaloneDocument?.createVersionSnapshot() ?? null"
-        :role="access.role"
-        :share-token="shareToken"
-        :user="{ id: access.user.id, name: access.user.displayName }"
-        @restored="reloadRestoredRoom"
-      />
-      <el-button
-        v-if="access"
-        type="primary"
-        size="small"
-        :loading="exporting"
-        :disabled="exporting"
-        @click="handleExport"
-      >
-        {{ exporting ? '导出中…' : '导出 DOCX' }}
-      </el-button>
+      <div class="document-page__actions">
+        <CollaborationPresenceBar
+          v-if="access"
+          class="document-page__presence"
+          compact
+          :read-only="readOnly"
+          :snapshot="awarenessSnapshot"
+        />
+        <span class="document-page__user">{{ currentUser?.userName }}</span>
+        <DocumentVersionControls
+          v-if="access"
+          :document-id="documentId"
+          :document-title="access.document.title"
+          document-type="document"
+          :get-snapshot="() => standaloneDocument?.createVersionSnapshot() ?? null"
+          :role="access.role"
+          :share-token="shareToken"
+          :user="{ id: access.user.userId, name: access.user.userName }"
+          @restored="reloadRestoredRoom"
+        />
+        <el-button
+          v-if="access"
+          type="primary"
+          size="small"
+          :loading="exporting"
+          :disabled="exporting"
+          @click="handleExport"
+        >
+          {{ exporting ? '导出中…' : '导出 DOCX' }}
+        </el-button>
+      </div>
     </header>
 
     <section v-if="loading" class="document-page__state">
@@ -265,7 +267,7 @@ onBeforeUnmount(() => {
       :document-title="access.document.title"
       :read-only="readOnly"
       :share-token="shareToken"
-      :user="{ id: access.user.id, name: access.user.displayName }"
+      :user="{ id: access.user.userId, name: access.user.userName }"
       @awareness-change="awarenessSnapshot = $event"
       @document-replaced="reloadRestoredRoom"
     />
@@ -291,10 +293,12 @@ onBeforeUnmount(() => {
 }
 
 .document-page__header {
+  --detail-header-gap: 0.75rem;
+
   display: flex;
   min-height: 2.5rem;
   align-items: center;
-  gap: 0.8rem;
+  gap: var(--detail-header-gap);
   padding: 0 0.5rem 0.5rem;
   background: #fff;
 }
@@ -318,9 +322,20 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+.document-page__actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--detail-header-gap);
+  margin-left: auto;
+}
+
 .document-page__presence {
   min-width: 0;
-  margin-left: auto;
+}
+
+.document-page__actions > :deep(.el-button) {
+  margin-left: 0;
 }
 
 .document-page__user {

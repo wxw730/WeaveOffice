@@ -93,16 +93,16 @@ async function verify(): Promise<void> {
     spreadsheetImporter: createSpreadsheetImporter(),
     spreadsheetExporter: createSpreadsheetExporter(exportPersistence),
   })
-  const suffix = randomUUID()
+  const suffix = randomUUID().slice(0, 8)
   let userId: string | undefined
 
   try {
     const owner = await authentication.register({
-      displayName: 'Import Owner',
-      email: `import-owner-${suffix}@example.test`,
+      userName: 'Import Owner',
+      userId: `import-owner-${suffix}`,
       password: 'verification-password',
     })
-    userId = owner.user.id
+    userId = owner.user.userId
     const cookie = `${SESSION_COOKIE_NAME}=${owner.token}`
     const xlsx = await createXlsx()
     const docx = await createDocxFixture()
@@ -392,7 +392,7 @@ async function verify(): Promise<void> {
       await database.execute('delete from uploaded_files where owner_id = ?', [
         userId,
       ])
-      await database.execute('delete from users where id = ?', [userId])
+      await database.execute('delete from users where user_id = ?', [userId])
     }
     await objectStorage.close()
     await database.close()

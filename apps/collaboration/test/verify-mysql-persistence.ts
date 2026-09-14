@@ -131,7 +131,6 @@ async function verify(): Promise<void> {
   const snapshots = createObjectStorageCollaborationSnapshotStore(objectStorage)
   const suffix = randomUUID()
   const documentKey = `mysql-${suffix}`
-  const email = `mysql-persistence-${suffix}@example.test`
   let userId: string | null = null
   let firstServer: ReturnType<typeof createCollaborationServer> | null = null
   let secondServer: ReturnType<typeof createCollaborationServer> | null = null
@@ -140,9 +139,9 @@ async function verify(): Promise<void> {
   try {
     userId = randomUUID()
     await database.execute(
-      `insert into users (id, email, display_name, password_hash)
-       values (?, ?, ?, ?)`,
-      [userId, email, 'MySQL Persistence Verification', 'not-a-real-password-hash'],
+      `insert into users (user_id, user_name, password_hash)
+       values (?, ?, ?)`,
+      [userId, 'MySQL Persistence Verification', 'not-a-real-password-hash'],
     )
     await database.execute(
       `insert into documents (id, owner_id, collaboration_key, title)
@@ -329,7 +328,7 @@ async function verify(): Promise<void> {
         await database.execute('delete from documents where owner_id = ?', [
           userId,
         ])
-        await database.execute('delete from users where id = ?', [userId])
+        await database.execute('delete from users where user_id = ?', [userId])
       }
     } finally {
       await objectStorage.close()

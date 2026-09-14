@@ -306,7 +306,7 @@ export function registerImportRoutes(
             imported.features,
           )
           const document = await documents.create(
-            user.id,
+            user.userId,
             { title: imported.workbook.name, type: 'spreadsheet' },
             initialUpdate,
           )
@@ -316,7 +316,7 @@ export function registerImportRoutes(
               contentType: XLSX_MIME_TYPE,
               documentId: document.id,
               fileName: request.query.fileName,
-              ownerId: user.id,
+              ownerId: user.userId,
             })
           }
 
@@ -380,7 +380,7 @@ export function registerImportRoutes(
           })
           const initialUpdate = encodeInitialDocumentUpdate(imported.document)
           const document = await documents.create(
-            user.id,
+            user.userId,
             { title: imported.document.title ?? '导入的文档', type: 'document' },
             initialUpdate,
           )
@@ -390,7 +390,7 @@ export function registerImportRoutes(
               contentType: DOCX_MIME_TYPE,
               documentId: document.id,
               fileName: request.query.fileName,
-              ownerId: user.id,
+              ownerId: user.userId,
             })
           }
           return reply.code(201).send({

@@ -43,11 +43,10 @@ async function verify(): Promise<void> {
 
   try {
     await database.execute(
-      `insert into users (id, email, display_name, password_hash)
-       values (?, ?, ?, ?)`,
+      `insert into users (user_id, user_name, password_hash)
+       values (?, ?, ?)`,
       [
         userId,
-        `version-verification-${randomUUID()}@example.test`,
         'Version Verification',
         'not-a-real-password-hash',
       ],
@@ -71,7 +70,7 @@ async function verify(): Promise<void> {
     })
     versionId = created.id
     assert.equal(created.documentId, documentId)
-    assert.equal(created.createdBy.id, userId)
+    assert.equal(created.createdBy.userId, userId)
     assert.equal(created.byteSize, snapshot.byteLength)
 
     const metadataRows = await database.queryRows<{
@@ -126,7 +125,7 @@ async function verify(): Promise<void> {
       await database.execute('delete from uploaded_files where id = ?', [fileId])
     }
     await database.execute('delete from documents where id = ?', [documentId])
-    await database.execute('delete from users where id = ?', [userId])
+    await database.execute('delete from users where user_id = ?', [userId])
     await Promise.allSettled([storage.close(), database.close()])
   }
 }

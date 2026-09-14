@@ -1,7 +1,7 @@
 import type { ApiReply, ApiRequest, ApiServer } from './api-server.js'
 
 import {
-  AuthEmailAlreadyRegisteredError,
+  AuthUserIdAlreadyRegisteredError,
   createExpiredSessionCookie,
   createSessionCookie,
   readSessionToken,
@@ -10,12 +10,12 @@ import {
 } from '@weaveoffice/auth'
 
 interface LoginBody {
-  email: string
+  userId: string
   password: string
 }
 
 interface RegisterBody extends LoginBody {
-  displayName: string
+  userName: string
 }
 
 interface DocumentAccessParams {
@@ -29,11 +29,10 @@ interface DocumentAccessQuery {
 const userSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['id', 'email', 'displayName'],
+  required: ['userId', 'userName'],
   properties: {
-    id: { type: 'string', format: 'uuid' },
-    email: { type: 'string' },
-    displayName: { type: 'string' },
+    userId: { type: 'string', minLength: 1, maxLength: 36 },
+    userName: { type: 'string', minLength: 1, maxLength: 120 },
   },
 } as const
 
@@ -85,19 +84,24 @@ const errorResponseSchema = {
 const loginBodySchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['email', 'password'],
+  required: ['userId', 'password'],
   properties: {
-    email: { type: 'string', format: 'email', maxLength: 320 },
+    userId: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 36,
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$',
+    },
     password: { type: 'string', minLength: 8, maxLength: 128 },
   },
 } as const
 
 const registerBodySchema = {
   ...loginBodySchema,
-  required: ['email', 'password', 'displayName'],
+  required: ['userId', 'password', 'userName'],
   properties: {
     ...loginBodySchema.properties,
-    displayName: {
+    userName: {
       type: 'string',
       minLength: 1,
       maxLength: 120,
@@ -163,11 +167,11 @@ export function registerAuthRoutes(
         setSessionCookie(reply, grant, secureCookies)
         return reply.code(201).send({ user: grant.user })
       } catch (error) {
-        if (error instanceof AuthEmailAlreadyRegisteredError) {
+        if (error instanceof AuthUserIdAlreadyRegisteredError) {
           return reply.code(409).send({
             error: {
-              code: 'EMAIL_ALREADY_REGISTERED',
-              message: '该邮箱已注册，请直接登录或更换邮箱。',
+              code: 'USER_ID_ALREADY_REGISTERED',
+              message: '该工号已注册，请直接登录或更换工号。',
             },
           })
         }
@@ -190,7 +194,7 @@ export function registerAuthRoutes(
     },
     async (request, reply) => {
       const grant = await authentication.login(
-        request.body.email,
+        request.body.userId,
         request.body.password,
       )
 
@@ -198,7 +202,7 @@ export function registerAuthRoutes(
         return reply.code(401).send({
           error: {
             code: 'INVALID_CREDENTIALS',
-            message: '邮箱或密码不正确，请重新输入。',
+            message: '工号或密码不正确，请重新输入。',
           },
         })
       }

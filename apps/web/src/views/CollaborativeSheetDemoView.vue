@@ -164,33 +164,35 @@ const handleExport = async (): Promise<void> => {
       <span class="sheet-page__document">
         {{ documentTitle || '加载中…' }}
       </span>
-      <CollaborationPresenceBar
-        class="sheet-page__presence"
-        compact
-        :read-only="readOnly"
-        :snapshot="awarenessSnapshot"
-      />
-      <span class="sheet-page__user">{{ currentUser?.displayName }}</span>
-      <DocumentVersionControls
-        v-if="documentTitle"
-        :document-id="documentId"
-        :document-title="documentTitle"
-        document-type="spreadsheet"
-        :get-snapshot="() => spreadsheet?.createVersionSnapshot() ?? null"
-        :role="documentRole"
-        :share-token="shareToken"
-        :user="currentUser ? { id: currentUser.id, name: currentUser.displayName } : undefined"
-        @restored="reloadRestoredRoom"
-      />
-      <el-button
-        type="primary"
-        size="small"
-        :loading="exporting"
-        :disabled="exporting || !documentTitle"
-        @click="handleExport"
-      >
-        {{ exporting ? '导出中…' : '导出 XLSX' }}
-      </el-button>
+      <div class="sheet-page__actions">
+        <CollaborationPresenceBar
+          class="sheet-page__presence"
+          compact
+          :read-only="readOnly"
+          :snapshot="awarenessSnapshot"
+        />
+        <span class="sheet-page__user">{{ currentUser?.userName }}</span>
+        <DocumentVersionControls
+          v-if="documentTitle"
+          :document-id="documentId"
+          :document-title="documentTitle"
+          document-type="spreadsheet"
+          :get-snapshot="() => spreadsheet?.createVersionSnapshot() ?? null"
+          :role="documentRole"
+          :share-token="shareToken"
+          :user="currentUser ? { id: currentUser.userId, name: currentUser.userName } : undefined"
+          @restored="reloadRestoredRoom"
+        />
+        <el-button
+          type="primary"
+          size="small"
+          :loading="exporting"
+          :disabled="exporting || !documentTitle"
+          @click="handleExport"
+        >
+          {{ exporting ? '导出中…' : '导出 XLSX' }}
+        </el-button>
+      </div>
     </header>
 
     <CollaborationPresenceBar
@@ -239,10 +241,12 @@ const handleExport = async (): Promise<void> => {
 }
 
 .sheet-page__header {
+  --detail-header-gap: 0.75rem;
+
   display: flex;
   min-height: 2.5rem;
   align-items: center;
-  gap: 0.8rem;
+  gap: var(--detail-header-gap);
   padding: 0 0.5rem 0.5rem;
   background: #fff;
 }
@@ -262,9 +266,20 @@ const handleExport = async (): Promise<void> => {
   font-size: 0.85rem;
 }
 
+.sheet-page__actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--detail-header-gap);
+  margin-left: auto;
+}
+
 .sheet-page__presence {
   min-width: 0;
-  margin-left: auto;
+}
+
+.sheet-page__actions > :deep(.el-button) {
+  margin-left: 0;
 }
 
 .sheet-page__user {

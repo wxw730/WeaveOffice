@@ -153,7 +153,7 @@ const emptyState = computed(() => {
   return messages[currentView.value]
 })
 const accountInitial = computed(
-  () => currentUser.value?.displayName.trim().charAt(0).toUpperCase() || 'W',
+  () => currentUser.value?.userName.trim().charAt(0).toUpperCase() || 'W',
 )
 const createDialogTitle = computed(() =>
   newDocumentType.value === 'spreadsheet' ? '创建协作表格' : '创建在线文档',
@@ -595,8 +595,8 @@ onMounted(() => void loadDocuments())
       <div v-if="currentUser" class="account-row">
         <el-avatar :size="34">{{ accountInitial }}</el-avatar>
         <span class="account-row__identity">
-          <strong>{{ currentUser.displayName }}</strong>
-          <small>{{ currentUser.email }}</small>
+          <strong>{{ currentUser.userName }}</strong>
+          <small>工号：{{ currentUser.userId }}</small>
         </span>
         <el-button text @click="handleLogout">退出登录</el-button>
       </div>

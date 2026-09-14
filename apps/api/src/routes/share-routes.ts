@@ -56,7 +56,7 @@ const shareSchema = {
   properties: {
     id: { type: 'string', format: 'uuid' },
     documentId: { type: 'string', format: 'uuid' },
-    createdBy: { type: 'string', format: 'uuid' },
+    createdBy: { type: 'string', minLength: 1, maxLength: 36 },
     tokenHint: { type: 'string', minLength: 8, maxLength: 12 },
     role: { type: 'string', enum: ['editor', 'viewer'] },
     expiresAt: {
@@ -174,7 +174,9 @@ export function registerShareRoutes(
       }
 
       try {
-        return { shares: await shares.list(user.id, request.params.documentId) }
+        return {
+          shares: await shares.list(user.userId, request.params.documentId),
+        }
       } catch (error) {
         if (error instanceof DocumentShareError) {
           return sendShareError(reply, error)
@@ -224,7 +226,7 @@ export function registerShareRoutes(
       }
 
       try {
-        const created = await shares.create(user.id, request.params.documentId, {
+        const created = await shares.create(user.userId, request.params.documentId, {
           role: request.body.role,
           expiresAt: request.body.expiresAt
             ? new Date(request.body.expiresAt)

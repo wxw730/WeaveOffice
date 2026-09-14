@@ -53,7 +53,7 @@ export interface SpreadsheetPermissionViewSelection {
 
 export interface SpreadsheetPermissionMember {
   avatar?: string
-  displayName: string
+  userName: string
   id: string
   role: 'owner' | 'editor' | 'viewer'
 }
@@ -121,7 +121,7 @@ export class WeaveOfficeSpreadsheetAuthzService implements IAuthzIoService {
     for (const member of members) {
       const subject: NonNullable<ICollaborator['subject']> = {
         avatar: member.avatar ?? '',
-        name: member.displayName,
+        name: member.userName,
         userID: member.id,
       }
       this.knownCollaborators.set(member.id, {

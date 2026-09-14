@@ -29,8 +29,7 @@ interface DocumentRow {
 
 interface DocumentMemberRow {
   user_id: string
-  display_name: string
-  email: string
+  user_name: string
   role: DocumentMember['role']
   created_at: Date
   updated_at: Date
@@ -60,15 +59,10 @@ function toDocumentSummary(row: DocumentRow): DocumentSummary {
   }
 }
 
-function normalizeEmail(email: string): string {
-  return email.trim().toLowerCase()
-}
-
 function toDocumentMember(row: DocumentMemberRow): DocumentMember {
   return {
     userId: row.user_id,
-    displayName: row.display_name,
-    email: row.email,
+    userName: row.user_name,
     role: row.role,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -107,13 +101,13 @@ async function listMembersWithClient(
   documentId: string,
 ): Promise<DocumentMember[]> {
   const rows = await executor.queryRows<DocumentMemberRow>(
-    `select u.id as user_id, u.display_name, u.email, m.role,
+    `select u.user_id, u.user_name, m.role,
             m.created_at, m.updated_at
      from document_members m
-     join users u on u.id = m.user_id
+     join users u on u.user_id = m.user_id
      where m.document_id = ?
      order by case m.role when 'owner' then 0 when 'editor' then 1 else 2 end,
-              lower(u.display_name), u.id`,
+              lower(u.user_name), u.user_id`,
     [documentId],
   )
 
@@ -132,30 +126,30 @@ export function createMySqlDocumentService(
   database: AppDatabase,
 ): DocumentService {
   return {
-    async addMember(ownerId, documentId, email, role) {
+    async addMember(ownerId, documentId, memberUserId, role) {
       const connection = await database.getConnection()
 
       try {
         await connection.beginTransaction()
         await assertActiveOwner(connection, ownerId, documentId)
 
-        const userRows = await connection.queryRows<{ id: string }>(
-          'select id from users where email = ?',
-          [normalizeEmail(email)],
+        const userRows = await connection.queryRows<{ user_id: string }>(
+          'select user_id from users where user_id = ?',
+          [memberUserId.trim()],
         )
         const user = userRows[0]
 
         if (!user) {
           throw new DocumentMemberError(
             'DOCUMENT_USER_NOT_FOUND',
-            '未找到该邮箱对应的注册用户。',
+            '未找到该工号对应的注册用户。',
           )
         }
 
         const existingMember = await connection.queryRows<{ user_id: string }>(
           `select user_id from document_members
            where document_id = ? and user_id = ?`,
-          [documentId, user.id],
+          [documentId, user.user_id],
         )
 
         if (existingMember[0]) {
@@ -168,16 +162,16 @@ export function createMySqlDocumentService(
         await connection.execute(
           `insert into document_members (document_id, user_id, role)
            values (?, ?, ?)`,
-          [documentId, user.id, role],
+          [documentId, user.user_id, role],
         )
 
         const rows = await connection.queryRows<DocumentMemberRow>(
-          `select m.user_id, u.display_name, u.email, m.role,
+          `select m.user_id, u.user_name, m.role,
                   m.created_at, m.updated_at
            from document_members m
-           join users u on u.id = m.user_id
+           join users u on u.user_id = m.user_id
            where m.document_id = ? and m.user_id = ?`,
-          [documentId, user.id],
+          [documentId, user.user_id],
         )
         const row = rows[0]
 
@@ -542,10 +536,10 @@ export function createMySqlDocumentService(
         )
 
         const rows = await connection.queryRows<DocumentMemberRow>(
-          `select m.user_id, u.display_name, u.email, m.role,
+          `select m.user_id, u.user_name, m.role,
                   m.created_at, m.updated_at
            from document_members m
-           join users u on u.id = m.user_id
+           join users u on u.user_id = m.user_id
            where m.document_id = ? and m.user_id = ?`,
           [documentId, memberUserId],
         )

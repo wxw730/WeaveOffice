@@ -103,12 +103,12 @@ if (!documentId) {
 }
 const runCount = readRunCount()
 const healthUrl = readArgument('collaboration-health-url')
-const email = process.env.WEAVEOFFICE_BENCHMARK_EMAIL
+const userId = process.env.WEAVEOFFICE_BENCHMARK_USER_ID
 const password = process.env.WEAVEOFFICE_BENCHMARK_PASSWORD
 
-if ((email && !password) || (!email && password)) {
+if ((userId && !password) || (!userId && password)) {
   throw new TypeError(
-    'WEAVEOFFICE_BENCHMARK_EMAIL and WEAVEOFFICE_BENCHMARK_PASSWORD must be set together.',
+    'WEAVEOFFICE_BENCHMARK_USER_ID and WEAVEOFFICE_BENCHMARK_PASSWORD must be set together.',
   )
 }
 
@@ -127,10 +127,10 @@ try {
   for (let run = 0; run < runCount; run += 1) {
     const context = await browser.newContext()
     try {
-      if (email && password) {
+      if (userId && password) {
         const response = await context.request.post(
           `${baseUrl}/api/v1/auth/login`,
-          { data: { email, password } },
+          { data: { userId, password } },
         )
         if (!response.ok()) {
           throw new Error(`Benchmark login failed: ${response.status()}`)
@@ -144,7 +144,7 @@ try {
       })
       if (new URL(page.url()).pathname === '/login') {
         throw new Error(
-          'Benchmark document requires authentication. Set WEAVEOFFICE_BENCHMARK_EMAIL and WEAVEOFFICE_BENCHMARK_PASSWORD.',
+          'Benchmark document requires authentication. Set WEAVEOFFICE_BENCHMARK_USER_ID and WEAVEOFFICE_BENCHMARK_PASSWORD.',
         )
       }
       await page.waitForFunction(

@@ -6,7 +6,7 @@ import { WebsocketProvider } from 'y-websocket'
 import * as Y from 'yjs'
 
 import {
-  AuthEmailAlreadyRegisteredError,
+  AuthUserIdAlreadyRegisteredError,
   createMySqlAuthenticationService,
   SESSION_COOKIE_NAME,
   type AuthenticationGrant,
@@ -177,8 +177,8 @@ async function registerTestUser(
   authentication: ReturnType<typeof createMySqlAuthenticationService>,
 ): Promise<AuthenticationGrant> {
   return authentication.register({
-    displayName: `${label} Authentication User`,
-    email: `${label}-${suffix}@example.test`,
+    userName: `${label} Authentication User`,
+    userId: `${label}-${suffix}`,
     password: 'verification-password',
   })
 }
@@ -194,7 +194,7 @@ async function verify(): Promise<void> {
   const snapshots = createObjectStorageCollaborationSnapshotStore(objectStorage)
   const authentication = createMySqlAuthenticationService(database)
   const shares = createMySqlDocumentShareService(database)
-  const suffix = randomUUID()
+  const suffix = randomUUID().slice(0, 8)
   const collaborationKey = `auth-${suffix}`
   let server: ReturnType<typeof createCollaborationServer> | null = null
   const clients = new Set<TestClient>()
@@ -204,22 +204,22 @@ async function verify(): Promise<void> {
     const owner = await registerTestUser(suffix, 'owner', authentication)
     const viewer = await registerTestUser(suffix, 'viewer', authentication)
     const outsider = await registerTestUser(suffix, 'outsider', authentication)
-    userIds.push(owner.user.id, viewer.user.id, outsider.user.id)
+    userIds.push(owner.user.userId, viewer.user.userId, outsider.user.userId)
 
     await assert.rejects(
       authentication.register({
-        displayName: 'Duplicate Owner',
-        email: owner.user.email.toUpperCase(),
+        userName: 'Duplicate Owner',
+        userId: owner.user.userId,
         password: 'verification-password',
       }),
-      AuthEmailAlreadyRegisteredError,
+      AuthUserIdAlreadyRegisteredError,
     )
     assert.equal(
-      await authentication.login(owner.user.email, 'incorrect-password'),
+      await authentication.login(owner.user.userId, 'incorrect-password'),
       null,
     )
     const ownerLogin = await authentication.login(
-      owner.user.email,
+      owner.user.userId,
       'verification-password',
     )
     assert.ok(ownerLogin)
@@ -229,18 +229,18 @@ async function verify(): Promise<void> {
     await database.execute(
       `insert into documents (id, owner_id, collaboration_key, title)
        values (?, ?, ?, ?)`,
-      [documentId, owner.user.id, collaborationKey, 'Authentication Verification'],
+      [documentId, owner.user.userId, collaborationKey, 'Authentication Verification'],
     )
     await database.execute(
       `insert into document_members (document_id, user_id, role)
        values (?, ?, 'owner'), (?, ?, 'viewer')`,
-      [documentId, owner.user.id, documentId, viewer.user.id],
+      [documentId, owner.user.userId, documentId, viewer.user.userId],
     )
-    const viewerShare = await shares.create(owner.user.id, documentId, {
+    const viewerShare = await shares.create(owner.user.userId, documentId, {
       role: 'viewer',
       expiresAt: new Date(Date.now() + 60_000),
     })
-    const editorShare = await shares.create(owner.user.id, documentId, {
+    const editorShare = await shares.create(owner.user.userId, documentId, {
       role: 'editor',
       expiresAt: new Date(Date.now() + 60_000),
     })
@@ -366,7 +366,10 @@ async function verify(): Promise<void> {
           `delete from documents where owner_id in (${placeholders})`,
           userIds,
         )
-        await database.execute(`delete from users where id in (${placeholders})`, userIds)
+        await database.execute(
+          `delete from users where user_id in (${placeholders})`,
+          userIds,
+        )
       }
     } finally {
       await objectStorage.close()

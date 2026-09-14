@@ -37,7 +37,7 @@ npm run benchmark:browser-initialization -- \
 生产环境通过环境变量提供测试账号，不要把密码写入命令参数或提交到仓库：
 
 ```bash
-export WEAVEOFFICE_BENCHMARK_EMAIL='性能测试账号邮箱'
+export WEAVEOFFICE_BENCHMARK_USER_ID='性能测试账号工号'
 export WEAVEOFFICE_BENCHMARK_PASSWORD='性能测试账号密码'
 npm run benchmark:browser-initialization -- \
   --base-url=http://122.51.43.25 \

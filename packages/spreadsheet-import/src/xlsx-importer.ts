@@ -129,7 +129,7 @@ interface RawWorksheetFilterResult {
 
 const IMPORTED_NOTE_AUTHOR = {
   userId: 'xlsx-import',
-  displayName: 'Excel 导入',
+  userName: 'Excel 导入',
 } as const
 const DEFAULT_NOTE_WIDTH = 160
 const DEFAULT_NOTE_HEIGHT = 72
@@ -618,7 +618,7 @@ async function readRawWorksheetNotes(
       ? authors[authorIndex]?.trim()
       : undefined
     const author = authorName
-      ? { userId: `xlsx-author-${authorIndex}`, displayName: authorName.slice(0, 120) }
+      ? { userId: `xlsx-author-${authorIndex}`, userName: authorName.slice(0, 120) }
       : IMPORTED_NOTE_AUTHOR
     if (/<rPr\b/u.test(body)) hasRichText = true
     notes.push({

@@ -5,13 +5,13 @@ import { useRoute, useRouter } from 'vue-router'
 import { login, register } from '../features/auth'
 import { toErrorPresentation } from '../lib/api-client'
 import { useErrorMessage } from '../lib/error-message'
-import { isValidEmailAddress } from '../lib/form-validation'
+import { isValidUserId } from '../lib/form-validation'
 
 const route = useRoute()
 const router = useRouter()
 const mode = ref<'login' | 'register'>('login')
-const displayName = ref('')
-const email = ref('')
+const userName = ref('')
+const userId = ref('')
 const password = ref('')
 const submitting = ref(false)
 const errorMessage = useErrorMessage()
@@ -23,10 +23,10 @@ const switchMode = (): void => {
 }
 
 function validateForm(): boolean {
-  const normalizedDisplayName = displayName.value.trim()
-  const normalizedEmail = email.value.trim()
+  const normalizedUserName = userName.value.trim()
+  const normalizedUserId = userId.value.trim()
 
-  if (mode.value === 'register' && !normalizedDisplayName) {
+  if (mode.value === 'register' && !normalizedUserName) {
     errorMessage.show({
       title: '请输入用户名',
       message: '注册账户时需要填写用户名。',
@@ -34,18 +34,18 @@ function validateForm(): boolean {
     return false
   }
 
-  if (!normalizedEmail) {
+  if (!normalizedUserId) {
     errorMessage.show({
-      title: '请输入邮箱',
-      message: '请输入用于登录的邮箱地址。',
+      title: '请输入工号',
+      message: '请输入用于登录的工号。',
     })
     return false
   }
 
-  if (!isValidEmailAddress(normalizedEmail)) {
+  if (!isValidUserId(normalizedUserId)) {
     errorMessage.show({
-      title: '邮箱格式不正确',
-      message: '请输入类似 name@example.com 的有效邮箱地址。',
+      title: '工号格式不正确',
+      message: '工号仅支持字母、数字、点、下划线和短横线，最多 36 个字符。',
     })
     return false
   }
@@ -81,9 +81,9 @@ const submit = async (): Promise<void> => {
 
   try {
     if (mode.value === 'login') {
-      await login(email.value, password.value)
+      await login(userId.value, password.value)
     } else {
-      await register(displayName.value, email.value, password.value)
+      await register(userName.value, userId.value, password.value)
     }
 
     const redirect = route.query.redirect
@@ -109,11 +109,11 @@ const submit = async (): Promise<void> => {
 
       <label v-if="mode === 'register'">
         用户名
-        <input v-model.trim="displayName" required maxlength="120" autocomplete="name" />
+        <input v-model.trim="userName" required maxlength="120" autocomplete="name" />
       </label>
       <label>
-        邮箱
-        <input v-model.trim="email" required maxlength="320" type="email" autocomplete="email" />
+        工号
+        <input v-model.trim="userId" required maxlength="36" autocomplete="username" />
       </label>
       <label>
         密码

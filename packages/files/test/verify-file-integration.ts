@@ -36,11 +36,10 @@ async function verify(): Promise<void> {
     const userId = randomUUID()
     const documentId = randomUUID()
     await connection.execute(
-      `insert into users (id, email, display_name, password_hash)
-       values (?, ?, ?, ?)`,
+      `insert into users (user_id, user_name, password_hash)
+       values (?, ?, ?)`,
       [
         userId,
-        `file-integration-${randomUUID()}@example.test`,
         'File Integration Test',
         'not-a-real-password-hash',
       ],

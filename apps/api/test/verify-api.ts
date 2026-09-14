@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
 import {
-  AuthEmailAlreadyRegisteredError,
+  AuthUserIdAlreadyRegisteredError,
   hashPassword,
   type AuthenticationService,
   verifyPassword,
@@ -292,16 +292,15 @@ async function verify(): Promise<void> {
   }
 
   const user = {
-    id: '5a40f094-7c9a-4b52-bc45-33ce29fbce8c',
-    displayName: 'API User',
-    email: 'api@example.test',
+    userId: 'api-user',
+    userName: 'API User',
   }
   const validToken = 'valid-session-token'
   let logoutToken: string | null = null
   const authentication: AuthenticationService = {
     async register(input) {
-      if (input.email === 'existing@example.test') {
-        throw new AuthEmailAlreadyRegisteredError()
+      if (input.userId === 'existing-user') {
+        throw new AuthUserIdAlreadyRegisteredError()
       }
 
       return {
@@ -310,8 +309,8 @@ async function verify(): Promise<void> {
         user,
       }
     },
-    async login(email, password) {
-      return email === user.email && password === 'valid-password'
+    async login(userId, password) {
+      return userId === user.userId && password === 'valid-password'
         ? {
             expiresAt: new Date('2030-01-01T00:00:00.000Z'),
             token: validToken,
@@ -328,7 +327,7 @@ async function verify(): Promise<void> {
         ? {
             document: {
               collaborationGeneration: 1,
-              id: user.id,
+              id: user.userId,
               title: 'API Test Document',
               type: 'spreadsheet',
             },
@@ -353,12 +352,12 @@ async function verify(): Promise<void> {
     contentType: 'image/png',
     createdAt: new Date('2026-09-10T00:00:00.000Z'),
     deletedAt: null,
-    documentId: user.id,
+    documentId: user.userId,
     etag: 'api-test-etag',
     id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     objectKey: 'documents/api/image/api-test.png',
     originalName: '测试图片.png',
-    ownerId: user.id,
+    ownerId: user.userId,
     purpose: 'image',
     sha256: 'b'.repeat(64),
     status: 'ready',
@@ -368,13 +367,13 @@ async function verify(): Promise<void> {
   const files: FileService = {
     async download(fileId, documentId) {
       assert.equal(fileId, storedFile.id)
-      assert.equal(documentId, user.id)
+      assert.equal(documentId, user.userId)
       return { body: storedFileBody, file: storedFile }
     },
     async remove() {},
     async upload(input) {
       uploadedFileOwnerId = input.ownerId
-      assert.equal(input.documentId, user.id)
+      assert.equal(input.documentId, user.userId)
       assert.equal(input.originalName, '测试图片.png')
       assert.equal(input.purpose, 'image')
       return storedFile
@@ -400,8 +399,8 @@ async function verify(): Promise<void> {
   const testVersion = {
     byteSize: versionSnapshot.byteLength,
     createdAt: new Date('2026-09-12T01:02:03.000Z'),
-    createdBy: { displayName: user.displayName, id: user.id },
-    documentId: user.id,
+    createdBy: { userId: user.userId, userName: user.userName },
+    documentId: user.userId,
     id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
   }
   let createdVersionCount = 0
@@ -409,24 +408,24 @@ async function verify(): Promise<void> {
   let restoredVersionCount = 0
   const versions: DocumentVersionService = {
     async create(input) {
-      assert.equal(input.createdBy, user.id)
-      assert.equal(input.documentId, user.id)
+      assert.equal(input.createdBy, user.userId)
+      assert.equal(input.documentId, user.userId)
       assert.deepEqual(input.snapshot, versionSnapshot)
       createdVersionCount += 1
       return testVersion
     },
     async delete(documentId, versionId) {
-      assert.equal(documentId, user.id)
+      assert.equal(documentId, user.userId)
       assert.equal(versionId, testVersion.id)
       deletedVersionCount += 1
     },
     async get(documentId, versionId) {
-      assert.equal(documentId, user.id)
+      assert.equal(documentId, user.userId)
       assert.equal(versionId, testVersion.id)
       return { snapshot: versionSnapshot, version: testVersion }
     },
     async list(documentId) {
-      assert.equal(documentId, user.id)
+      assert.equal(documentId, user.userId)
       return [testVersion]
     },
   }
@@ -449,19 +448,19 @@ async function verify(): Promise<void> {
     const invalidLogin = await authServer.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
-      payload: { email: user.email, password: 'invalid-password' },
+      payload: { userId: user.userId, password: 'invalid-password' },
     })
     assert.equal(invalidLogin.statusCode, 401)
     assert.equal(invalidLogin.json().error.code, 'INVALID_CREDENTIALS')
     assert.equal(
       invalidLogin.json().error.message,
-      '邮箱或密码不正确，请重新输入。',
+      '工号或密码不正确，请重新输入。',
     )
 
     const login = await authServer.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
-      payload: { email: user.email, password: 'valid-password' },
+      payload: { userId: user.userId, password: 'valid-password' },
     })
     assert.equal(login.statusCode, 200)
     assert.deepEqual(login.json(), { user })
@@ -504,7 +503,7 @@ async function verify(): Promise<void> {
     assert.deepEqual(access.json(), {
       document: {
         collaborationGeneration: 1,
-        id: user.id,
+        id: user.userId,
         title: 'API Test Document',
         type: 'spreadsheet',
       },
@@ -545,7 +544,7 @@ async function verify(): Promise<void> {
     })
     assert.equal(upload.statusCode, 201)
     assert.equal(upload.json().file.id, storedFile.id)
-    assert.equal(uploadedFileOwnerId, user.id)
+    assert.equal(uploadedFileOwnerId, user.userId)
 
     const download = await authServer.inject({
       method: 'GET',
@@ -647,8 +646,8 @@ async function verify(): Promise<void> {
       method: 'POST',
       url: '/api/v1/auth/register',
       payload: {
-        displayName: 'New User',
-        email: 'new@example.test',
+        userId: 'new-user',
+        userName: 'New User',
         password: 'valid-password',
       },
     })
@@ -658,8 +657,8 @@ async function verify(): Promise<void> {
       method: 'POST',
       url: '/api/v1/auth/register',
       payload: {
-        displayName: 'Existing User',
-        email: 'existing@example.test',
+        userId: 'existing-user',
+        userName: 'Existing User',
         password: 'valid-password',
       },
     })

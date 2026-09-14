@@ -3,9 +3,8 @@ import type { DocumentType } from '@weaveoffice/shared'
 export type DocumentMemberRole = 'owner' | 'editor' | 'viewer'
 
 export interface AuthenticatedUser {
-  id: string
-  displayName: string
-  email: string
+  userId: string
+  userName: string
 }
 
 export interface AuthenticationGrant {
@@ -26,8 +25,8 @@ export interface DocumentAccess {
 }
 
 export interface RegisterUserInput {
-  displayName: string
-  email: string
+  userId: string
+  userName: string
   password: string
 }
 
@@ -38,14 +37,14 @@ export interface AuthenticationService {
     collaborationKey: string,
     shareToken?: string,
   ): Promise<DocumentAccess | null>
-  login(email: string, password: string): Promise<AuthenticationGrant | null>
+  login(userId: string, password: string): Promise<AuthenticationGrant | null>
   logout(token: string): Promise<void>
   register(input: RegisterUserInput): Promise<AuthenticationGrant>
 }
 
-export class AuthEmailAlreadyRegisteredError extends Error {
+export class AuthUserIdAlreadyRegisteredError extends Error {
   constructor() {
-    super('该邮箱已注册。')
-    this.name = 'AuthEmailAlreadyRegisteredError'
+    super('该工号已注册。')
+    this.name = 'AuthUserIdAlreadyRegisteredError'
   }
 }

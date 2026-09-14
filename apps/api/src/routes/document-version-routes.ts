@@ -163,7 +163,7 @@ export function registerDocumentVersionRoutes(
           access.document.type,
         )
         const version = await versions.create({
-          createdBy: access.user.id,
+          createdBy: access.user.userId,
           documentId: access.document.id,
           snapshot,
         })

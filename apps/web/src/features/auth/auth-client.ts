@@ -9,9 +9,8 @@ export { ApiError as AuthApiError } from '../../lib/api-client'
 export type DocumentMemberRole = 'owner' | 'editor' | 'viewer'
 
 export interface AuthUser {
-  id: string
-  displayName: string
-  email: string
+  userId: string
+  userName: string
 }
 
 export interface DocumentAccess {
@@ -79,10 +78,10 @@ export function ensureCurrentUser(): Promise<AuthUser | null> {
   return initializationPromise
 }
 
-export async function login(email: string, password: string): Promise<AuthUser> {
+export async function login(userId: string, password: string): Promise<AuthUser> {
   const response = await requestApi('/api/v1/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ userId, password }),
   })
 
   if (!response.ok) {
@@ -96,13 +95,13 @@ export async function login(email: string, password: string): Promise<AuthUser> 
 }
 
 export async function register(
-  displayName: string,
-  email: string,
+  userName: string,
+  userId: string,
   password: string,
 ): Promise<AuthUser> {
   const response = await requestApi('/api/v1/auth/register', {
     method: 'POST',
-    body: JSON.stringify({ displayName, email, password }),
+    body: JSON.stringify({ userId, userName, password }),
   })
 
   if (!response.ok) {

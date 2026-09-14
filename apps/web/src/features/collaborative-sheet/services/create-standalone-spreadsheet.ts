@@ -397,7 +397,7 @@ export async function createStandaloneSpreadsheet(
   if (options.user) {
     authzService.setKnownMembers([
       {
-        displayName: options.user.name,
+        userName: options.user.name,
         id: options.user.id,
         role: documentRole,
       },
@@ -524,7 +524,7 @@ export async function createStandaloneSpreadsheet(
                       id: options.user.id,
                       label: options.user.name,
                       member: {
-                        displayName: options.user.name,
+                        userName: options.user.name,
                         id: options.user.id,
                         role: documentRole,
                       },
@@ -557,9 +557,9 @@ export async function createStandaloneSpreadsheet(
               .filter((member) => member.role !== 'owner')
               .map((member) => ({
                 id: member.userId,
-                label: `${member.displayName}（${member.email}）`,
+                label: `${member.userName}（工号：${member.userId}）`,
                 member: {
-                  displayName: member.displayName,
+                  userName: member.userName,
                   id: member.userId,
                   role: member.role,
                 },

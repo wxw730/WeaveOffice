@@ -254,7 +254,7 @@ export function registerFileRoutes(
           contentType,
           documentId: authorized.access.document.id,
           originalName: request.query.fileName,
-          ownerId: authorized.access.user.id,
+          ownerId: authorized.access.user.userId,
           purpose: request.query.purpose,
         })
         return reply.code(201).send({ file: toPublicFile(file) })

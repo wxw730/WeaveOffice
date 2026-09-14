@@ -32,8 +32,7 @@ export type AssignableDocumentMemberRole = Exclude<
 
 export interface DocumentMember {
   userId: string
-  displayName: string
-  email: string
+  userName: string
   role: DocumentMemberRole
   createdAt: Date
   updatedAt: Date
@@ -62,7 +61,7 @@ export interface DocumentService {
   addMember(
     ownerId: string,
     documentId: string,
-    email: string,
+    memberUserId: string,
     role: AssignableDocumentMemberRole,
   ): Promise<DocumentMember>
   create(

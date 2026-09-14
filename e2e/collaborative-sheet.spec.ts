@@ -2561,7 +2561,7 @@ test('cell notes synchronize metadata, dimensions, undo, and refresh', async ({
     const created = await getCollaborativeNote(secondPage, 1, 0)
     expect(created?.createdAt).toBeGreaterThan(0)
     expect(created?.createdBy.userId).toBe('local-user')
-    expect(created?.updatedBy.displayName).toBe('本地用户')
+    expect(created?.updatedBy.userName).toBe('本地用户')
 
     await firstPage.waitForTimeout(650)
     await createOrUpdateNote(firstPage, 1, 0, '本地更新', 240, 120)

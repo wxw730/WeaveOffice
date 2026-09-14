@@ -17,28 +17,28 @@ async function verify(): Promise<void> {
   const database = createMySqlDatabase(readDatabaseConfig())
   const authentication = createMySqlAuthenticationService(database)
   const documents = createMySqlDocumentService(database)
-  const suffix = randomUUID()
+  const suffix = randomUUID().slice(0, 8)
   const userIds: string[] = []
 
   try {
     const owner = await authentication.register({
-      displayName: 'Document Owner',
-      email: `document-owner-${suffix}@example.test`,
+      userName: 'Document Owner',
+      userId: `document-owner-${suffix}`,
       password: 'verification-password',
     })
     const viewer = await authentication.register({
-      displayName: 'Document Viewer',
-      email: `document-viewer-${suffix}@example.test`,
+      userName: 'Document Viewer',
+      userId: `document-viewer-${suffix}`,
       password: 'verification-password',
     })
     const editor = await authentication.register({
-      displayName: 'Document Editor',
-      email: `document-editor-${suffix}@example.test`,
+      userName: 'Document Editor',
+      userId: `document-editor-${suffix}`,
       password: 'verification-password',
     })
-    userIds.push(owner.user.id, viewer.user.id, editor.user.id)
+    userIds.push(owner.user.userId, viewer.user.userId, editor.user.userId)
 
-    const created = await documents.create(owner.user.id, {
+    const created = await documents.create(owner.user.userId, {
       title: '  Product Plan  ',
       type: 'spreadsheet',
     })
@@ -47,47 +47,47 @@ async function verify(): Promise<void> {
     assert.equal(created.role, 'owner')
     assert.equal(created.status, 'active')
     assert.deepEqual(
-      (await documents.list(owner.user.id)).map((document) => document.id),
+      (await documents.list(owner.user.userId)).map((document) => document.id),
       [created.id],
     )
 
     await database.execute(
       `insert into document_members (document_id, user_id, role)
        values (?, ?, 'viewer')`,
-      [created.id, viewer.user.id],
+      [created.id, viewer.user.userId],
     )
-    assert.equal((await documents.list(viewer.user.id))[0]?.role, 'viewer')
+    assert.equal((await documents.list(viewer.user.userId))[0]?.role, 'viewer')
     assert.equal(
-      await documents.rename(viewer.user.id, created.id, 'Denied Rename'),
+      await documents.rename(viewer.user.userId, created.id, 'Denied Rename'),
       null,
     )
     const renamed = await documents.rename(
-      owner.user.id,
+      owner.user.userId,
       created.id,
       '  Renamed Product Plan  ',
     )
     assert.equal(renamed?.title, 'Renamed Product Plan')
-    assert.equal(await documents.trash(viewer.user.id, created.id), null)
-    const trashed = await documents.trash(owner.user.id, created.id)
+    assert.equal(await documents.trash(viewer.user.userId, created.id), null)
+    const trashed = await documents.trash(owner.user.userId, created.id)
     assert.equal(trashed?.status, 'trashed')
     assert.ok(trashed?.trashedAt)
-    assert.equal((await documents.list(owner.user.id)).length, 0)
+    assert.equal((await documents.list(owner.user.userId)).length, 0)
     assert.deepEqual(
-      (await documents.list(owner.user.id, { status: 'trashed' })).map(
+      (await documents.list(owner.user.userId, { status: 'trashed' })).map(
         (document) => document.id,
       ),
       [created.id],
     )
     assert.equal(
-      (await documents.list(viewer.user.id, { status: 'trashed' })).length,
+      (await documents.list(viewer.user.userId, { status: 'trashed' })).length,
       0,
     )
     assert.equal(
       await authentication.authorizeDocument(owner.token, created.collaborationKey),
       null,
     )
-    assert.equal(await documents.restore(viewer.user.id, created.id), null)
-    const restored = await documents.restore(owner.user.id, created.id)
+    assert.equal(await documents.restore(viewer.user.userId, created.id), null)
+    const restored = await documents.restore(owner.user.userId, created.id)
     assert.equal(restored?.status, 'active')
     assert.equal(restored?.trashedAt, null)
 
@@ -131,17 +131,17 @@ async function verify(): Promise<void> {
         method: 'POST',
         url: `/api/v1/documents/${created.id}/members`,
         headers: { cookie: ownerCookie },
-        payload: { email: editor.user.email.toUpperCase(), role: 'editor' },
+        payload: { userId: editor.user.userId, role: 'editor' },
       })
       assert.equal(addEditorResponse.statusCode, 201)
-      assert.equal(addEditorResponse.json().member.userId, editor.user.id)
+      assert.equal(addEditorResponse.json().member.userId, editor.user.userId)
       assert.equal(addEditorResponse.json().member.role, 'editor')
 
       const duplicateMemberResponse = await apiServer.inject({
         method: 'POST',
         url: `/api/v1/documents/${created.id}/members`,
         headers: { cookie: ownerCookie },
-        payload: { email: editor.user.email, role: 'viewer' },
+        payload: { userId: editor.user.userId, role: 'viewer' },
       })
       assert.equal(duplicateMemberResponse.statusCode, 409)
       assert.equal(
@@ -153,7 +153,7 @@ async function verify(): Promise<void> {
         method: 'POST',
         url: `/api/v1/documents/${created.id}/members`,
         headers: { cookie: ownerCookie },
-        payload: { email: `missing-${suffix}@example.test`, role: 'viewer' },
+        payload: { userId: `missing-${suffix}`, role: 'viewer' },
       })
       assert.equal(unknownMemberResponse.statusCode, 404)
       assert.equal(
@@ -163,7 +163,7 @@ async function verify(): Promise<void> {
 
       const deniedMemberManagement = await apiServer.inject({
         method: 'PATCH',
-        url: `/api/v1/documents/${created.id}/members/${editor.user.id}`,
+        url: `/api/v1/documents/${created.id}/members/${editor.user.userId}`,
         headers: { cookie: viewerCookie },
         payload: { role: 'viewer' },
       })
@@ -175,7 +175,7 @@ async function verify(): Promise<void> {
 
       const updateEditorResponse = await apiServer.inject({
         method: 'PATCH',
-        url: `/api/v1/documents/${created.id}/members/${editor.user.id}`,
+        url: `/api/v1/documents/${created.id}/members/${editor.user.userId}`,
         headers: { cookie: ownerCookie },
         payload: { role: 'viewer' },
       })
@@ -184,7 +184,7 @@ async function verify(): Promise<void> {
 
       const restoreEditorResponse = await apiServer.inject({
         method: 'PATCH',
-        url: `/api/v1/documents/${created.id}/members/${editor.user.id}`,
+        url: `/api/v1/documents/${created.id}/members/${editor.user.userId}`,
         headers: { cookie: ownerCookie },
         payload: { role: 'editor' },
       })
@@ -193,7 +193,7 @@ async function verify(): Promise<void> {
 
       const removeViewerResponse = await apiServer.inject({
         method: 'DELETE',
-        url: `/api/v1/documents/${created.id}/members/${viewer.user.id}`,
+        url: `/api/v1/documents/${created.id}/members/${viewer.user.userId}`,
         headers: { cookie: ownerCookie },
       })
       assert.equal(removeViewerResponse.statusCode, 204)
@@ -206,7 +206,7 @@ async function verify(): Promise<void> {
         method: 'POST',
         url: `/api/v1/documents/${created.id}/members`,
         headers: { cookie: ownerCookie },
-        payload: { email: viewer.user.email, role: 'viewer' },
+        payload: { userId: viewer.user.userId, role: 'viewer' },
       })
       assert.equal(restoreViewerResponse.statusCode, 201)
 
@@ -214,14 +214,14 @@ async function verify(): Promise<void> {
         method: 'POST',
         url: `/api/v1/documents/${created.id}/transfer-ownership`,
         headers: { cookie: ownerCookie },
-        payload: { memberUserId: editor.user.id },
+        payload: { memberUserId: editor.user.userId },
       })
       assert.equal(transferOwnershipResponse.statusCode, 200)
       assert.equal(
         transferOwnershipResponse
           .json()
           .members.find(
-            (member: { userId: string }) => member.userId === owner.user.id,
+            (member: { userId: string }) => member.userId === owner.user.userId,
           ).role,
         'editor',
       )
@@ -229,22 +229,22 @@ async function verify(): Promise<void> {
         transferOwnershipResponse
           .json()
           .members.find(
-            (member: { userId: string }) => member.userId === editor.user.id,
+            (member: { userId: string }) => member.userId === editor.user.userId,
           ).role,
         'owner',
       )
       assert.equal(
-        (await documents.list(owner.user.id))[0]?.role,
+        (await documents.list(owner.user.userId))[0]?.role,
         'editor',
       )
       assert.equal(
-        (await documents.list(editor.user.id))[0]?.role,
+        (await documents.list(editor.user.userId))[0]?.role,
         'owner',
       )
 
       const formerOwnerDenied = await apiServer.inject({
         method: 'DELETE',
-        url: `/api/v1/documents/${created.id}/members/${viewer.user.id}`,
+        url: `/api/v1/documents/${created.id}/members/${viewer.user.userId}`,
         headers: { cookie: ownerCookie },
       })
       assert.equal(formerOwnerDenied.statusCode, 403)
@@ -253,14 +253,14 @@ async function verify(): Promise<void> {
         method: 'POST',
         url: `/api/v1/documents/${created.id}/transfer-ownership`,
         headers: { cookie: editorCookie },
-        payload: { memberUserId: owner.user.id },
+        payload: { memberUserId: owner.user.userId },
       })
       assert.equal(transferOwnershipBackResponse.statusCode, 200)
       assert.equal(
         transferOwnershipBackResponse
           .json()
           .members.find(
-            (member: { userId: string }) => member.userId === owner.user.id,
+            (member: { userId: string }) => member.userId === owner.user.userId,
           ).role,
         'owner',
       )
@@ -398,7 +398,7 @@ async function verify(): Promise<void> {
         [
           randomUUID(),
           apiDocument.id,
-          owner.user.id,
+          owner.user.userId,
           randomUUID().replaceAll('-', '').padEnd(64, '0'),
           'cascade1',
         ],
@@ -458,7 +458,10 @@ async function verify(): Promise<void> {
           `delete from documents where owner_id in (${placeholders})`,
           userIds,
         )
-        await database.execute(`delete from users where id in (${placeholders})`, userIds)
+        await database.execute(
+          `delete from users where user_id in (${placeholders})`,
+          userIds,
+        )
       }
     } finally {
       await database.close()

@@ -1,11 +1,9 @@
 CREATE TABLE IF NOT EXISTS users (
-  id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
-  email VARCHAR(320) NOT NULL,
-  display_name VARCHAR(120) NOT NULL,
+  user_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  user_name VARCHAR(120) NOT NULL,
   password_hash TEXT NOT NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  UNIQUE KEY users_email_unique (email)
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
 ) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
 -- statement-breakpoint
 CREATE TABLE IF NOT EXISTS documents (
@@ -23,7 +21,7 @@ CREATE TABLE IF NOT EXISTS documents (
   UNIQUE KEY documents_collaboration_key_unique (collaboration_key),
   KEY documents_owner_status_updated_idx (owner_id, status, updated_at),
   CONSTRAINT documents_owner_id_users_id_fk
-    FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE RESTRICT
+    FOREIGN KEY (owner_id) REFERENCES users (user_id) ON DELETE RESTRICT
 ) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
 -- statement-breakpoint
 CREATE TABLE IF NOT EXISTS sessions (
@@ -37,7 +35,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   KEY sessions_user_idx (user_id),
   KEY sessions_expires_at_idx (expires_at),
   CONSTRAINT sessions_user_id_users_id_fk
-    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+    FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE
 ) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
 -- statement-breakpoint
 CREATE TABLE IF NOT EXISTS document_members (
@@ -51,7 +49,7 @@ CREATE TABLE IF NOT EXISTS document_members (
   CONSTRAINT document_members_document_id_documents_id_fk
     FOREIGN KEY (document_id) REFERENCES documents (id) ON DELETE CASCADE,
   CONSTRAINT document_members_user_id_users_id_fk
-    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+    FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE
 ) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
 -- statement-breakpoint
 CREATE TABLE IF NOT EXISTS document_shares (
@@ -72,7 +70,7 @@ CREATE TABLE IF NOT EXISTS document_shares (
   CONSTRAINT document_shares_document_id_documents_id_fk
     FOREIGN KEY (document_id) REFERENCES documents (id) ON DELETE CASCADE,
   CONSTRAINT document_shares_created_by_users_id_fk
-    FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE RESTRICT
+    FOREIGN KEY (created_by) REFERENCES users (user_id) ON DELETE RESTRICT
 ) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
 -- statement-breakpoint
 CREATE TABLE IF NOT EXISTS yjs_document_snapshots (

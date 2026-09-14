@@ -79,7 +79,7 @@ npm run db:migrate
 npm run db:seed:local
 ```
 
-本地种子账号是 `local@weaveoffice.dev`，默认开发密码是 `weaveoffice-local`；可以在被忽略的
+本地种子账号工号是 `local`，用户名是 `Local Developer`，默认开发密码是 `weaveoffice-local`；可以在被忽略的
 `.env` 中用 `LOCAL_DEVELOPMENT_PASSWORD` 覆盖，然后重新执行 `npm run db:seed:local`。
 
 终端一启动 Express API：
@@ -118,7 +118,7 @@ MySQL 正常时 `/ready` 返回 `database: connected`；未配置或不可用时
 有效文档成员可通过 `GET /api/v1/documents/:documentId/members` 查看成员；所有者可通过对应的
 `POST`、`PATCH`、`DELETE` 成员接口添加、修改和移除成员，并通过
 `POST /api/v1/documents/:documentId/transfer-ownership` 转让所有权。当前添加成员要求对方已经
-注册，邮件邀请链接归入下一阶段的分享功能。
+注册，当前通过唯一工号 `userId` 添加成员。
 
 文档所有者可以创建只读或可编辑的分享链接，并设置 7 天、30 天或长期有效。访问者需要登录，
 但不会被自动加入 `document_members`；分享令牌会同时参与文档访问 API 和 WebSocket 握手鉴权。
@@ -238,7 +238,7 @@ npm run build
 外键、枚举和 Yjs `LONGBLOB` 读写；测试数据在事务内回滚。
 `verify:mysql-persistence` 会验证两个独立适配器并发写入的原子序号、快照压缩、不存在文档
 的 HTTP 404、真实 WebSocket 写入，以及服务重启后从 MySQL 恢复；测试业务数据会清理。
-`verify:authentication` 使用真实 MySQL 和临时 WebSocket 服务验证注册、邮箱规范化、scrypt
+`verify:authentication` 使用真实 MySQL 和临时 WebSocket 服务验证工号注册、重复工号校验、scrypt
 登录、会话、成员权限、未登录/非成员 403，以及 viewer 写入无法进入服务端 Y.Doc。
 `verify:documents` 使用真实 MySQL 验证文档事务新建、UUID 协作键、有效与回收站列表、
 重命名权限、所有者删除恢复、永久级联删除、REST API 和输入校验，测试完成后清理临时数据。

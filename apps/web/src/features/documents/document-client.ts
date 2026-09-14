@@ -25,8 +25,7 @@ export interface DocumentSummary {
 
 export interface DocumentMember {
   userId: string
-  displayName: string
-  email: string
+  userName: string
   role: DocumentMemberRole
   createdAt: string
   updatedAt: string
@@ -104,12 +103,12 @@ export async function listDocumentMembers(
 
 export async function addDocumentMember(
   documentId: string,
-  email: string,
+  userId: string,
   role: AssignableDocumentMemberRole,
 ): Promise<DocumentMember> {
   const response = await requestApi(memberPath(documentId), {
     method: 'POST',
-    body: JSON.stringify({ email, role }),
+    body: JSON.stringify({ userId, role }),
   })
 
   if (!response.ok) {

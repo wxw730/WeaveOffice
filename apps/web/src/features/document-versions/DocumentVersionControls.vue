@@ -256,21 +256,23 @@ onBeforeUnmount(() =>
 </script>
 
 <template>
-  <el-button
-    v-if="canSave"
-    type="primary"
-    size="small"
-    :loading="saving"
-    :disabled="saving"
-    @click="saveCurrentVersion"
-  >
-    <Save :size="15" />
-    保存
-  </el-button>
-  <el-button size="small" @click="openVersions">
-    <Clock3 :size="15" />
-    查看版本
-  </el-button>
+  <div class="document-version-controls">
+    <el-button
+      v-if="canSave"
+      type="primary"
+      size="small"
+      :loading="saving"
+      :disabled="saving"
+      @click="saveCurrentVersion"
+    >
+      <Save :size="15" />
+      保存
+    </el-button>
+    <el-button size="small" @click="openVersions">
+      <Clock3 :size="15" />
+      查看版本
+    </el-button>
+  </div>
 
   <el-drawer v-model="drawerVisible" title="文档版本" size="520px">
     <el-skeleton v-if="loadingVersions" :rows="6" animated />
@@ -284,7 +286,7 @@ onBeforeUnmount(() =>
       >
         <el-card shadow="never">
           <div class="document-version-list__meta">
-            <strong>{{ version.createdBy.displayName }}</strong>
+            <strong>{{ version.createdBy.userName }}</strong>
             <span>{{ formatSize(version.byteSize) }}</span>
           </div>
           <div class="document-version-list__actions">
@@ -343,6 +345,16 @@ onBeforeUnmount(() =>
 </template>
 
 <style scoped>
+.document-version-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--detail-header-gap, 0.75rem);
+}
+
+.document-version-controls > .el-button + .el-button {
+  margin-left: 0;
+}
+
 .document-version-list {
   padding-left: 0.25rem;
 }

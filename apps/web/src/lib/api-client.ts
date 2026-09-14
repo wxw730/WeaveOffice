@@ -81,7 +81,7 @@ const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
   },
   DOCUMENT_USER_NOT_FOUND: {
     title: '未找到用户',
-    message: '未找到该邮箱对应的注册用户，请确认对方已经注册。',
+    message: '未找到该工号对应的注册用户，请确认工号是否正确。',
   },
   DOCUMENT_VERSION_CREATE_DENIED: {
     title: '保存版本失败',
@@ -103,13 +103,13 @@ const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
     title: '版本内容无效',
     message: '该版本内容无效或与当前文档类型不匹配。',
   },
-  EMAIL_ALREADY_REGISTERED: {
-    title: '该邮箱已注册',
-    message: '请直接登录或更换邮箱后重试。',
+  USER_ID_ALREADY_REGISTERED: {
+    title: '该工号已注册',
+    message: '请直接登录或更换工号后重试。',
   },
   INVALID_CREDENTIALS: {
     title: '登录失败',
-    message: '邮箱或密码不正确，请重新输入。',
+    message: '工号或密码不正确，请重新输入。',
   },
   DOCX_FILE_INVALID: {
     title: '无法导入文档',
