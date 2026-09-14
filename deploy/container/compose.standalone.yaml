@@ -1,0 +1,119 @@
+services:
+  mysql:
+    image: mysql:8.4.11
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${WEAVEOFFICE_MYSQL_ROOT_PASSWORD:?configure WEAVEOFFICE_MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: weave_office
+      MYSQL_USER: weaveoffice
+      MYSQL_PASSWORD: ${WEAVEOFFICE_MYSQL_APP_PASSWORD:?configure WEAVEOFFICE_MYSQL_APP_PASSWORD}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    expose:
+      - "3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mysqladmin ping --host=127.0.0.1 --user=root --password="$${MYSQL_ROOT_PASSWORD}" --silent
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    logging: &standalone-logging
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  minio:
+    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    restart: unless-stopped
+    command:
+      - server
+      - /data
+      - --console-address
+      - :9001
+    environment:
+      MINIO_ROOT_USER: ${WEAVEOFFICE_MINIO_ROOT_USER:?configure WEAVEOFFICE_MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${WEAVEOFFICE_MINIO_ROOT_PASSWORD:?configure WEAVEOFFICE_MINIO_ROOT_PASSWORD}
+    expose:
+      - "9000"
+      - "9001"
+    volumes:
+      - object-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - --fail
+        - http://127.0.0.1:9000/minio/health/live
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    logging: *standalone-logging
+
+  storage-init:
+    image: quay.io/minio/mc:RELEASE.2025-08-13T08-35-41Z
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${WEAVEOFFICE_MINIO_ROOT_USER:?configure WEAVEOFFICE_MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${WEAVEOFFICE_MINIO_ROOT_PASSWORD:?configure WEAVEOFFICE_MINIO_ROOT_PASSWORD}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - >-
+        mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}";
+        mc mb --ignore-existing local/weaveoffice;
+        mc anonymous set none local/weaveoffice
+    security_opt:
+      - no-new-privileges:true
+    logging: *standalone-logging
+
+  api:
+    depends_on:
+      mysql:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: mysql://weaveoffice:${WEAVEOFFICE_MYSQL_APP_PASSWORD:?configure WEAVEOFFICE_MYSQL_APP_PASSWORD}@mysql:3306/weave_office
+      OBJECT_STORAGE_ENABLED: "true"
+      OBJECT_STORAGE_ENDPOINT: http://minio:9000
+      OBJECT_STORAGE_REGION: us-east-1
+      OBJECT_STORAGE_BUCKET: weaveoffice
+      OBJECT_STORAGE_ACCESS_KEY: ${WEAVEOFFICE_MINIO_ROOT_USER:?configure WEAVEOFFICE_MINIO_ROOT_USER}
+      OBJECT_STORAGE_SECRET_KEY: ${WEAVEOFFICE_MINIO_ROOT_PASSWORD:?configure WEAVEOFFICE_MINIO_ROOT_PASSWORD}
+      OBJECT_STORAGE_FORCE_PATH_STYLE: "true"
+
+  collaboration:
+    depends_on:
+      mysql:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: mysql://weaveoffice:${WEAVEOFFICE_MYSQL_APP_PASSWORD:?configure WEAVEOFFICE_MYSQL_APP_PASSWORD}@mysql:3306/weave_office
+      OBJECT_STORAGE_ENABLED: "true"
+      OBJECT_STORAGE_ENDPOINT: http://minio:9000
+      OBJECT_STORAGE_REGION: us-east-1
+      OBJECT_STORAGE_BUCKET: weaveoffice
+      OBJECT_STORAGE_ACCESS_KEY: ${WEAVEOFFICE_MINIO_ROOT_USER:?configure WEAVEOFFICE_MINIO_ROOT_USER}
+      OBJECT_STORAGE_SECRET_KEY: ${WEAVEOFFICE_MINIO_ROOT_PASSWORD:?configure WEAVEOFFICE_MINIO_ROOT_PASSWORD}
+      OBJECT_STORAGE_FORCE_PATH_STYLE: "true"
+
+volumes:
+  mysql-data:
+    name: weaveoffice_mysql_data
+  object-data:
+    name: weaveoffice_object_data

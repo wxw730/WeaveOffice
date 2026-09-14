@@ -28,6 +28,10 @@ weaveoffice-collaboration
 当前三个应用均为一个副本。Web 和 API 后续可以独立增加副本；Collaboration 在 Redis/Valkey
 跨实例广播完成前必须保持一个副本，不能通过 Compose `--scale` 扩容。
 
+对于测试服务器或小型单机环境，可以叠加 `compose.standalone.yaml`，形成 Web、API、
+Collaboration、MySQL、MinIO 各一个副本的完整栈。正式内网若已有 MySQL 和青云对象存储，继续只用
+基础 `compose.yaml`，不要启动 standalone 数据服务。
+
 ## 2. 容器文件
 
 - 根目录 `Dockerfile`：一个多阶段构建文件，输出 `web`、`api`、`collaboration` 三个目标。
@@ -35,6 +39,7 @@ weaveoffice-collaboration
 - `deploy/container/nginx.conf`：静态资源、gzip、SPA、API 和 WebSocket 反向代理。
 - `deploy/container/compose.yaml`：三个单副本服务、健康检查、安全限制和日志轮转。
 - `deploy/container/compose.local.yaml`：复用宿主机 MySQL/MinIO 的本地验收覆盖配置。
+- `deploy/container/compose.standalone.yaml`：单机完整栈，可选启动 MySQL 8.4 与 MinIO。
 - `deploy/container/runtime-config.json`：浏览器可见且可独立挂载的运行时配置。
 - `deploy/container/compose.env.example`：镜像地址、版本和宿主机监听端口。
 - `deploy/container/weaveoffice.env.example`：服务端数据库、对象存储和协作配置模板。
@@ -195,6 +200,40 @@ docker compose push
 ```
 
 不要使用 `latest` 作为正式发布的唯一标签；使用版本号或 Git commit，并保持三个镜像标签一致。
+
+### 5.3 单机完整栈
+
+单机没有外部 MySQL/S3 时，在 `deploy/container/.env` 配置以下随机凭据：
+
+```dotenv
+WEAVEOFFICE_MYSQL_ROOT_PASSWORD=替换为长随机密码
+WEAVEOFFICE_MYSQL_APP_PASSWORD=替换为只含字母数字的长随机密码
+WEAVEOFFICE_MINIO_ROOT_USER=替换为AccessKey
+WEAVEOFFICE_MINIO_ROOT_PASSWORD=替换为长随机SecretKey
+```
+
+`WEAVEOFFICE_MYSQL_APP_PASSWORD` 会进入 MySQL URL，因此推荐只使用字母和数字，避免遗漏 URL 编码。
+启动与迁移命令叠加 standalone 文件：
+
+```bash
+docker compose -f compose.yaml -f compose.standalone.yaml up -d mysql minio storage-init
+docker compose -f compose.yaml -f compose.standalone.yaml run --rm --no-deps api \
+  node --import tsx scripts/migrate-database.ts
+docker compose -f compose.yaml -f compose.standalone.yaml up -d --remove-orphans
+```
+
+MySQL 与 MinIO 数据分别位于 `weaveoffice_mysql_data`、`weaveoffice_object_data` 命名卷。二者默认不
+发布宿主机端口，仅应用容器可访问。`storage-init` 是创建私有 `weaveoffice` Bucket 的一次性任务，
+成功退出属于正常状态。
+
+清空单机环境的全部 WeaveOffice 数据属于不可恢复操作：
+
+```bash
+docker compose -f compose.yaml -f compose.standalone.yaml down
+docker volume rm weaveoffice_mysql_data weaveoffice_object_data
+```
+
+必须先确认卷名完全匹配，禁止使用通配符批量删除 Docker 卷。
 
 ## 6. 校验编排和外部依赖
 
