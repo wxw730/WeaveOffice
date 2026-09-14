@@ -41,8 +41,7 @@ export default defineConfig({
         ...process.env,
         VITE_DISABLE_AUTH: 'true',
         VITE_ENABLE_E2E_DRIVER: 'true',
-        VITE_COLLABORATION_WS_URL:
-          'ws://127.0.0.1:1236/collaboration',
+        VITE_COLLABORATION_PROXY_TARGET: 'ws://127.0.0.1:1236',
       },
       reuseExistingServer: false,
       timeout: 120_000,

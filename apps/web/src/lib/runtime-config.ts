@@ -1,20 +1,26 @@
 const DEFAULT_ROOM_IDLE_TIMEOUT_MINUTES = 3
+const DEFAULT_COLLABORATION_WEBSOCKET_URL = '/collaboration'
 
 interface RuntimeConfigFile {
   collaboration?: {
     roomIdleTimeoutMinutes?: unknown
+    webSocketUrl?: unknown
   }
 }
 
 export interface RuntimeConfig {
   collaboration: {
     roomIdleTimeoutMs: number
+    webSocketUrl: string
   }
 }
 
 const defaultRuntimeConfig: RuntimeConfig = {
   collaboration: {
     roomIdleTimeoutMs: DEFAULT_ROOM_IDLE_TIMEOUT_MINUTES * 60 * 1_000,
+    webSocketUrl:
+      import.meta.env.VITE_COLLABORATION_WS_URL?.trim().replace(/\/$/u, '') ||
+      DEFAULT_COLLABORATION_WEBSOCKET_URL,
   },
 }
 
@@ -24,23 +30,66 @@ function normalizeRuntimeConfig(value: unknown): RuntimeConfig {
   const config = value as RuntimeConfigFile | null
   const roomIdleTimeoutMinutes =
     config?.collaboration?.roomIdleTimeoutMinutes
+  const configuredWebSocketUrl = config?.collaboration?.webSocketUrl
 
-  if (
+  const useDefaultRoomIdleTimeout =
     typeof roomIdleTimeoutMinutes !== 'number' ||
     !Number.isFinite(roomIdleTimeoutMinutes) ||
     roomIdleTimeoutMinutes <= 0
-  ) {
+  const roomIdleTimeoutMs = useDefaultRoomIdleTimeout
+    ? defaultRuntimeConfig.collaboration.roomIdleTimeoutMs
+    : roomIdleTimeoutMinutes * 60 * 1_000
+
+  if (useDefaultRoomIdleTimeout) {
     console.warn(
       '[runtime-config] collaboration.roomIdleTimeoutMinutes is missing or invalid; using the 3-minute default.',
     )
-    return defaultRuntimeConfig
   }
+
+  const webSocketUrl = normalizeWebSocketUrl(configuredWebSocketUrl)
 
   return {
     collaboration: {
-      roomIdleTimeoutMs: roomIdleTimeoutMinutes * 60 * 1_000,
+      roomIdleTimeoutMs,
+      webSocketUrl,
     },
   }
+}
+
+function normalizeWebSocketUrl(value: unknown): string {
+  if (value === undefined || value === null || value === '') {
+    return defaultRuntimeConfig.collaboration.webSocketUrl
+  }
+
+  if (typeof value !== 'string') {
+    console.warn(
+      '[runtime-config] collaboration.webSocketUrl is invalid; using the same-origin default.',
+    )
+    return defaultRuntimeConfig.collaboration.webSocketUrl
+  }
+
+  const normalized = value.trim().replace(/\/$/u, '')
+  if (/^\/(?!\/)[^?#]*$/u.test(normalized)) return normalized
+
+  try {
+    const url = new URL(normalized)
+    if (
+      ['ws:', 'wss:'].includes(url.protocol) &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash
+    ) {
+      return normalized
+    }
+  } catch {
+    // The shared warning below describes both malformed and unsupported URLs.
+  }
+
+  console.warn(
+    '[runtime-config] collaboration.webSocketUrl must be a /path, ws:// URL, or wss:// URL; using the same-origin default.',
+  )
+  return defaultRuntimeConfig.collaboration.webSocketUrl
 }
 
 export async function loadRuntimeConfig(): Promise<void> {
@@ -64,4 +113,14 @@ export async function loadRuntimeConfig(): Promise<void> {
 
 export function getRuntimeConfig(): Readonly<RuntimeConfig> {
   return runtimeConfig
+}
+
+export function getCollaborationWebSocketUrl(
+  location: Pick<Location, 'host' | 'protocol'> = window.location,
+): string {
+  const configuredUrl = runtimeConfig.collaboration.webSocketUrl
+  if (/^wss?:\/\//u.test(configuredUrl)) return configuredUrl
+
+  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${protocol}//${location.host}${configuredUrl}`
 }

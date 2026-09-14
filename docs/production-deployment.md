@@ -107,31 +107,32 @@ sudo -u weaveoffice /usr/bin/node \
 
 ## 5. 构建前端
 
-`VITE_COLLABORATION_WS_URL` 是构建时变量，必须使用最终 HTTPS 域名：
+前端默认通过同源 `/collaboration` 连接协作服务，不再要求把最终域名写入构建产物：
 
 ```bash
 cd /opt/weaveoffice/app
-sudo -u weaveoffice env \
-  VITE_COLLABORATION_WS_URL=wss://office.example.com/collaboration \
-  npm run build
+sudo -u weaveoffice npm run build
 ```
 
-将 `office.example.com` 替换为真实域名。REST API 使用同域相对路径 `/api`，不需要额外配置。
+REST API 使用同域相对路径 `/api`。Nginx 分别代理 `/api` 和 `/collaboration`，同一份前端构建产物
+可以部署到不同域名。
 
 ### 前端运行时配置
 
-协作房间的无操作自动退出时间不属于构建变量。前端每次启动页面时会读取
+协作地址和无操作自动退出时间都属于运行时配置。前端每次启动页面时会读取
 `/runtime-config.json`，默认配置位于 `apps/web/public/runtime-config.json`：
 
 ```json
 {
   "collaboration": {
-    "roomIdleTimeoutMinutes": 3
+    "roomIdleTimeoutMinutes": 3,
+    "webSocketUrl": "/collaboration"
   }
 }
 ```
 
-该值必须是大于 `0` 的分钟数。配置缺失、无法读取或格式错误时，前端会安全回退到 3 分钟。
+超时时间必须是大于 `0` 的分钟数；WebSocket 可以使用 `/collaboration` 相对路径或完整的
+`ws://`/`wss://` 地址。配置缺失、无法读取或格式错误时，前端会安全回退到同源协作地址和 3 分钟。
 它是浏览器可以读取的公开配置文件，禁止在其中放置密码、密钥等敏感信息。
 
 当前单机部署可直接修改构建目录中的文件，用户刷新页面后生效，不需要重新构建：
@@ -254,9 +255,7 @@ sudo -u weaveoffice /usr/bin/node \
   --env-file=/etc/weaveoffice/weaveoffice.env \
   --import tsx \
   scripts/migrate-database.ts
-sudo -u weaveoffice env \
-  VITE_COLLABORATION_WS_URL=wss://office.example.com/collaboration \
-  npm run build
+sudo -u weaveoffice npm run build
 sudo systemctl restart weaveoffice-api weaveoffice-collaboration
 sudo systemctl reload nginx
 ```

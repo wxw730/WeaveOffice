@@ -1,0 +1,12 @@
+services:
+  api:
+    environment:
+      NODE_EXTRA_CA_CERTS: /etc/weaveoffice/certs/qingstor-ca.pem
+    volumes:
+      - ${WEAVEOFFICE_QINGSTOR_CA_FILE:?configure WEAVEOFFICE_QINGSTOR_CA_FILE}:/etc/weaveoffice/certs/qingstor-ca.pem:ro
+
+  collaboration:
+    environment:
+      NODE_EXTRA_CA_CERTS: /etc/weaveoffice/certs/qingstor-ca.pem
+    volumes:
+      - ${WEAVEOFFICE_QINGSTOR_CA_FILE:?configure WEAVEOFFICE_QINGSTOR_CA_FILE}:/etc/weaveoffice/certs/qingstor-ca.pem:ro

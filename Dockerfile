@@ -1,0 +1,90 @@
+# syntax=docker/dockerfile:1.7
+
+ARG NODE_IMAGE=node:24-bookworm-slim
+ARG NGINX_IMAGE=nginx:stable-alpine
+
+FROM ${NODE_IMAGE} AS workspace
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+COPY apps/api/package.json apps/api/package.json
+COPY apps/collaboration/package.json apps/collaboration/package.json
+COPY apps/web/package.json apps/web/package.json
+COPY packages/auth/package.json packages/auth/package.json
+COPY packages/collaboration-core/package.json packages/collaboration-core/package.json
+COPY packages/database/package.json packages/database/package.json
+COPY packages/document-export/package.json packages/document-export/package.json
+COPY packages/document-import/package.json packages/document-import/package.json
+COPY packages/document-versions/package.json packages/document-versions/package.json
+COPY packages/documents/package.json packages/documents/package.json
+COPY packages/files/package.json packages/files/package.json
+COPY packages/object-storage/package.json packages/object-storage/package.json
+COPY packages/shared/package.json packages/shared/package.json
+COPY packages/sharing/package.json packages/sharing/package.json
+COPY packages/spreadsheet-export/package.json packages/spreadsheet-export/package.json
+COPY packages/spreadsheet-import/package.json packages/spreadsheet-import/package.json
+COPY scripts/patch-univer-context-menu.mjs scripts/patch-univer-context-menu.mjs
+
+RUN npm ci --no-audit --no-fund
+
+COPY . .
+
+FROM workspace AS verified
+
+RUN npm run typecheck \
+    && npm run typecheck:server
+
+FROM verified AS web-build
+
+RUN npm run build --workspace=@weaveoffice/web
+
+FROM ${NGINX_IMAGE} AS web
+
+COPY deploy/container/nginx.conf /etc/nginx/nginx.conf
+COPY --from=web-build /app/dist/web /usr/share/nginx/html
+
+RUN chown -R nginx:nginx \
+      /etc/nginx \
+      /usr/share/nginx/html \
+      /var/cache/nginx
+
+USER nginx
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget --quiet --output-document=- http://127.0.0.1:8080/healthz >/dev/null || exit 1
+
+ENTRYPOINT []
+CMD ["nginx", "-g", "daemon off;"]
+
+FROM verified AS api
+
+ENV NODE_ENV=production \
+    API_HOST=0.0.0.0 \
+    API_PORT=3000
+
+USER node
+
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:3000/ready').then((response) => { if (!response.ok) process.exit(1) }).catch(() => process.exit(1))"]
+
+CMD ["node", "--import", "tsx", "apps/api/src/main.ts"]
+
+FROM verified AS collaboration
+
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=1234
+
+USER node
+
+EXPOSE 1234
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:1234/ready').then((response) => { if (!response.ok) process.exit(1) }).catch(() => process.exit(1))"]
+
+CMD ["node", "--import", "tsx", "apps/collaboration/src/main.ts"]

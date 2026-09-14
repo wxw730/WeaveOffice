@@ -154,11 +154,11 @@ http://localhost:5173/collaborative-sheet/demo
 
 ## 配置
 
-前端默认连接当前主机的 `ws://<host>:1234/collaboration`。部署时可复制
-`.env.example` 并设置：
+前端默认通过当前页面同源的 `/collaboration` 建立 WebSocket；Vite 开发服务器会把该路径代理到
+`localhost:1234`。部署时可复制 `.env.example` 并设置：
 
 ```text
-VITE_COLLABORATION_WS_URL=wss://example.com/collaboration
+VITE_COLLABORATION_PROXY_TARGET=ws://localhost:1234
 COLLABORATION_PERSISTENCE=mysql
 COLLABORATION_COMPACT_AFTER_UPDATES=500
 COLLABORATION_WEBSOCKET_COMPRESSION_ENABLED=true
@@ -186,7 +186,8 @@ WebSocket `permessage-deflate` 默认开启，只压缩不小于 1024 字节的�
 复用压缩上下文，以限制多连接时的内存占用；浏览器会在握手时自动协商，不支持压缩的客户端
 继续使用原始 Yjs WebSocket 协议。`/health` 的 `websocketCompression` 字段会返回实际配置。
 
-Vite 会读取 `.env` 中的前端变量，并在开发模式把 `/api` 代理到 `localhost:3000`；
+Vite 会读取 `.env` 中的前端变量，并在开发模式把 `/api` 代理到 `localhost:3000`、把
+`/collaboration` 代理到 `localhost:1234`；
 `dev:collaboration`、`dev:api` 和数据库脚本也会显式加载 `.env`。
 持久化模式无效、LevelDB 未配置数据目录、目录指向文件或文件系统根目录，持久化压缩阈值或
 WebSocket 压缩阈值不是非负整数，或者 WebSocket 压缩开关不是 `true`/`false` 时，服务会拒绝
@@ -199,6 +200,9 @@ WebSocket 压缩阈值不是非负整数，或者 WebSocket 压缩开关不是 `
 生产部署必须让网页、API 和 WebSocket 使用同一个站点域名，并通过反向代理分别路由 `/api` 和
 `/collaboration`，这样浏览器才会自动把 `HttpOnly` 会话 Cookie 用于 WebSocket 握手。生产环境
 Cookie 会自动增加 `Secure`；服务端只保存会话令牌的 SHA-256 摘要，密码使用带随机盐的 scrypt。
+
+项目已经提供 Web、API、Collaboration 三个单副本镜像目标及 Docker Compose 基线。完整构建、
+配置、迁移、启动、验收和升级步骤见[镜像容器化部署](docs/container-deployment.md)。
 
 本地开发直接连接安装在主机上的 MySQL 8，默认地址是 `127.0.0.1:3306`，项目数据库为
 `weave_office`。Express API 通过 `mysql2` 和原生参数化 SQL 连接数据库，用户、文档、成员、

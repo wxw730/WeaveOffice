@@ -1,0 +1,17 @@
+services:
+  api:
+    environment:
+      NODE_ENV: development
+      SESSION_COOKIE_SECURE: "false"
+      DATABASE_URL: ${WEAVEOFFICE_LOCAL_DATABASE_URL:?configure WEAVEOFFICE_LOCAL_DATABASE_URL}
+      OBJECT_STORAGE_ENDPOINT: ${WEAVEOFFICE_LOCAL_OBJECT_STORAGE_ENDPOINT:-http://host.docker.internal:9000}
+    extra_hosts:
+      - host.docker.internal:host-gateway
+
+  collaboration:
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: ${WEAVEOFFICE_LOCAL_DATABASE_URL:?configure WEAVEOFFICE_LOCAL_DATABASE_URL}
+      OBJECT_STORAGE_ENDPOINT: ${WEAVEOFFICE_LOCAL_OBJECT_STORAGE_ENDPOINT:-http://host.docker.internal:9000}
+    extra_hosts:
+      - host.docker.internal:host-gateway

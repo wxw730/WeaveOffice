@@ -43,8 +43,7 @@ export default defineConfig({
       env: {
         ...process.env,
         VITE_API_PROXY_TARGET: 'http://127.0.0.1:3100',
-        VITE_COLLABORATION_WS_URL:
-          'ws://127.0.0.1:1334/collaboration',
+        VITE_COLLABORATION_PROXY_TARGET: 'ws://127.0.0.1:1334',
         VITE_ENABLE_E2E_DRIVER: 'true',
       },
       reuseExistingServer: false,

@@ -3,7 +3,6 @@ import { WebsocketProvider } from 'y-websocket'
 import * as Y from 'yjs'
 
 import {
-  COLLABORATION_WEBSOCKET_PATH,
   DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
   createCollaborationRoomName,
 } from '@weaveoffice/shared'
@@ -18,6 +17,7 @@ import {
   type LocalCollaborativeDocument,
 } from './local-collaborative-document'
 import { waitForCollaborationGenerationChange } from '../../../lib/collaboration-generation'
+import { getCollaborationWebSocketUrl } from '../../../lib/runtime-config'
 
 const INITIAL_CONNECTION_TIMEOUT_MS = 10_000
 const INITIAL_SYNC_TIMEOUT_MS = 60_000
@@ -43,11 +43,7 @@ export interface CreateWebsocketDocumentSessionOptions {
 }
 
 function getServerUrl(): string {
-  const configuredUrl = import.meta.env.VITE_COLLABORATION_WS_URL?.trim()
-  if (configuredUrl) return configuredUrl
-
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${protocol}//${window.location.hostname}:1234${COLLABORATION_WEBSOCKET_PATH}`
+  return getCollaborationWebSocketUrl()
 }
 
 function waitForInitialSync(

@@ -1,0 +1,82 @@
+name: weaveoffice
+
+services:
+  web:
+    image: ${WEAVEOFFICE_IMAGE_PREFIX:-weaveoffice}/web:${WEAVEOFFICE_IMAGE_TAG:-local}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+      collaboration:
+        condition: service_healthy
+    ports:
+      - "${WEAVEOFFICE_BIND_ADDRESS:-0.0.0.0}:${WEAVEOFFICE_HTTP_PORT:-8080}:8080"
+    volumes:
+      - ./runtime-config.json:/usr/share/nginx/html/runtime-config.json:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: &default-logging
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  api:
+    image: ${WEAVEOFFICE_IMAGE_PREFIX:-weaveoffice}/api:${WEAVEOFFICE_IMAGE_TAG:-local}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: api
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ${WEAVEOFFICE_ENV_FILE:-./weaveoffice.env}
+    environment:
+      API_HOST: 0.0.0.0
+      API_PORT: 3000
+      COLLABORATION_INTERNAL_URL: http://collaboration:1234
+    expose:
+      - "3000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 30s
+    logging: *default-logging
+
+  collaboration:
+    image: ${WEAVEOFFICE_IMAGE_PREFIX:-weaveoffice}/collaboration:${WEAVEOFFICE_IMAGE_TAG:-local}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: collaboration
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ${WEAVEOFFICE_ENV_FILE:-./weaveoffice.env}
+    environment:
+      HOST: 0.0.0.0
+      PORT: 1234
+    expose:
+      - "1234"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 60s
+    logging: *default-logging
