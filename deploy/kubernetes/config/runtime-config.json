@@ -1,0 +1,6 @@
+{
+  "collaboration": {
+    "roomIdleTimeoutMinutes": 3,
+    "webSocketUrl": "/collaboration"
+  }
+}

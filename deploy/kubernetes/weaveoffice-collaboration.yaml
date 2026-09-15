@@ -1,0 +1,112 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: collaboration
+  namespace: weaveoffice
+  labels:
+    app.kubernetes.io/name: weaveoffice
+    app.kubernetes.io/component: collaboration
+spec:
+  # Redis/Valkey cross-pod broadcasting is not implemented yet. Keep exactly
+  # one collaboration replica until that stage is complete.
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: weaveoffice
+      app.kubernetes.io/component: collaboration
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: weaveoffice
+        app.kubernetes.io/component: collaboration
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 70
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collaboration
+          image: weaveoffice/collaboration:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http-ws
+              containerPort: 1234
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http-ws
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http-ws
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http-ws
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: "4"
+              memory: 4Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: server-config
+              mountPath: /etc/weaveoffice
+              readOnly: true
+            - name: temporary-files
+              mountPath: /tmp
+      volumes:
+        - name: server-config
+          configMap:
+            name: weaveoffice-config
+            defaultMode: 0444
+            items:
+              - key: server.env
+                path: server.env
+        - name: temporary-files
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: collaboration
+  namespace: weaveoffice
+  labels:
+    app.kubernetes.io/name: weaveoffice
+    app.kubernetes.io/component: collaboration
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: weaveoffice
+    app.kubernetes.io/component: collaboration
+  ports:
+    - name: http-ws
+      port: 1234
+      targetPort: http-ws
+      protocol: TCP

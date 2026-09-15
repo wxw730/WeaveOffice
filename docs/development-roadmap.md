@@ -434,6 +434,9 @@ packages/shared             跨端稳定协议与工具
 
 0. 建立 Web、API、Collaboration 三个独立镜像目标和单副本 Compose 部署基线；前端协作地址与
    空闲时间均支持通过挂载 `runtime-config.json` 跨环境配置，数据库迁移作为独立发布任务执行。✓
+   - 已补充内网 Kubernetes 单副本部署清单、离线镜像导入流程、外挂 `server.env`、`nginx.conf`、
+     前端运行时配置、QingStor 内部 CA 挂载方式和 MySQL v0006 完整初始化 DDL；不在集群内重复部署
+     MySQL 或对象存储。✓
 1. 配置域名、HTTPS/WSS 和安全的密钥管理。
 2. 建立 MySQL 备份恢复、数据库迁移和自动化发布流程。
 3. 增加限流、安全响应头、日志轮转、监控和告警。

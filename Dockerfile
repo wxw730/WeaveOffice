@@ -72,7 +72,7 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:3000/ready').then((response) => { if (!response.ok) process.exit(1) }).catch(() => process.exit(1))"]
 
-CMD ["node", "--import", "tsx", "apps/api/src/main.ts"]
+CMD ["node", "--env-file-if-exists=/etc/weaveoffice/server.env", "--import", "tsx", "apps/api/src/main.ts"]
 
 FROM verified AS collaboration
 
@@ -87,4 +87,4 @@ EXPOSE 1234
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:1234/ready').then((response) => { if (!response.ok) process.exit(1) }).catch(() => process.exit(1))"]
 
-CMD ["node", "--import", "tsx", "apps/collaboration/src/main.ts"]
+CMD ["node", "--env-file-if-exists=/etc/weaveoffice/server.env", "--import", "tsx", "apps/collaboration/src/main.ts"]

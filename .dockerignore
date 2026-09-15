@@ -7,6 +7,8 @@
 .env.*
 !.env.example
 deploy/container/weaveoffice.env
+deploy/kubernetes/config/server.env
+deploy/kubernetes/config/*.pem
 dist
 node_modules
 playwright-report
