@@ -76,6 +76,7 @@
 | 能力 | 主要 Univer API | Yjs 落点 | 当前状态 | 后续工作 |
 |---|---|---|---|---|
 | 单元格值、公式、清空、批量粘贴 | `SetRangeValuesMutation`、`SheetValueChanged` | `sheet.cells` | 已支持 | 已覆盖双客户端值、键盘编辑、公式及 `#VALUE!` 错误恢复浏览器回归；继续增加粘贴回归 |
+| 查找与替换 | find-replace 原生面板、快捷键、`SheetReplaceCommand` / `SetRangeValuesCommand` | 查找条件、匹配高亮和面板状态保持本地；替换后的最终单元格进入 `sheet.cells` | 已支持 | `Ctrl/Command+F` 查找、`Ctrl+H` 替换，支持当前工作表/工作簿、按值/公式、大小写和整格匹配；替换复用原生权限校验、撤销批处理及现有单元格协同链路 |
 | 公式计算结果和错误值 | formula calculation result | 不持久化 | 已支持 | 已覆盖两端公式计算；继续增加 `#VALUE!` 等回归 |
 | 字体、颜色、边框、对齐、换行 | `SetStyleCommand` 及样式命令 | `cell.s` 内联样式 | 已支持 | 增加真实浏览器视觉回归 |
 | 数字、货币、百分比格式 | `SetNumfmtMutation`、数字格式命令 | `cell.s.n` | 已支持 | 增加真实浏览器视觉回归 |
@@ -120,7 +121,7 @@
 
 | 适配器 | 负责范围 |
 |---|---|
-| `UniverYjsAdapter` | 单元格值、公式、清空、批量范围和内联样式 |
+| `UniverYjsAdapter` | 单元格值、公式、清空、批量范围和内联样式；原生替换命令产生的最终单元格结果也复用该链路，不为查找面板新增共享状态 |
 | `UniverYjsDimensionAdapter` | 固定行高、内容/图片自动撑高状态和列宽 |
 | `UniverYjsStructureAdapter` | 插入和删除行列 |
 | `UniverYjsSortAdapter` | 捕获成功的范围排序、校正随行移动的相对公式，并将最终单元格状态作为一个 Yjs 事务提交 |
@@ -142,7 +143,7 @@
 
 1. P0：服务端文档持久化设计与实现；本地协作 MVP 的持续批量写入、循环写入检测、工作表生命周期、合并、冻结、隐藏、尺寸、Canvas 鼠标、键盘、公式错误值及行列离线并发均已覆盖。
 2. P0：补充持久化后的服务重启、文档恢复与数据损坏保护测试。
-3. P1：排序、共享/个人筛选、单元格批注、数据验证和条件格式协同已完成，继续补齐移动行列及工作表共享配置。
+3. P1：排序、共享/个人筛选、单元格批注、数据验证、条件格式和原生查找替换已完成，继续补齐移动行列及工作表共享配置。
 4. P1：移动行列、工作表隐藏/Tab 颜色、网格线和其他共享配置。
 5. P1：定义名称、范围元数据和大工作表复制。
 6. P2：保护与权限；必须和服务端鉴权一起实施。
@@ -153,7 +154,7 @@
 下面的区块是机器校验区，不要手工调整排序。
 
 <!-- generated-univer-api-inventory:start -->
-Inventory version: Univer OSS 0.25.1; 320 public command-like exports; 85 facade events.
+Inventory version: Univer OSS 0.25.1; 327 public command-like exports; 85 facade events.
 
 ### @univerjs/core
 
@@ -187,6 +188,25 @@ Commands / mutations / operations (3):
 AddDataValidationMutation
 RemoveDataValidationMutation
 UpdateDataValidationMutation
+```
+
+Facade events (0):
+
+```text
+(none)
+```
+
+### @univerjs/find-replace
+
+Commands / mutations / operations (6):
+
+```text
+GoToNextMatchOperation
+GoToPreviousMatchOperation
+OpenFindDialogOperation
+OpenReplaceDialogOperation
+ReplaceAllMatchesCommand
+ReplaceCurrentMatchCommand
 ```
 
 Facade events (0):
@@ -634,6 +654,20 @@ Commands / mutations / operations (3):
 ChangeFilterByOperation
 CloseFilterPanelOperation
 OpenFilterPanelOperation
+```
+
+Facade events (0):
+
+```text
+(none)
+```
+
+### @univerjs/sheets-find-replace
+
+Commands / mutations / operations (1):
+
+```text
+SheetReplaceCommand
 ```
 
 Facade events (0):

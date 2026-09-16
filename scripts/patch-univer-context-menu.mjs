@@ -17,6 +17,7 @@ const delayedSubmenuClosePattern =
   /(\tconst scheduleSubmenuClose = [^\n]+\n)\t\tclearSubmenuCloseTimer\(\);\n\t\tsubmenuCloseTimerRef\.current = setTimeout\(\(\) => \{\n\t\t\tsubmenuCloseTimerRef\.current = null;\n\t\t\tsetSubmenuVisible\(false\);\n\t\t\}, 500\);(\n\t\}, \[clearSubmenuCloseTimer\]\);)/g
 const immediateSubmenuClosePattern =
   /\tconst scheduleSubmenuClose = [^\n]+\n\t\tclearSubmenuCloseTimer\(\);\n\t\tsetSubmenuVisible\(false\);\n\t\}, \[clearSubmenuCloseTimer\]\);/g
+let patchedBundleCount = 0
 
 for (const bundlePath of univerUiBundlePaths) {
   const absolutePath = resolve(bundlePath)
@@ -80,20 +81,25 @@ for (const bundlePath of univerUiBundlePaths) {
     )
   }
 
-  await writeFile(
-    absolutePath,
-    `${beforeSection}${patchedContextMenuSection}${afterSection}`,
-  )
+  const patchedSource = `${beforeSection}${patchedContextMenuSection}${afterSection}`
+  if (patchedSource !== source) {
+    await writeFile(absolutePath, patchedSource)
+    patchedBundleCount += 1
+  }
 }
 
 // Vite does not include dependency source contents in its optimizer cache key.
-// Remove only its generated cache so an existing checkout cannot keep serving
-// the pre-patch Univer bundle after npm install.
-await rm(resolve('apps/web/node_modules/.vite'), {
-  force: true,
-  recursive: true,
-})
+// Remove only its generated cache when a bundle changed, so an existing
+// checkout cannot keep serving the pre-patch Univer bundle after npm install.
+if (patchedBundleCount > 0) {
+  await rm(resolve('apps/web/node_modules/.vite'), {
+    force: true,
+    recursive: true,
+  })
+}
 
 console.log(
-  'Applied instant Univer context-menu submenu switching patch for @univerjs/ui 0.25.1.',
+  patchedBundleCount > 0
+    ? `Applied instant Univer context-menu submenu switching patch to ${patchedBundleCount} bundle(s) for @univerjs/ui 0.25.1.`
+    : 'Verified instant Univer context-menu submenu switching patch for @univerjs/ui 0.25.1.',
 )

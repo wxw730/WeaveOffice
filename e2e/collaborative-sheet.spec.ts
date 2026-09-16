@@ -1069,6 +1069,87 @@ test('two clients synchronize mouse and keyboard edits, formula errors, and loca
   }
 })
 
+test('native find stays local and native replace synchronizes its cell changes', async ({
+  browser,
+}) => {
+  const roomId = `find-replace-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await Promise.all([
+      firstPage.goto(documentPath),
+      secondPage.goto(documentPath),
+    ])
+    await Promise.all([
+      waitForSpreadsheet(firstPage),
+      waitForSpreadsheet(secondPage),
+    ])
+
+    await setCellValues(firstPage, INITIAL_SHEET_ID, 5, 4, [
+      ['待替换-项目'],
+      ['待替换-预算'],
+    ])
+    await expect
+      .poll(() => getCellValue(secondPage, INITIAL_SHEET_ID, 6, 4))
+      .toBe('待替换-预算')
+
+    const settledStateVector = await getCollaborationStateVector(firstPage)
+    await firstPage.locator('[data-u-comp="render-canvas"]').last().click({
+      position: { x: 120, y: 80 },
+    })
+    await firstPage.keyboard.press('Control+h')
+
+    const findReplaceDialog = firstPage.locator(
+      '[data-u-comp="find-replace-dialog"]',
+    )
+    await expect(findReplaceDialog).toBeVisible()
+    await findReplaceDialog
+      .getByPlaceholder('输入查找内容')
+      .fill('待替换')
+    await findReplaceDialog
+      .getByPlaceholder('输入替换内容')
+      .fill('已替换')
+    await findReplaceDialog.getByRole('button', { name: '查找' }).click()
+
+    await expect
+      .poll(() => getCollaborationStateVector(firstPage))
+      .toBe(settledStateVector)
+    expect(await getCollaborationStateVector(secondPage)).toBe(
+      settledStateVector,
+    )
+
+    const replaceAllButton = findReplaceDialog.getByRole('button', {
+      name: '替换全部',
+    })
+    await expect(replaceAllButton).toBeEnabled()
+    await replaceAllButton.click()
+    await firstPage.getByRole('button', { name: '确定' }).last().click()
+
+    await expect
+      .poll(() => getCellValue(secondPage, INITIAL_SHEET_ID, 5, 4))
+      .toBe('已替换-项目')
+    await expect
+      .poll(() => getCellValue(secondPage, INITIAL_SHEET_ID, 6, 4))
+      .toBe('已替换-预算')
+
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    expect(await getCellValue(secondPage, INITIAL_SHEET_ID, 5, 4)).toBe(
+      '已替换-项目',
+    )
+    expect(await getCellValue(secondPage, INITIAL_SHEET_ID, 6, 4)).toBe(
+      '已替换-预算',
+    )
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
 test('an idle client leaves the room and can reenter or return home', async ({
   browser,
 }) => {

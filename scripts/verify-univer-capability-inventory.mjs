@@ -9,6 +9,7 @@ const INVENTORY_END = '<!-- generated-univer-api-inventory:end -->'
 const PACKAGE_NAMES = [
   'core',
   'data-validation',
+  'find-replace',
   'sheets',
   'sheets-data-validation',
   'sheets-data-validation-ui',
@@ -17,6 +18,7 @@ const PACKAGE_NAMES = [
   'sheets-ui',
   'sheets-filter',
   'sheets-filter-ui',
+  'sheets-find-replace',
   'sheets-formula',
   'sheets-formula-ui',
   'sheets-note',

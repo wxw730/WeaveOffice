@@ -23,6 +23,7 @@ import {
   IRenderManagerService,
   UniverRenderEnginePlugin,
 } from '@univerjs/engine-render'
+import { UniverFindReplacePlugin } from '@univerjs/find-replace'
 import {
   DeleteRangeProtectionCommand,
   RangeProtectionRuleModel,
@@ -54,6 +55,10 @@ import {
   UniverSheetsFilterPlugin,
 } from '@univerjs/sheets-filter'
 import { UniverSheetsFilterUIPlugin } from '@univerjs/sheets-filter-ui'
+import {
+  SheetsFindReplaceController,
+  UniverSheetsFindReplacePlugin,
+} from '@univerjs/sheets-find-replace'
 import { UniverSheetsFormulaPlugin } from '@univerjs/sheets-formula'
 import { UniverSheetsFormulaUIPlugin } from '@univerjs/sheets-formula-ui'
 import { UniverSheetsNotePlugin } from '@univerjs/sheets-note'
@@ -82,6 +87,7 @@ import * as Y from 'yjs'
 import DesignZhCN from '@univerjs/design/locale/zh-CN'
 import DocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN'
 import DrawingUIZhCN from '@univerjs/drawing-ui/locale/zh-CN'
+import FindReplaceZhCN from '@univerjs/find-replace/locale/zh-CN'
 import SheetsZhCN from '@univerjs/sheets/locale/zh-CN'
 import DataValidationZhCN from '@univerjs/data-validation/locale/zh-CN'
 import SheetsConditionalFormattingUIZhCN from '@univerjs/sheets-conditional-formatting-ui/locale/zh-CN'
@@ -440,6 +446,7 @@ export async function createStandaloneSpreadsheet(
     UIZhCN,
     DocsUIZhCN,
     DrawingUIZhCN,
+    FindReplaceZhCN,
     SheetsZhCN,
     SheetsDrawingUIZhCN,
     DataValidationZhCN,
@@ -574,6 +581,7 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(UniverFormulaEnginePlugin)
     univer.registerPlugin(UniverUIPlugin, { container })
     univer.registerPlugin(UniverVue3AdapterPlugin)
+    univer.registerPlugin(UniverFindReplacePlugin)
     const imageIoOverride = options.imageStorage
       ? createDocumentImageIoOverride(options.imageStorage)
       : undefined
@@ -670,6 +678,7 @@ export async function createStandaloneSpreadsheet(
       },
     })
     univer.registerPlugin(UniverSheetsFilterUIPlugin)
+    univer.registerPlugin(UniverSheetsFindReplacePlugin)
     univer.registerPlugin(UniverSheetsFormulaPlugin)
     univer.registerPlugin(UniverSheetsFormulaUIPlugin)
     univer.registerPlugin(UniverSheetsDataValidationPlugin)
@@ -695,6 +704,9 @@ export async function createStandaloneSpreadsheet(
 
     univerAPI = FUniver.newAPI(univer)
     univerAPI.createWorkbook(workbookData)
+    // The worksheet provider is normally created in the plugin's steady phase.
+    // Resolve it eagerly so find/replace is ready as soon as the editor is shown.
+    univer.__getInjector().get(SheetsFindReplaceController)
 
     const drawingManagerService = univer
       .__getInjector()
