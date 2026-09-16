@@ -66,6 +66,7 @@
   "dependencies": {
     "@lucide/vue": "^1.37.0",
     "@univerjs/core": "0.25.1",
+    "@univerjs/data-validation": "0.25.1",
     "@univerjs/design": "0.25.1",
     "@univerjs/docs": "0.25.1",
     "@univerjs/docs-drawing": "0.25.1",
@@ -76,6 +77,10 @@
     "@univerjs/engine-formula": "0.25.1",
     "@univerjs/engine-render": "0.25.1",
     "@univerjs/sheets": "0.25.1",
+    "@univerjs/sheets-conditional-formatting": "0.25.1",
+    "@univerjs/sheets-conditional-formatting-ui": "0.25.1",
+    "@univerjs/sheets-data-validation": "0.25.1",
+    "@univerjs/sheets-data-validation-ui": "0.25.1",
     "@univerjs/sheets-drawing": "0.25.1",
     "@univerjs/sheets-drawing-ui": "0.25.1",
     "@univerjs/sheets-filter": "0.25.1",

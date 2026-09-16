@@ -8,6 +8,8 @@ const SHEET_DRAWINGS_KEY = 'drawings'
 const SHEET_SHARED_FILTER_KEY = 'sharedFilter'
 const SHEET_NOTES_KEY = 'notes'
 const SHEET_PERMISSION_RULES_KEY = 'permissionRules'
+const SHEET_DATA_VALIDATIONS_KEY = 'dataValidations'
+const SHEET_CONDITIONAL_FORMATS_KEY = 'conditionalFormats'
 const SHARED_FILTER_CRITERIA_KEY = 'criteria'
 const SHARED_FILTER_SCOPE_KEY = 'scope'
 
@@ -38,6 +40,8 @@ function createSharedFilter(): {
 }
 
 export interface InitializedSpreadsheetSheetAdditiveStructures {
+  conditionalFormats: Y.Map<unknown>
+  dataValidations: Y.Map<unknown>
   notes: Y.Map<unknown>
   permissionRules: Y.Map<unknown>
   sharedFilter: Y.Map<unknown>
@@ -50,12 +54,18 @@ export function initializeCurrentSpreadsheetSheetAdditiveStructures(
 ): InitializedSpreadsheetSheetAdditiveStructures {
   const notes = new Y.Map<unknown>()
   const permissionRules = new Y.Map<unknown>()
+  const dataValidations = new Y.Map<unknown>()
+  const conditionalFormats = new Y.Map<unknown>()
   const { criteria, sharedFilter } = createSharedFilter()
   root.set(SHEET_DRAWINGS_KEY, new Y.Map<unknown>())
   root.set(SHEET_NOTES_KEY, notes)
   root.set(SHEET_PERMISSION_RULES_KEY, permissionRules)
+  root.set(SHEET_DATA_VALIDATIONS_KEY, dataValidations)
+  root.set(SHEET_CONDITIONAL_FORMATS_KEY, conditionalFormats)
   root.set(SHEET_SHARED_FILTER_KEY, sharedFilter)
   return {
+    conditionalFormats,
+    dataValidations,
     notes,
     permissionRules,
     sharedFilter,
@@ -79,6 +89,8 @@ export function ensureCurrentSpreadsheetSheetAdditiveStructures(
   ensureMap(root, SHEET_DRAWINGS_KEY)
   ensureMap(root, SHEET_NOTES_KEY)
   ensureMap(root, SHEET_PERMISSION_RULES_KEY)
+  ensureMap(root, SHEET_DATA_VALIDATIONS_KEY)
+  ensureMap(root, SHEET_CONDITIONAL_FORMATS_KEY)
 
   const currentSharedFilter = root.get(SHEET_SHARED_FILTER_KEY)
   const sharedFilter: Y.Map<unknown> =

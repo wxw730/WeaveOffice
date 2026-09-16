@@ -7,6 +7,8 @@ import type { CollaborativeSpreadsheetTestDriver } from '../apps/web/src/feature
 import type { SpreadsheetInitializationPerformanceSnapshot } from '../apps/web/src/features/collaborative-sheet/services/spreadsheet-initialization-performance'
 import type {
   SpreadsheetCollaborationStorageMetrics,
+  SpreadsheetConditionalFormattingSnapshot,
+  SpreadsheetDataValidationSnapshot,
   SpreadsheetNoteSnapshot,
 } from '../apps/web/src/features/collaborative-sheet/services/create-standalone-spreadsheet'
 import type { CollaborativeSpreadsheetNote } from '../packages/shared/src/spreadsheet-note'
@@ -106,6 +108,138 @@ async function setCellValues(
       driver.setCellValues(sheetId, row, column, values)
     },
     { sheetId, row, column, values },
+  )
+}
+
+async function setListDataValidation(
+  page: Page,
+  row: number,
+  column: number,
+  values: string[],
+  multiple = false,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, row, column, values, multiple }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+      driver.setListDataValidation(sheetId, row, column, values, multiple)
+    },
+    { sheetId: INITIAL_SHEET_ID, row, column, values, multiple },
+  )
+}
+
+async function setCheckboxDataValidation(
+  page: Page,
+  row: number,
+  column: number,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, row, column }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+      driver.setCheckboxDataValidation(sheetId, row, column)
+    },
+    { sheetId: INITIAL_SHEET_ID, row, column },
+  )
+}
+
+async function getDataValidation(
+  page: Page,
+  row: number,
+  column: number,
+): Promise<SpreadsheetDataValidationSnapshot | null> {
+  return page.evaluate(
+    ({ sheetId, row, column }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+      return driver.getDataValidation(sheetId, row, column)
+    },
+    { sheetId: INITIAL_SHEET_ID, row, column },
+  )
+}
+
+async function clearDataValidation(
+  page: Page,
+  row: number,
+  column: number,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, row, column }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+      driver.clearDataValidation(sheetId, row, column)
+    },
+    { sheetId: INITIAL_SHEET_ID, row, column },
+  )
+}
+
+async function setNumberConditionalFormatting(
+  page: Page,
+  row: number,
+  column: number,
+  rowCount: number,
+  columnCount: number,
+  threshold: number,
+): Promise<string> {
+  return page.evaluate(
+    ({ sheetId, row, column, rowCount, columnCount, threshold }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+      return driver.setNumberConditionalFormatting(
+        sheetId,
+        row,
+        column,
+        rowCount,
+        columnCount,
+        threshold,
+      )
+    },
+    {
+      sheetId: INITIAL_SHEET_ID,
+      row,
+      column,
+      rowCount,
+      columnCount,
+      threshold,
+    },
+  )
+}
+
+async function getConditionalFormattingRules(
+  page: Page,
+): Promise<SpreadsheetConditionalFormattingSnapshot[]> {
+  return page.evaluate((sheetId) => {
+    const driver = window.__COLLABORATIVE_SHEET_E2E__
+    if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+    return driver.getConditionalFormattingRules(sheetId)
+  }, INITIAL_SHEET_ID)
+}
+
+async function deleteConditionalFormatting(
+  page: Page,
+  cfId: string,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, cfId }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+      driver.deleteConditionalFormatting(sheetId, cfId)
+    },
+    { sheetId: INITIAL_SHEET_ID, cfId },
+  )
+}
+
+async function moveConditionalFormattingToTop(
+  page: Page,
+  cfId: string,
+): Promise<void> {
+  await page.evaluate(
+    ({ sheetId, cfId }) => {
+      const driver = window.__COLLABORATIVE_SHEET_E2E__
+      if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+      driver.moveConditionalFormattingToTop(sheetId, cfId)
+    },
+    { sheetId: INITIAL_SHEET_ID, cfId },
   )
 }
 
@@ -1327,6 +1461,154 @@ test('shared filter synchronizes, recalculates, preserves manual hiding, and sur
     expect(await getCollaborationStateVector(secondPage)).toBe(
       settledStateVector,
     )
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('native data validation synchronizes with stable ranges and survives refresh', async ({
+  browser,
+}) => {
+  const roomId = `data-validation-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await Promise.all([firstPage.goto(documentPath), secondPage.goto(documentPath)])
+    await Promise.all([waitForSpreadsheet(firstPage), waitForSpreadsheet(secondPage)])
+
+    await setListDataValidation(
+      firstPage,
+      5,
+      5,
+      ['待处理', '进行中', '已完成'],
+      true,
+    )
+    await expect.poll(() => getDataValidation(secondPage, 5, 5)).toMatchObject({
+      type: 'listMultiple',
+      formula1: '["待处理","进行中","已完成"]',
+    })
+    await firstPage.keyboard.press('ControlOrMeta+z')
+    await expect.poll(() => getDataValidation(secondPage, 5, 5)).toBeNull()
+    await firstPage.keyboard.press('ControlOrMeta+y')
+    await expect.poll(() => getDataValidation(secondPage, 5, 5)).toMatchObject({
+      type: 'listMultiple',
+    })
+
+    await setCheckboxDataValidation(secondPage, 6, 6)
+    await expect.poll(() => getDataValidation(firstPage, 6, 6)).toMatchObject({
+      type: 'checkbox',
+    })
+
+    await firstPage.evaluate((sheetId) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.insertRows(sheetId, 0, 1)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getDataValidation(secondPage, 6, 5)).toMatchObject({
+      type: 'listMultiple',
+    })
+    await expect.poll(() => getDataValidation(secondPage, 5, 5)).toBeNull()
+
+    await clearDataValidation(secondPage, 6, 5)
+    await expect.poll(() => getDataValidation(firstPage, 6, 5)).toBeNull()
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    await expect.poll(() => getDataValidation(secondPage, 7, 6)).toMatchObject({
+      type: 'checkbox',
+    })
+    const settledStateVector = await getCollaborationStateVector(firstPage)
+    await firstPage.waitForTimeout(300)
+    expect(await getCollaborationStateVector(firstPage)).toBe(settledStateVector)
+    expect(await getCollaborationStateVector(secondPage)).toBe(settledStateVector)
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('native conditional formatting synchronizes with stable ranges and survives refresh', async ({
+  browser,
+}) => {
+  const roomId = `conditional-formatting-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await Promise.all([firstPage.goto(documentPath), secondPage.goto(documentPath)])
+    await Promise.all([waitForSpreadsheet(firstPage), waitForSpreadsheet(secondPage)])
+
+    const cfId = await setNumberConditionalFormatting(firstPage, 5, 4, 2, 1, 100)
+    await expect.poll(() => getConditionalFormattingRules(secondPage)).toEqual([
+      {
+        cfId,
+        priority: 0,
+        ranges: [{ startRow: 5, endRow: 6, startColumn: 4, endColumn: 4 }],
+        subType: 'number',
+        type: 'highlightCell',
+      },
+    ])
+
+    await firstPage.keyboard.press('ControlOrMeta+z')
+    await expect.poll(() => getConditionalFormattingRules(secondPage)).toEqual([])
+    await firstPage.keyboard.press('ControlOrMeta+y')
+    await expect.poll(() => getConditionalFormattingRules(secondPage)).toHaveLength(1)
+
+    const secondCfId = await setNumberConditionalFormatting(
+      secondPage,
+      8,
+      4,
+      1,
+      1,
+      200,
+    )
+    await expect
+      .poll(async () => (await getConditionalFormattingRules(firstPage)).map((rule) => rule.cfId))
+      .toEqual([secondCfId, cfId])
+    await moveConditionalFormattingToTop(firstPage, cfId)
+    await expect
+      .poll(async () => (await getConditionalFormattingRules(secondPage)).map((rule) => rule.cfId))
+      .toEqual([cfId, secondCfId])
+
+    await secondPage.evaluate((sheetId) => {
+      window.__COLLABORATIVE_SHEET_E2E__?.insertRows(sheetId, 0, 1)
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => getConditionalFormattingRules(firstPage)).toMatchObject([
+      {
+        cfId,
+        ranges: [{ startRow: 6, endRow: 7, startColumn: 4, endColumn: 4 }],
+      },
+      {
+        cfId: secondCfId,
+        ranges: [{ startRow: 9, endRow: 9, startColumn: 4, endColumn: 4 }],
+      },
+    ])
+
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    await expect.poll(() => getConditionalFormattingRules(secondPage)).toMatchObject([
+      {
+        cfId,
+        ranges: [{ startRow: 6, endRow: 7, startColumn: 4, endColumn: 4 }],
+      },
+      {
+        cfId: secondCfId,
+        ranges: [{ startRow: 9, endRow: 9, startColumn: 4, endColumn: 4 }],
+      },
+    ])
+
+    await deleteConditionalFormatting(secondPage, cfId)
+    await deleteConditionalFormatting(secondPage, secondCfId)
+    await expect.poll(() => getConditionalFormattingRules(firstPage)).toEqual([])
+    const settledStateVector = await getCollaborationStateVector(firstPage)
+    await firstPage.waitForTimeout(300)
+    expect(await getCollaborationStateVector(firstPage)).toBe(settledStateVector)
+    expect(await getCollaborationStateVector(secondPage)).toBe(settledStateVector)
   } finally {
     await firstContext.close()
     await secondContext.close()

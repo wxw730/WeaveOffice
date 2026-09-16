@@ -18,6 +18,7 @@ import {
   isCollaborativeStyleEqual,
   type CollaborativeSpreadsheetFilterColumn,
   type CollaborativeSpreadsheetFilterRange,
+  type CollaborativeSpreadsheetDataValidationRule,
   type CollaborativeSpreadsheetNote,
   type SpreadsheetInterchangeFeatures,
   type SpreadsheetInterchangeSheetFeatures,
@@ -318,6 +319,7 @@ function populateWorksheetRoot(
 
   const sharedFilter = additiveStructures.sharedFilter
   const notes = additiveStructures.notes
+  const dataValidations = additiveStructures.dataValidations
   if (features?.sharedFilter) {
     const range = features.sharedFilter.range
     const rangeData: CollaborativeSpreadsheetFilterRange | undefined =
@@ -354,6 +356,24 @@ function populateWorksheetRoot(
           cloneValue(entry.note),
         )
       }
+    }
+  }
+
+  for (const rule of features?.dataValidations ?? []) {
+    const ranges = rule.ranges.flatMap((range) => {
+      const startRowId = rowIds[range.startRow]
+      const endRowId = rowIds[range.endRow]
+      const startColumnId = columnIds[range.startColumn]
+      const endColumnId = columnIds[range.endColumn]
+      return startRowId && endRowId && startColumnId && endColumnId
+        ? [{ startRowId, endRowId, startColumnId, endColumnId }]
+        : []
+    })
+    if (ranges.length > 0) {
+      ;(dataValidations as Y.Map<CollaborativeSpreadsheetDataValidationRule>).set(
+        rule.uid,
+        cloneValue({ ...rule, ranges }),
+      )
     }
   }
 

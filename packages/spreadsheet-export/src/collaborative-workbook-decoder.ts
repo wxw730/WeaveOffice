@@ -15,6 +15,7 @@ import {
   CURRENT_COLLABORATION_SCHEMA_VERSION,
   type CollaborativeSpreadsheetFilterColumn,
   type CollaborativeSpreadsheetFilterRange,
+  type CollaborativeSpreadsheetDataValidationRule,
   type CollaborativeSpreadsheetNote,
   type SpreadsheetInterchangeFeatures,
   type SpreadsheetInterchangeImage,
@@ -38,6 +39,7 @@ const SHEET_FREEZE_KEY = 'freeze'
 const SHEET_SHARED_FILTER_KEY = 'sharedFilter'
 const SHEET_NOTES_KEY = 'notes'
 const SHEET_DRAWINGS_KEY = 'drawings'
+const SHEET_DATA_VALIDATIONS_KEY = 'dataValidations'
 const SHARED_FILTER_CRITERIA_KEY = 'criteria'
 const SHARED_FILTER_RANGE_KEY = 'range'
 
@@ -394,6 +396,41 @@ function decodeWorksheetFeatures(
     if (images.length > 0) {
       features.images = images.sort((left, right) =>
         left.drawingId.localeCompare(right.drawingId),
+      )
+    }
+  }
+
+  const dataValidationsValue = root.get(SHEET_DATA_VALIDATIONS_KEY)
+  if (dataValidationsValue instanceof Y.Map) {
+    const rules: NonNullable<
+      SpreadsheetInterchangeSheetFeatures['dataValidations']
+    > = []
+    for (const value of (
+      dataValidationsValue as Y.Map<CollaborativeSpreadsheetDataValidationRule>
+    ).values()) {
+      if (!value || !Array.isArray(value.ranges)) continue
+      const ranges = value.ranges.flatMap((range) => {
+        const startRow = rowIndexes.get(range.startRowId)
+        const endRow = rowIndexes.get(range.endRowId)
+        const startColumn = columnIndexes.get(range.startColumnId)
+        const endColumn = columnIndexes.get(range.endColumnId)
+        return startRow === undefined ||
+          endRow === undefined ||
+          startColumn === undefined ||
+          endColumn === undefined ||
+          startRow > endRow ||
+          startColumn > endColumn
+          ? []
+          : [{ startRow, endRow, startColumn, endColumn }]
+      })
+      if (ranges.length > 0) {
+        const { ranges: _storedRanges, ...rule } = cloneValue(value)
+        rules.push({ ...rule, ranges })
+      }
+    }
+    if (rules.length > 0) {
+      features.dataValidations = rules.sort((left, right) =>
+        left.uid.localeCompare(right.uid),
       )
     }
   }

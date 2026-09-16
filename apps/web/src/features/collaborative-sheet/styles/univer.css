@@ -7,3 +7,5 @@
 @import '@univerjs/sheets-note-ui/lib/index.css';
 @import '@univerjs/sheets-numfmt-ui/lib/index.css';
 @import '@univerjs/sheets-sort-ui/lib/index.css';
+@import '@univerjs/sheets-data-validation-ui/lib/index.css';
+@import '@univerjs/sheets-conditional-formatting-ui/lib/index.css';

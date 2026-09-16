@@ -8,7 +8,12 @@ const INVENTORY_START = '<!-- generated-univer-api-inventory:start -->'
 const INVENTORY_END = '<!-- generated-univer-api-inventory:end -->'
 const PACKAGE_NAMES = [
   'core',
+  'data-validation',
   'sheets',
+  'sheets-data-validation',
+  'sheets-data-validation-ui',
+  'sheets-conditional-formatting',
+  'sheets-conditional-formatting-ui',
   'sheets-ui',
   'sheets-filter',
   'sheets-filter-ui',
@@ -158,7 +163,17 @@ ${INVENTORY_END}`
 const packages = PACKAGE_NAMES.map(inspectPackage)
 const generatedInventory = renderInventory(packages)
 
-if (process.argv.includes('--print')) {
+if (process.argv.includes('--write')) {
+  const document = fs.readFileSync(inventoryPath, 'utf8')
+  const startIndex = document.indexOf(INVENTORY_START)
+  const endIndex = document.indexOf(INVENTORY_END)
+  assert.notEqual(startIndex, -1, `Missing marker: ${INVENTORY_START}`)
+  assert.notEqual(endIndex, -1, `Missing marker: ${INVENTORY_END}`)
+  fs.writeFileSync(
+    inventoryPath,
+    `${document.slice(0, startIndex)}${generatedInventory}${document.slice(endIndex + INVENTORY_END.length)}`,
+  )
+} else if (process.argv.includes('--print')) {
   process.stdout.write(`${generatedInventory}\n`)
 } else {
   const document = fs.readFileSync(inventoryPath, 'utf8')

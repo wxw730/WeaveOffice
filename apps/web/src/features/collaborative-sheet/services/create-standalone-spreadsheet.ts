@@ -37,6 +37,19 @@ import {
 } from '@univerjs/sheets-drawing'
 import { UniverSheetsDrawingUIPlugin } from '@univerjs/sheets-drawing-ui'
 import {
+  AddConditionalRuleMutation,
+  CFNumberOperator,
+  CFRuleType,
+  CFSubRuleType,
+  ConditionalFormattingRuleModel,
+  DeleteConditionalRuleMutation,
+  MoveConditionalRuleMutation,
+  UniverSheetsConditionalFormattingPlugin,
+} from '@univerjs/sheets-conditional-formatting'
+import { UniverSheetsConditionalFormattingUIPlugin } from '@univerjs/sheets-conditional-formatting-ui'
+import { UniverSheetsDataValidationPlugin } from '@univerjs/sheets-data-validation'
+import { UniverSheetsDataValidationUIPlugin } from '@univerjs/sheets-data-validation-ui'
+import {
   SheetsFilterSyncController,
   UniverSheetsFilterPlugin,
 } from '@univerjs/sheets-filter'
@@ -70,6 +83,10 @@ import DesignZhCN from '@univerjs/design/locale/zh-CN'
 import DocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN'
 import DrawingUIZhCN from '@univerjs/drawing-ui/locale/zh-CN'
 import SheetsZhCN from '@univerjs/sheets/locale/zh-CN'
+import DataValidationZhCN from '@univerjs/data-validation/locale/zh-CN'
+import SheetsConditionalFormattingUIZhCN from '@univerjs/sheets-conditional-formatting-ui/locale/zh-CN'
+import SheetsDataValidationZhCN from '@univerjs/sheets-data-validation/locale/zh-CN'
+import SheetsDataValidationUIZhCN from '@univerjs/sheets-data-validation-ui/locale/zh-CN'
 import SheetsDrawingUIZhCN from '@univerjs/sheets-drawing-ui/locale/zh-CN'
 import SheetsFilterZhCN from '@univerjs/sheets-filter/locale/zh-CN'
 import SheetsFilterUIZhCN from '@univerjs/sheets-filter-ui/locale/zh-CN'
@@ -81,6 +98,8 @@ import SheetsUIZhCN from '@univerjs/sheets-ui/locale/zh-CN'
 import UIZhCN from '@univerjs/ui/locale/zh-CN'
 
 import '@univerjs/sheets/facade'
+import '@univerjs/sheets-conditional-formatting/facade'
+import '@univerjs/sheets-data-validation/facade'
 import '@univerjs/sheets-drawing/facade'
 import '@univerjs/sheets-drawing-ui/facade'
 import '@univerjs/sheets-filter/facade'
@@ -94,6 +113,8 @@ import '@univerjs/ui/facade'
 import {
   createUniverAwarenessAdapter,
   createUniverYjsAdapter,
+  createUniverYjsConditionalFormattingAdapter,
+  createUniverYjsDataValidationAdapter,
   createUniverYjsDimensionAdapter,
   createUniverYjsDrawingAdapter,
   createUniverYjsFilterAdapter,
@@ -109,6 +130,8 @@ import {
   createUniverYjsWorksheetAdapter,
   type UniverAwarenessAdapter,
   type UniverYjsAdapter,
+  type UniverYjsConditionalFormattingAdapter,
+  type UniverYjsDataValidationAdapter,
   type UniverYjsDimensionAdapter,
   type UniverYjsDrawingAdapter,
   type UniverYjsFilterAdapter,
@@ -153,6 +176,21 @@ export interface SpreadsheetNoteSnapshot {
   height: number
   id: string
   width: number
+}
+
+export interface SpreadsheetDataValidationSnapshot {
+  type: string
+  operator?: string
+  formula1?: string
+  formula2?: string
+}
+
+export interface SpreadsheetConditionalFormattingSnapshot {
+  cfId: string
+  priority: number
+  ranges: SpreadsheetRangeSnapshot[]
+  subType?: string
+  type: string
 }
 
 export interface StandaloneSpreadsheetTestDriver {
@@ -214,6 +252,14 @@ export interface StandaloneSpreadsheetTestDriver {
     row: number,
     column: number,
   ): CollaborativeSpreadsheetNote | null
+  getDataValidation(
+    sheetId: string,
+    row: number,
+    column: number,
+  ): SpreadsheetDataValidationSnapshot | null
+  getConditionalFormattingRules(
+    sheetId: string,
+  ): SpreadsheetConditionalFormattingSnapshot[]
   getRowCount(sheetId: string): number
   getRowHeight(sheetId: string, row: number): number
   getRowVisible(sheetId: string, row: number): boolean
@@ -300,6 +346,31 @@ export interface StandaloneSpreadsheetTestDriver {
     column: number,
     values: Array<Array<string | number | boolean>>,
   ): void
+  setCheckboxDataValidation(
+    sheetId: string,
+    row: number,
+    column: number,
+    checkedValue?: string,
+    uncheckedValue?: string,
+  ): void
+  setListDataValidation(
+    sheetId: string,
+    row: number,
+    column: number,
+    values: string[],
+    multiple?: boolean,
+  ): void
+  clearDataValidation(sheetId: string, row: number, column: number): void
+  setNumberConditionalFormatting(
+    sheetId: string,
+    row: number,
+    column: number,
+    rowCount: number,
+    columnCount: number,
+    threshold: number,
+  ): string
+  deleteConditionalFormatting(sheetId: string, cfId: string): void
+  moveConditionalFormattingToTop(sheetId: string, cfId: string): void
   setCellWrap(
     sheetId: string,
     row: number,
@@ -371,6 +442,10 @@ export async function createStandaloneSpreadsheet(
     DrawingUIZhCN,
     SheetsZhCN,
     SheetsDrawingUIZhCN,
+    DataValidationZhCN,
+    SheetsDataValidationZhCN,
+    SheetsDataValidationUIZhCN,
+    SheetsConditionalFormattingUIZhCN,
     SheetsFilterZhCN,
     SheetsFilterUIZhCN,
     SheetsUIZhCN,
@@ -414,6 +489,9 @@ export async function createStandaloneSpreadsheet(
 
   let univerAPI: FUniver | null = null
   let adapter: UniverYjsAdapter | null = null
+  let conditionalFormattingAdapter: UniverYjsConditionalFormattingAdapter | null =
+    null
+  let dataValidationAdapter: UniverYjsDataValidationAdapter | null = null
   let dimensionAdapter: UniverYjsDimensionAdapter | null = null
   let drawingAdapter: UniverYjsDrawingAdapter | null = null
   let filterAdapter: UniverYjsFilterAdapter | null = null
@@ -594,6 +672,10 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(UniverSheetsFilterUIPlugin)
     univer.registerPlugin(UniverSheetsFormulaPlugin)
     univer.registerPlugin(UniverSheetsFormulaUIPlugin)
+    univer.registerPlugin(UniverSheetsDataValidationPlugin)
+    univer.registerPlugin(UniverSheetsDataValidationUIPlugin)
+    univer.registerPlugin(UniverSheetsConditionalFormattingPlugin)
+    univer.registerPlugin(UniverSheetsConditionalFormattingUIPlugin)
     univer.registerPlugin(UniverSheetsNotePlugin)
     univer.registerPlugin(UniverSheetsNoteUIPlugin)
     univer.registerPlugin(UniverSheetsNumfmtPlugin)
@@ -650,6 +732,19 @@ export async function createStandaloneSpreadsheet(
         univerAPI,
         workbookId: workbookData.id,
       })
+      dataValidationAdapter = createUniverYjsDataValidationAdapter({
+        collaborativeWorkbook: options.collaborativeWorkbook,
+        remoteApplyGuard,
+        univerAPI,
+        workbookId: workbookData.id,
+      })
+      conditionalFormattingAdapter =
+        createUniverYjsConditionalFormattingAdapter({
+          collaborativeWorkbook: options.collaborativeWorkbook,
+          remoteApplyGuard,
+          univerAPI,
+          workbookId: workbookData.id,
+        })
       drawingAdapter = createUniverYjsDrawingAdapter({
         collaborativeWorkbook: options.collaborativeWorkbook,
         drawingService: sheetDrawingService,
@@ -712,6 +807,8 @@ export async function createStandaloneSpreadsheet(
             worksheetAdapter.getTransactionOrigin(),
             adapter.getTransactionOrigin(),
             dimensionAdapter.getTransactionOrigin(),
+            dataValidationAdapter.getTransactionOrigin(),
+            conditionalFormattingAdapter.getTransactionOrigin(),
             drawingAdapter.getTransactionOrigin(),
             visibilityAdapter.getTransactionOrigin(),
             structureAdapter.getTransactionOrigin(),
@@ -757,6 +854,8 @@ export async function createStandaloneSpreadsheet(
     structureAdapter?.dispose()
     visibilityAdapter?.dispose()
     dimensionAdapter?.dispose()
+    dataValidationAdapter?.dispose()
+    conditionalFormattingAdapter?.dispose()
     drawingAdapter?.dispose()
     adapter?.dispose()
     worksheetAdapter?.dispose()
@@ -833,6 +932,34 @@ export async function createStandaloneSpreadsheet(
         ?.getSheet(sheetId)
         ?.getCell(row, column)?.f
       return typeof formula === 'string' ? formula : ''
+    },
+    getDataValidation(sheetId, row, column) {
+      const validation = getSheet(sheetId)
+        .getRange(row, column)
+        .getDataValidation()
+      if (!validation) return null
+      const [operator, formula1, formula2] = validation.getCriteriaValues()
+      return {
+        type: validation.getCriteriaType(),
+        ...(operator ? { operator } : {}),
+        ...(formula1 ? { formula1 } : {}),
+        ...(formula2 ? { formula2 } : {}),
+      }
+    },
+    getConditionalFormattingRules(sheetId) {
+      const rules = getSheet(sheetId)
+        .getInject()
+        .get(ConditionalFormattingRuleModel)
+        .getSubunitRules(workbookData.id, sheetId) ?? []
+      return rules.map((rule, priority) => ({
+        cfId: rule.cfId,
+        priority,
+        ranges: structuredClone(rule.ranges),
+        type: rule.rule.type,
+        ...('subType' in rule.rule && typeof rule.rule.subType === 'string'
+          ? { subType: rule.rule.subType }
+          : {}),
+      }))
     },
     getCollaborationStateVector() {
       const document = options.collaborativeWorkbook?.document
@@ -1232,6 +1359,108 @@ export async function createStandaloneSpreadsheet(
         .getRange(row, column, values.length, columnCount)
         .setValues(values)
     },
+    setCheckboxDataValidation(
+      sheetId,
+      row,
+      column,
+      checkedValue,
+      uncheckedValue,
+    ) {
+      if (!univerAPI) throw new Error('Spreadsheet API is unavailable.')
+      getSheet(sheetId)
+        .getRange(row, column)
+        .setDataValidation(
+          univerAPI
+            .newDataValidation()
+            .requireCheckbox(checkedValue, uncheckedValue)
+            .build(),
+        )
+    },
+    setListDataValidation(sheetId, row, column, values, multiple = false) {
+      if (!univerAPI) throw new Error('Spreadsheet API is unavailable.')
+      getSheet(sheetId)
+        .getRange(row, column)
+        .setDataValidation(
+          univerAPI
+            .newDataValidation()
+            .requireValueInList(values, multiple, true)
+            .build(),
+        )
+    },
+    clearDataValidation(sheetId, row, column) {
+      getSheet(sheetId).getRange(row, column).setDataValidation(null)
+    },
+    setNumberConditionalFormatting(
+      sheetId,
+      row,
+      column,
+      rowCount,
+      columnCount,
+      threshold,
+    ) {
+      const cfId = `test-cf-${createUuidV4()}`
+      const result = getSheet(sheetId)
+        .getInject()
+        .get(ICommandService)
+        .syncExecuteCommand(AddConditionalRuleMutation.id, {
+          unitId: workbookData.id,
+          subUnitId: sheetId,
+          rule: {
+            cfId,
+            ranges: [
+              {
+                startRow: row,
+                endRow: row + rowCount - 1,
+                startColumn: column,
+                endColumn: column + columnCount - 1,
+              },
+            ],
+            stopIfTrue: false,
+            rule: {
+              type: CFRuleType.highlightCell,
+              subType: CFSubRuleType.number,
+              operator: CFNumberOperator.greaterThan,
+              value: threshold,
+              style: {
+                bg: { rgb: '#FDE2E2' },
+                cl: { rgb: '#C45656' },
+              },
+            },
+          },
+        })
+      if (!result) throw new Error('Creating conditional formatting failed.')
+      return cfId
+    },
+    deleteConditionalFormatting(sheetId, cfId) {
+      const result = getSheet(sheetId)
+        .getInject()
+        .get(ICommandService)
+        .syncExecuteCommand(DeleteConditionalRuleMutation.id, {
+          unitId: workbookData.id,
+          subUnitId: sheetId,
+          cfId,
+        })
+      if (!result) throw new Error('Deleting conditional formatting failed.')
+    },
+    moveConditionalFormattingToTop(sheetId, cfId) {
+      const worksheet = getSheet(sheetId)
+      const rules = worksheet
+        .getInject()
+        .get(ConditionalFormattingRuleModel)
+        .getSubunitRules(workbookData.id, sheetId) ?? []
+      const firstRule = rules[0]
+      if (!firstRule || firstRule.cfId === cfId) return
+      const result = worksheet
+        .getInject()
+        .get(ICommandService)
+        .syncExecuteCommand(MoveConditionalRuleMutation.id, {
+          unitId: workbookData.id,
+          subUnitId: sheetId,
+          start: { id: cfId, type: 'self' },
+          end: { id: firstRule.cfId, type: 'before' },
+        })
+      if (!result) throw new Error('Reordering conditional formatting failed.')
+    },
     setCellWrap(sheetId, row, column, enabled) {
       getSheet(sheetId).getRange(row, column).setWrap(enabled)
     },
@@ -1311,7 +1540,11 @@ export async function createStandaloneSpreadsheet(
         drawingAdapter?.dispose()
         drawingAdapter = null
         dimensionAdapter?.dispose()
+        dataValidationAdapter?.dispose()
+        conditionalFormattingAdapter?.dispose()
         dimensionAdapter = null
+        dataValidationAdapter = null
+        conditionalFormattingAdapter = null
         adapter?.dispose()
         worksheetAdapter?.dispose()
         worksheetAdapter = null

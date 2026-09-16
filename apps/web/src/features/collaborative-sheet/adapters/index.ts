@@ -4,6 +4,16 @@ export {
   type UniverYjsAdapterOptions,
 } from './univer-yjs-adapter'
 export {
+  createUniverYjsDataValidationAdapter,
+  UniverYjsDataValidationAdapter,
+  type UniverYjsDataValidationAdapterOptions,
+} from './univer-yjs-data-validation-adapter'
+export {
+  createUniverYjsConditionalFormattingAdapter,
+  UniverYjsConditionalFormattingAdapter,
+  type UniverYjsConditionalFormattingAdapterOptions,
+} from './univer-yjs-conditional-formatting-adapter'
+export {
   createUniverYjsDimensionAdapter,
   UniverYjsDimensionAdapter,
   type UniverYjsDimensionAdapterOptions,

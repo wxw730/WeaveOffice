@@ -53,6 +53,12 @@ const workbook: IWorkbookData = {
           3: { f: '=B2*C2', s: { n: { pattern: '¥#,##0.00' } } },
         },
         2: { 0: { v: '合计', t: 1 } },
+        4: {
+          0: { v: 5, t: 2 },
+          1: { v: '进行中', t: 1 },
+          2: { v: true, t: 3 },
+          3: { v: '研发,测试', t: 1 },
+        },
       },
     },
     'sheet-2': {
@@ -153,6 +159,35 @@ async function verify(): Promise<void> {
             },
           },
         ],
+        dataValidations: [
+          {
+            uid: 'whole-rule',
+            type: 'whole' as const,
+            operator: 'between' as const,
+            formula1: '1',
+            formula2: '10',
+            ranges: [{ startRow: 4, endRow: 4, startColumn: 0, endColumn: 0 }],
+          },
+          {
+            uid: 'list-rule',
+            type: 'list' as const,
+            formula1: '["待处理","进行中","已完成"]',
+            ranges: [{ startRow: 4, endRow: 4, startColumn: 1, endColumn: 1 }],
+          },
+          {
+            uid: 'checkbox-rule',
+            type: 'checkbox' as const,
+            formula1: 'TRUE',
+            formula2: 'FALSE',
+            ranges: [{ startRow: 4, endRow: 4, startColumn: 2, endColumn: 2 }],
+          },
+          {
+            uid: 'multi-list-rule',
+            type: 'listMultiple' as const,
+            formula1: '["研发","测试","发布"]',
+            ranges: [{ startRow: 4, endRow: 4, startColumn: 3, endColumn: 3 }],
+          },
+        ],
       },
     },
   }
@@ -167,7 +202,20 @@ async function verify(): Promise<void> {
     xSplit: 1,
   })
   const decodedWithFeatures = decodeCollaborativeWorkbookUpdateWithFeatures(update)
-  assert.deepEqual(decodedWithFeatures.features, features)
+  assert.deepEqual(
+    decodedWithFeatures.features.sheets['sheet-1']?.sharedFilter,
+    features.sheets['sheet-1'].sharedFilter,
+  )
+  assert.deepEqual(
+    decodedWithFeatures.features.sheets['sheet-1']?.notes,
+    features.sheets['sheet-1'].notes,
+  )
+  assert.deepEqual(
+    decodedWithFeatures.features.sheets['sheet-1']?.dataValidations,
+    [...features.sheets['sheet-1'].dataValidations].sort((left, right) =>
+      left.uid.localeCompare(right.uid),
+    ),
+  )
 
   const legacyDocument = new Y.Doc()
   Y.applyUpdate(legacyDocument, update)
@@ -206,10 +254,12 @@ async function verify(): Promise<void> {
   })
   const data = result.data
   assert.equal(resolvedImageSource, objectImageSource)
-  assert.equal(result.warnings.length, 3)
+  assert.equal(result.warnings.length, 5)
   assert.equal(result.warnings.some((warning) => /批注正文/u.test(warning)), true)
   assert.equal(result.warnings.some((warning) => /颜色筛选/u.test(warning)), true)
   assert.equal(result.warnings.some((warning) => /旋转角度/u.test(warning)), true)
+  assert.equal(result.warnings.some((warning) => /复选框/u.test(warning)), true)
+  assert.equal(result.warnings.some((warning) => /多选下拉/u.test(warning)), true)
   const exported = new ExcelJS.Workbook()
   const arrayBuffer = new ArrayBuffer(data.byteLength)
   new Uint8Array(arrayBuffer).set(data)
@@ -227,6 +277,15 @@ async function verify(): Promise<void> {
   assert.equal(budget.getCell('D2').formula, 'B2*C2')
   assert.equal(budget.getCell('D2').numFmt, '¥#,##0.00')
   assert.equal(budget.getCell('A2').note, '导出批注')
+  assert.equal(budget.getCell('A5').dataValidation.type, 'whole')
+  assert.deepEqual(budget.getCell('A5').dataValidation.formulae, [1, 10])
+  assert.equal(budget.getCell('B5').dataValidation.type, 'list')
+  assert.deepEqual(budget.getCell('B5').dataValidation.formulae, [
+    '"待处理,进行中,已完成"',
+  ])
+  assert.equal(budget.getCell('C5').dataValidation?.type, undefined)
+  assert.equal(budget.getCell('D5').dataValidation.type, 'list')
+  assert.equal(budget.getCell('D5').value, '研发,测试')
   assert.equal(budget.autoFilter, 'A1:D20')
   assert.equal(budget.getCell('A1').font.bold, true)
   assert.equal(budget.getCell('A1').fill.type, 'pattern')

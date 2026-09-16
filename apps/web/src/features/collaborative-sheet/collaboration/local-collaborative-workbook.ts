@@ -16,6 +16,8 @@ import {
   initializeCurrentSpreadsheetSheetAdditiveStructures,
   isCollaborativeCellDataLogicallyEmpty,
   isCollaborativeSpreadsheetPermissionRule,
+  isSpreadsheetConditionalFormattingRuleType,
+  isSpreadsheetDataValidationType,
   isCollaborativeStyleEqual,
 } from '@weaveoffice/shared'
 
@@ -39,6 +41,8 @@ import type {
   CollaborativeRowData,
   CollaborativeSpreadsheetFilterColumn,
   CollaborativeSpreadsheetFilterRange,
+  CollaborativeSpreadsheetDataValidationRule,
+  CollaborativeSpreadsheetConditionalFormattingRule,
   CollaborativeSpreadsheetNote,
   CollaborativeSpreadsheetPermissionRule,
   SpreadsheetPermissionSubject,
@@ -67,6 +71,8 @@ const SHEET_DRAWINGS_KEY = 'drawings'
 const SHEET_SHARED_FILTER_KEY = 'sharedFilter'
 const SHEET_NOTES_KEY = 'notes'
 const SHEET_PERMISSION_RULES_KEY = 'permissionRules'
+const SHEET_DATA_VALIDATIONS_KEY = 'dataValidations'
+const SHEET_CONDITIONAL_FORMATS_KEY = 'conditionalFormats'
 const SHARED_FILTER_CRITERIA_KEY = 'criteria'
 const SHARED_FILTER_RANGE_KEY = 'range'
 const SHARED_FILTER_SCOPE_KEY = 'scope'
@@ -310,6 +316,8 @@ export class LocalCollaborativeSheet {
   readonly sharedFilterCriteria: Y.Map<CollaborativeSpreadsheetFilterColumn>
   readonly notes: Y.Map<CollaborativeSpreadsheetNote>
   readonly permissionRules: Y.Map<Y.Map<unknown>>
+  readonly dataValidations: Y.Map<CollaborativeSpreadsheetDataValidationRule>
+  readonly conditionalFormats: Y.Map<CollaborativeSpreadsheetConditionalFormattingRule>
 
   constructor(
     private readonly document: Y.Doc,
@@ -333,6 +341,162 @@ export class LocalCollaborativeSheet {
     )
     this.notes = getRequiredMap(root, SHEET_NOTES_KEY)
     this.permissionRules = getRequiredMap(root, SHEET_PERMISSION_RULES_KEY)
+    this.dataValidations = getRequiredMap(root, SHEET_DATA_VALIDATIONS_KEY)
+    this.conditionalFormats = getRequiredMap(
+      root,
+      SHEET_CONDITIONAL_FORMATS_KEY,
+    )
+  }
+
+  getConditionalFormattingRules(): Array<
+    Omit<CollaborativeSpreadsheetConditionalFormattingRule, 'ranges'> & {
+      ranges: IRange[]
+    }
+  > {
+    return Array.from(this.conditionalFormats.values())
+      .flatMap((storedRule) => {
+        if (
+          !storedRule ||
+          typeof storedRule.cfId !== 'string' ||
+          !storedRule.cfId ||
+          !Number.isSafeInteger(storedRule.priority) ||
+          storedRule.priority < 0 ||
+          typeof storedRule.stopIfTrue !== 'boolean' ||
+          !storedRule.rule ||
+          !isSpreadsheetConditionalFormattingRuleType(storedRule.rule.type) ||
+          !Array.isArray(storedRule.ranges)
+        ) {
+          return []
+        }
+
+        const ranges = storedRule.ranges.flatMap((range) => {
+          const startRow = this.getRowIndex(range.startRowId)
+          const endRow = this.getRowIndex(range.endRowId)
+          const startColumn = this.getColumnIndex(range.startColumnId)
+          const endColumn = this.getColumnIndex(range.endColumnId)
+          return startRow === undefined ||
+            endRow === undefined ||
+            startColumn === undefined ||
+            endColumn === undefined ||
+            startRow > endRow ||
+            startColumn > endColumn
+            ? []
+            : [{
+                startRow,
+                endRow,
+                startColumn,
+                endColumn,
+                ...(range.rangeType === undefined
+                  ? {}
+                  : { rangeType: range.rangeType }),
+              }]
+        })
+
+        if (ranges.length === 0) return []
+        const { ranges: _storedRanges, ...rule } = cloneValue(storedRule)
+        return [{ ...rule, ranges }]
+      })
+      .sort(
+        (left, right) =>
+          left.priority - right.priority || left.cfId.localeCompare(right.cfId),
+      )
+  }
+
+  setConditionalFormattingRule(
+    rule: Omit<CollaborativeSpreadsheetConditionalFormattingRule, 'ranges'> & {
+      ranges: readonly IRange[]
+    },
+  ): void {
+    if (
+      !rule.cfId ||
+      !Number.isSafeInteger(rule.priority) ||
+      rule.priority < 0 ||
+      !isSpreadsheetConditionalFormattingRuleType(rule.rule.type)
+    ) {
+      throw new TypeError(
+        'Unsupported collaborative conditional formatting rule.',
+      )
+    }
+
+    const ranges = rule.ranges.map((range) => ({
+      startRowId: this.getRequiredRowId(range.startRow),
+      endRowId: this.getRequiredRowId(range.endRow),
+      startColumnId: this.getRequiredColumnId(range.startColumn),
+      endColumnId: this.getRequiredColumnId(range.endColumn),
+      ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }),
+    }))
+    this.conditionalFormats.set(rule.cfId, cloneValue({ ...rule, ranges }))
+  }
+
+  deleteConditionalFormattingRule(ruleId: string): void {
+    this.conditionalFormats.delete(ruleId)
+  }
+
+  getDataValidationRules(): Array<
+    Omit<CollaborativeSpreadsheetDataValidationRule, 'ranges'> & {
+      ranges: IRange[]
+    }
+  > {
+    return Array.from(this.dataValidations.values()).flatMap((storedRule) => {
+      if (
+        !storedRule ||
+        typeof storedRule.uid !== 'string' ||
+        !isSpreadsheetDataValidationType(storedRule.type) ||
+        !Array.isArray(storedRule.ranges)
+      ) {
+        return []
+      }
+
+      const ranges = storedRule.ranges.flatMap((range) => {
+        const startRow = this.getRowIndex(range.startRowId)
+        const endRow = this.getRowIndex(range.endRowId)
+        const startColumn = this.getColumnIndex(range.startColumnId)
+        const endColumn = this.getColumnIndex(range.endColumnId)
+        return startRow === undefined ||
+          endRow === undefined ||
+          startColumn === undefined ||
+          endColumn === undefined ||
+          startRow > endRow ||
+          startColumn > endColumn
+          ? []
+          : [{
+              startRow,
+              endRow,
+              startColumn,
+              endColumn,
+              ...(range.rangeType === undefined
+                ? {}
+                : { rangeType: range.rangeType }),
+            }]
+      })
+
+      if (ranges.length === 0) return []
+      const { ranges: _storedRanges, ...rule } = cloneValue(storedRule)
+      return [{ ...rule, ranges }]
+    })
+  }
+
+  setDataValidationRule(
+    rule: Omit<CollaborativeSpreadsheetDataValidationRule, 'ranges'> & {
+      ranges: readonly IRange[]
+    },
+  ): void {
+    if (!rule.uid || !isSpreadsheetDataValidationType(rule.type)) {
+      throw new TypeError('Unsupported collaborative data validation rule.')
+    }
+
+    const ranges = rule.ranges.map((range) => ({
+      startRowId: this.getRequiredRowId(range.startRow),
+      endRowId: this.getRequiredRowId(range.endRow),
+      startColumnId: this.getRequiredColumnId(range.startColumn),
+      endColumnId: this.getRequiredColumnId(range.endColumn),
+      ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }),
+    }))
+    this.dataValidations.set(rule.uid, cloneValue({ ...rule, ranges }))
+  }
+
+  deleteDataValidationRule(ruleId: string): void {
+    this.dataValidations.delete(ruleId)
   }
 
   getPermissionRule(
@@ -1025,6 +1189,8 @@ export class LocalCollaborativeSheet {
 
     this.deleteCells((rowId) => removedRowIds.has(rowId))
     this.deleteNotes((rowId) => removedRowIds.has(rowId))
+    this.reanchorConditionalFormatsAfterDimensionRemoval(true, removedRowIds)
+    this.reanchorDataValidationsAfterDimensionRemoval(true, removedRowIds)
     this.reanchorPermissionRulesAfterDimensionRemoval(true, removedRowIds)
     for (const rowId of rowIds) {
       this.rows.delete(rowId)
@@ -1067,6 +1233,11 @@ export class LocalCollaborativeSheet {
 
     this.deleteCells((_, columnId) => removedColumnIds.has(columnId))
     this.deleteNotes((_, columnId) => removedColumnIds.has(columnId))
+    this.reanchorConditionalFormatsAfterDimensionRemoval(
+      false,
+      removedColumnIds,
+    )
+    this.reanchorDataValidationsAfterDimensionRemoval(false, removedColumnIds)
     this.reanchorPermissionRulesAfterDimensionRemoval(
       false,
       removedColumnIds,
@@ -1247,6 +1418,68 @@ export class LocalCollaborativeSheet {
       } else {
         storedRule.set('ranges', nextRanges)
       }
+    }
+  }
+
+  private reanchorDataValidationsAfterDimensionRemoval(
+    isRow: boolean,
+    removedIds: ReadonlySet<string>,
+  ): void {
+    const order = (isRow ? this.rowOrder : this.columnOrder).toArray()
+    const startKey = isRow ? 'startRowId' : 'startColumnId'
+    const endKey = isRow ? 'endRowId' : 'endColumnId'
+
+    for (const [ruleId, rule] of [...this.dataValidations.entries()]) {
+      if (!Array.isArray(rule.ranges)) {
+        this.dataValidations.delete(ruleId)
+        continue
+      }
+      const ranges = rule.ranges.flatMap((range) => {
+        const start = order.indexOf(range[startKey])
+        const end = order.indexOf(range[endKey])
+        if (start < 0 || end < start) return []
+        const remaining = order
+          .slice(start, end + 1)
+          .filter((id) => !removedIds.has(id))
+        const nextStart = remaining[0]
+        const nextEnd = remaining.at(-1)
+        return nextStart && nextEnd
+          ? [{ ...range, [startKey]: nextStart, [endKey]: nextEnd }]
+          : []
+      })
+      if (ranges.length === 0) this.dataValidations.delete(ruleId)
+      else this.dataValidations.set(ruleId, cloneValue({ ...rule, ranges }))
+    }
+  }
+
+  private reanchorConditionalFormatsAfterDimensionRemoval(
+    isRow: boolean,
+    removedIds: ReadonlySet<string>,
+  ): void {
+    const order = (isRow ? this.rowOrder : this.columnOrder).toArray()
+    const startKey = isRow ? 'startRowId' : 'startColumnId'
+    const endKey = isRow ? 'endRowId' : 'endColumnId'
+
+    for (const [ruleId, rule] of [...this.conditionalFormats.entries()]) {
+      if (!Array.isArray(rule.ranges)) {
+        this.conditionalFormats.delete(ruleId)
+        continue
+      }
+      const ranges = rule.ranges.flatMap((range) => {
+        const start = order.indexOf(range[startKey])
+        const end = order.indexOf(range[endKey])
+        if (start < 0 || end < start) return []
+        const remaining = order
+          .slice(start, end + 1)
+          .filter((id) => !removedIds.has(id))
+        const nextStart = remaining[0]
+        const nextEnd = remaining.at(-1)
+        return nextStart && nextEnd
+          ? [{ ...range, [startKey]: nextStart, [endKey]: nextEnd }]
+          : []
+      })
+      if (ranges.length === 0) this.conditionalFormats.delete(ruleId)
+      else this.conditionalFormats.set(ruleId, cloneValue({ ...rule, ranges }))
     }
   }
 }

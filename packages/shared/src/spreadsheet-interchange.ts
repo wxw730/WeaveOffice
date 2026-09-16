@@ -1,5 +1,9 @@
 import type { CollaborativeSpreadsheetFilterColumn } from './spreadsheet-filter.js'
 import type { CollaborativeSpreadsheetNote } from './spreadsheet-note.js'
+import type {
+  SpreadsheetDataValidationOptions,
+  SpreadsheetDataValidationType,
+} from './spreadsheet-data-validation.js'
 
 /** Coordinate-based data used only at spreadsheet file import/export boundaries. */
 export interface SpreadsheetInterchangeRange {
@@ -25,6 +29,13 @@ export interface SpreadsheetInterchangeNote {
   note: CollaborativeSpreadsheetNote
 }
 
+export interface SpreadsheetInterchangeDataValidationRule
+  extends SpreadsheetDataValidationOptions {
+  uid: string
+  type: SpreadsheetDataValidationType
+  ranges: SpreadsheetInterchangeRange[]
+}
+
 export interface SpreadsheetInterchangeImageAnchor {
   row: number
   column: number
@@ -42,6 +53,7 @@ export interface SpreadsheetInterchangeImage {
 }
 
 export interface SpreadsheetInterchangeSheetFeatures {
+  dataValidations?: SpreadsheetInterchangeDataValidationRule[]
   sharedFilter?: SpreadsheetInterchangeSharedFilter
   notes?: SpreadsheetInterchangeNote[]
   images?: SpreadsheetInterchangeImage[]

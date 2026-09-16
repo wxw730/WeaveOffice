@@ -280,6 +280,168 @@ function verifyLogicalEmptyCellNormalization(): void {
   peerWorkbook.destroy()
 }
 
+function verifyCollaborativeDataValidationsAndMigration(): void {
+  const sourceDocument = new Y.Doc()
+  const sourceWorkbook = createLocalCollaborativeWorkbook(
+    initialWorkbook,
+    sourceDocument,
+  )
+  const sourceSheet = sourceWorkbook.getSheet('sheet-1')
+  assert(sourceSheet)
+  sourceDocument.transact(() => {
+    sourceSheet.setDataValidationRule({
+      uid: 'validation-list',
+      type: 'listMultiple',
+      formula1: '["研发","测试","发布"]',
+      showDropDown: true,
+      ranges: [{ startRow: 1, endRow: 2, startColumn: 1, endColumn: 1 }],
+    })
+    sourceSheet.setDataValidationRule({
+      uid: 'validation-checkbox',
+      type: 'checkbox',
+      formula1: 'TRUE',
+      formula2: 'FALSE',
+      ranges: [{ startRow: 0, endRow: 0, startColumn: 2, endColumn: 2 }],
+    })
+  }, 'verify-data-validation-create')
+
+  const peerDocument = new Y.Doc()
+  Y.applyUpdate(peerDocument, Y.encodeStateAsUpdate(sourceDocument))
+  const peerWorkbook = createLocalCollaborativeWorkbook(undefined, peerDocument)
+  const peerSheet = peerWorkbook.getSheet('sheet-1')
+  assert(peerSheet)
+  assert.deepEqual(peerSheet.getDataValidationRules(), sourceSheet.getDataValidationRules())
+
+  sourceDocument.transact(() => {
+    sourceSheet.insertRows(0, 1)
+  }, 'verify-data-validation-row-insert')
+  const peerVector = Y.encodeStateVector(peerDocument)
+  Y.applyUpdate(peerDocument, Y.encodeStateAsUpdate(sourceDocument, peerVector))
+  assert.deepEqual(
+    peerSheet.getDataValidationRules().find((rule) => rule.uid === 'validation-list')?.ranges,
+    [{ startRow: 2, endRow: 3, startColumn: 1, endColumn: 1 }],
+  )
+
+  sourceDocument.transact(() => {
+    sourceSheet.removeColumns(2, 1)
+  }, 'verify-data-validation-column-delete')
+  Y.applyUpdate(peerDocument, Y.encodeStateAsUpdate(sourceDocument, Y.encodeStateVector(peerDocument)))
+  assert.equal(sourceSheet.getDataValidationRules().some((rule) => rule.uid === 'validation-checkbox'), false)
+  assert.equal(peerSheet.getDataValidationRules().some((rule) => rule.uid === 'validation-checkbox'), false)
+
+  sourceWorkbook.collaborationMeta.set('schemaVersion', 10)
+  sourceSheet.root.delete('dataValidations')
+  const migratedWorkbook = createLocalCollaborativeWorkbook(undefined, sourceDocument)
+  assert.equal(migratedWorkbook.getSchemaVersion(), CURRENT_COLLABORATION_SCHEMA_VERSION)
+  assert.equal(migratedWorkbook.getSheet('sheet-1')?.dataValidations.size, 0)
+
+  migratedWorkbook.destroy()
+  peerWorkbook.destroy()
+}
+
+function verifyCollaborativeConditionalFormattingAndMigration(): void {
+  const sourceDocument = new Y.Doc()
+  const sourceWorkbook = createLocalCollaborativeWorkbook(
+    initialWorkbook,
+    sourceDocument,
+  )
+  const sourceSheet = sourceWorkbook.getSheet('sheet-1')
+  assert(sourceSheet)
+  sourceDocument.transact(() => {
+    sourceSheet.setConditionalFormattingRule({
+      cfId: 'conditional-number',
+      priority: 0,
+      ranges: [{ startRow: 1, endRow: 2, startColumn: 1, endColumn: 1 }],
+      rule: {
+        type: 'highlightCell',
+        subType: 'number',
+        operator: 'greaterThan',
+        value: 100,
+        style: {
+          bg: { rgb: '#FDE2E2' },
+          cl: { rgb: '#C45656' },
+        },
+      },
+      stopIfTrue: false,
+    })
+    sourceSheet.setConditionalFormattingRule({
+      cfId: 'conditional-scale',
+      priority: 1,
+      ranges: [{ startRow: 0, endRow: 2, startColumn: 2, endColumn: 2 }],
+      rule: {
+        type: 'colorScale',
+        config: [
+          { index: 0, color: '#FFFFFF', value: { type: 'min' } },
+          { index: 1, color: '#409EFF', value: { type: 'max' } },
+        ],
+      },
+      stopIfTrue: false,
+    })
+  }, 'verify-conditional-formatting-create')
+
+  const peerDocument = new Y.Doc()
+  Y.applyUpdate(peerDocument, Y.encodeStateAsUpdate(sourceDocument))
+  const peerWorkbook = createLocalCollaborativeWorkbook(undefined, peerDocument)
+  const peerSheet = peerWorkbook.getSheet('sheet-1')
+  assert(peerSheet)
+  assert.deepEqual(
+    peerSheet.getConditionalFormattingRules(),
+    sourceSheet.getConditionalFormattingRules(),
+  )
+
+  sourceDocument.transact(() => {
+    sourceSheet.insertRows(0, 1)
+  }, 'verify-conditional-formatting-row-insert')
+  Y.applyUpdate(
+    peerDocument,
+    Y.encodeStateAsUpdate(sourceDocument, Y.encodeStateVector(peerDocument)),
+  )
+  assert.deepEqual(
+    peerSheet
+      .getConditionalFormattingRules()
+      .find((rule) => rule.cfId === 'conditional-number')?.ranges,
+    [{ startRow: 2, endRow: 3, startColumn: 1, endColumn: 1 }],
+  )
+
+  sourceDocument.transact(() => {
+    sourceSheet.removeColumns(2, 1)
+  }, 'verify-conditional-formatting-column-delete')
+  Y.applyUpdate(
+    peerDocument,
+    Y.encodeStateAsUpdate(sourceDocument, Y.encodeStateVector(peerDocument)),
+  )
+  assert.equal(
+    sourceSheet
+      .getConditionalFormattingRules()
+      .some((rule) => rule.cfId === 'conditional-scale'),
+    false,
+  )
+  assert.equal(
+    peerSheet
+      .getConditionalFormattingRules()
+      .some((rule) => rule.cfId === 'conditional-scale'),
+    false,
+  )
+
+  sourceWorkbook.collaborationMeta.set('schemaVersion', 11)
+  sourceSheet.root.delete('conditionalFormats')
+  const migratedWorkbook = createLocalCollaborativeWorkbook(
+    undefined,
+    sourceDocument,
+  )
+  assert.equal(
+    migratedWorkbook.getSchemaVersion(),
+    CURRENT_COLLABORATION_SCHEMA_VERSION,
+  )
+  assert.equal(
+    migratedWorkbook.getSheet('sheet-1')?.conditionalFormats.size,
+    0,
+  )
+
+  migratedWorkbook.destroy()
+  peerWorkbook.destroy()
+}
+
 function verifyRepeatedStyleCompression(): void {
   const rowCount = 20
   const columnCount = 20
@@ -605,6 +767,9 @@ function verifyCurrentSchemaInvariantRepair(): void {
     root.delete('freeze')
     root.delete('drawings')
     root.delete('notes')
+    root.delete('permissionRules')
+    root.delete('dataValidations')
+    root.delete('conditionalFormats')
     sharedFilter.delete('criteria')
     sharedFilter.set('scope', 'invalid-stale-value')
   }, 'simulate-interrupted-v8-migration')
@@ -633,6 +798,9 @@ function verifyCurrentSchemaInvariantRepair(): void {
   assert.equal(repairedSheet.freeze.size, 0)
   assert.equal(repairedSheet.drawings.size, 0)
   assert.equal(repairedSheet.notes.size, 0)
+  assert.equal(repairedSheet.permissionRules.size, 0)
+  assert.equal(repairedSheet.dataValidations.size, 0)
+  assert.equal(repairedSheet.conditionalFormats.size, 0)
   assert.equal(repairedSheet.sharedFilterCriteria.size, 0)
   assert.equal(repairedSheet.sharedFilter.get('scope'), 'shared')
   assert.equal(repairedSheet.getCell(1, 1)?.v, 6)
@@ -1741,6 +1909,8 @@ verifyMetadataOnlyInitializationRecovery()
 verifyStyleIdMaterialization()
 verifyCompleteCellStyleConvergence()
 verifyLogicalEmptyCellNormalization()
+verifyCollaborativeDataValidationsAndMigration()
+verifyCollaborativeConditionalFormattingAndMigration()
 verifyRepeatedStyleCompression()
 verifyNewSchema()
 verifySharedFilterModelAndMigration()
@@ -1760,5 +1930,5 @@ verifyRemoteOnlyChangesCannotBeUndone()
 verifyFloatingImageConvergenceAndMigration()
 verifyCollaborativePermissionsAndMigration()
 console.log(
-  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, shared style catalog compression, complete cell styles, conservative empty-cell normalization, rich text, fixed and automatic row dimensions, formula normalization, merge and freeze migration, shared filter state and migration, collaborative notes and permission rules with stable anchors and migration, current-version invariant repair, floating image resize data, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
+  'Collaborative model verification passed: HTTP-compatible UUIDs, metadata-only recovery, stable IDs, shared style catalog compression, complete cell styles, conservative empty-cell normalization, rich text, fixed and automatic row dimensions, formula normalization, merge and freeze migration, shared filter state and migration, collaborative notes, data validation, conditional formatting, and permission rules with stable anchors and migration, current-version invariant repair, floating image resize data, structure, visibility, worksheet operations, isolated undo/redo with remote-only protection, and concurrent convergence.',
 )

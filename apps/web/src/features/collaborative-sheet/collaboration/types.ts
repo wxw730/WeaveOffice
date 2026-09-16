@@ -11,6 +11,10 @@ import type { ISheetImage } from '@univerjs/sheets-drawing'
 export type {
   CollaborativeSpreadsheetFilterColumn,
   CollaborativeSpreadsheetFilterRange,
+  CollaborativeSpreadsheetDataValidationRange,
+  CollaborativeSpreadsheetDataValidationRule,
+  CollaborativeSpreadsheetConditionalFormattingRange,
+  CollaborativeSpreadsheetConditionalFormattingRule,
   CollaborativeSpreadsheetFilterScope,
   CollaborativeSpreadsheetNote,
   CollaborativeSpreadsheetNoteAuthor,

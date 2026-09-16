@@ -25,6 +25,7 @@ import ExcelJS, {
   type Cell,
   type CellValue,
   type Color,
+  type DataValidation,
   type Font,
   type Worksheet,
 } from 'exceljs'
@@ -33,6 +34,7 @@ import {
   MAX_XLSX_FILE_SIZE_BYTES,
   type CollaborativeSpreadsheetFilterColumn,
   type SpreadsheetInterchangeFeatures,
+  type SpreadsheetInterchangeDataValidationRule,
   type SpreadsheetInterchangeSheetFeatures,
   type SpreadsheetInterchangeSharedFilter,
 } from '@weaveoffice/shared'
@@ -119,6 +121,10 @@ interface CellPosition {
 
 interface WorksheetModelWithRows {
   rows?: Array<{ cells: Array<{ address: string }> }>
+}
+
+interface WorksheetWithDataValidations {
+  dataValidations?: { model?: Record<string, DataValidation> }
 }
 
 interface RawWorksheetFilterResult {
@@ -399,6 +405,144 @@ function parseMerge(range: string): IRange | undefined {
     : undefined
 }
 
+function compressCellPositions(positions: readonly CellPosition[]): IRange[] {
+  const rows = new Map<number, number[]>()
+  for (const position of positions) {
+    const columns = rows.get(position.row) ?? []
+    columns.push(position.column)
+    rows.set(position.row, columns)
+  }
+  const open = new Map<string, IRange>()
+  const completed: IRange[] = []
+  for (const row of [...rows.keys()].sort((a, b) => a - b)) {
+    const columns = [...new Set(rows.get(row) ?? [])].sort((a, b) => a - b)
+    const segments: Array<{ start: number; end: number }> = []
+    for (const column of columns) {
+      const previous = segments.at(-1)
+      if (previous && column === previous.end + 1) previous.end = column
+      else segments.push({ start: column, end: column })
+    }
+    const activeKeys = new Set<string>()
+    for (const segment of segments) {
+      const key = `${segment.start}:${segment.end}`
+      const current = open.get(key)
+      if (current && current.endRow === row - 1) current.endRow = row
+      else {
+        if (current) completed.push(current)
+        open.set(key, {
+          startRow: row,
+          endRow: row,
+          startColumn: segment.start,
+          endColumn: segment.end,
+        })
+      }
+      activeKeys.add(key)
+    }
+    for (const [key, range] of [...open]) {
+      if (!activeKeys.has(key) && range.endRow < row) {
+        completed.push(range)
+        open.delete(key)
+      }
+    }
+  }
+  return [...completed, ...open.values()]
+}
+
+function dataValidationFormula(
+  value: unknown,
+  date1904: boolean,
+): string | undefined {
+  if (value instanceof Date) return String(dateToSerial(value, date1904))
+  return typeof value === 'string' || typeof value === 'number'
+    ? String(value)
+    : undefined
+}
+
+function parseFixedListFormula(value: unknown): string[] | undefined {
+  if (typeof value !== 'string' || value.startsWith('=')) return undefined
+  const literal =
+    value.startsWith('"') && value.endsWith('"')
+      ? value.slice(1, -1).replaceAll('""', '"')
+      : value
+  return literal.split(',').map((entry) => entry.trim()).filter(Boolean)
+}
+
+function mapWorksheetDataValidations(
+  worksheet: Worksheet,
+  date1904: boolean,
+): { rules: SpreadsheetInterchangeDataValidationRule[]; warnings: string[] } {
+  const model = (worksheet as unknown as WorksheetWithDataValidations)
+    .dataValidations?.model ?? {}
+  const groups = new Map<
+    string,
+    { validation: DataValidation; positions: CellPosition[] }
+  >()
+  for (const [address, validation] of Object.entries(model)) {
+    const position = parseCellPosition(address)
+    if (!position || !validation) continue
+    const key = JSON.stringify(validation, (_name, value) =>
+      value instanceof Date ? value.toISOString() : value,
+    )
+    const group = groups.get(key) ?? { validation, positions: [] }
+    group.positions.push(position)
+    groups.set(key, group)
+  }
+
+  const rules: SpreadsheetInterchangeDataValidationRule[] = []
+  const warnings = new Set<string>()
+  for (const { validation, positions } of groups.values()) {
+    if (validation.type === 'custom') {
+      warnings.add(`工作表“${worksheet.name}”包含自定义公式数据验证，当前版本已跳过。`)
+      continue
+    }
+    if (!['whole', 'decimal', 'date', 'textLength', 'list'].includes(validation.type)) {
+      continue
+    }
+    let formula1 = dataValidationFormula(validation.formulae?.[0], date1904)
+    const formula2 = dataValidationFormula(validation.formulae?.[1], date1904)
+    if (validation.type === 'list') {
+      const options = parseFixedListFormula(validation.formulae?.[0])
+      if (!options) {
+        warnings.add(`工作表“${worksheet.name}”包含引用单元格区域的下拉列表，当前固定选项导入模式已跳过该规则。`)
+        continue
+      }
+      formula1 = JSON.stringify(options)
+    }
+    const errorStyle =
+      validation.errorStyle === 'stop'
+        ? 1 as const
+        : validation.errorStyle === 'warning'
+          ? 2 as const
+          : validation.errorStyle === 'information'
+            ? 0 as const
+            : undefined
+    rules.push({
+      uid: randomUUID(),
+      type: validation.type,
+      ranges: compressCellPositions(positions),
+      ...(typeof validation.allowBlank === 'boolean'
+        ? { allowBlank: validation.allowBlank }
+        : {}),
+      ...(formula1 !== undefined ? { formula1 } : {}),
+      ...(formula2 !== undefined ? { formula2 } : {}),
+      ...(validation.operator ? { operator: validation.operator } : {}),
+      ...(validation.type === 'list' ? { showDropDown: true } : {}),
+      ...(typeof validation.showErrorMessage === 'boolean'
+        ? { showErrorMessage: validation.showErrorMessage }
+        : {}),
+      ...(validation.error ? { error: validation.error } : {}),
+      ...(errorStyle === undefined ? {} : { errorStyle }),
+      ...(validation.errorTitle ? { errorTitle: validation.errorTitle } : {}),
+      ...(typeof validation.showInputMessage === 'boolean'
+        ? { showInputMessage: validation.showInputMessage }
+        : {}),
+      ...(validation.prompt ? { prompt: validation.prompt } : {}),
+      ...(validation.promptTitle ? { promptTitle: validation.promptTitle } : {}),
+    })
+  }
+  return { rules, warnings: [...warnings] }
+}
+
 function decodeXmlText(value: string): string {
   return value
     .replaceAll('&quot;', '"')
@@ -651,7 +795,7 @@ async function readRawWorksheetFilters(
   try {
     const zip = await JSZip.loadAsync(data)
     const paths = await readWorksheetXmlPaths(zip)
-    return Promise.all(
+    const results = await Promise.all(
       worksheets.map(async (worksheet, index) => {
         const path = paths[index]
         const xml = path ? await zip.file(path)?.async('string') : undefined
@@ -669,6 +813,25 @@ async function readRawWorksheetFilters(
         }
       }),
     )
+    const featureBagFiles = zip.file(/featurepropertybag.*\.xml$/iu)
+    const featureBagXml = await Promise.all(
+      featureBagFiles.map((file) => file.async('string')),
+    )
+    if (featureBagXml.some((xml) => /\btype\s*=\s*["']Checkbox["']/u.test(xml))) {
+      ;(results[0] ??= { warnings: [] }).warnings.push(
+        '检测到 Microsoft 365 单元格复选框；已保留 TRUE/FALSE 值，当前版本暂不导入可点击复选框交互。',
+      )
+    }
+    if (
+      Object.keys(zip.files).some((path) =>
+        /^xl\/(?:activeX|ctrlProps)\//iu.test(path),
+      )
+    ) {
+      ;(results[0] ??= { warnings: [] }).warnings.push(
+        '检测到 Excel Form Control 或 ActiveX 控件；出于安全和兼容性考虑，控件及 VBA 行为不会导入或执行。',
+      )
+    }
+    return results
   } catch {
     return [{ warnings: ['未能读取 XLSX 的筛选元数据，筛选信息已跳过。'] }]
   }
@@ -749,6 +912,7 @@ function mapWorksheet(
   sheetId: string,
   date1904: boolean,
   populatedCellCount: { value: number },
+  dataValidations: readonly SpreadsheetInterchangeDataValidationRule[] = [],
 ): Partial<IWorksheetData> {
   const merges = worksheet.model.merges
     .map(parseMerge)
@@ -763,9 +927,15 @@ function mapWorksheet(
     worksheet.columnCount,
     worksheet.columns.length,
     lastMergedColumn + 1,
+    ...dataValidations.flatMap((rule) => rule.ranges.map((range) => range.endColumn + 1)),
   )
+  const validationRowCount = Math.max(
+    0,
+    ...dataValidations.flatMap((rule) => rule.ranges.map((range) => range.endRow + 1)),
+  )
+  const resolvedRowCount = Math.max(importedRowCount, validationRowCount)
 
-  assertWorksheetSize(importedRowCount, importedColumnCount, worksheet.name)
+  assertWorksheetSize(resolvedRowCount, importedColumnCount, worksheet.name)
 
   const cellData: NonNullable<IWorksheetData['cellData']> = {}
   const rowData: NonNullable<IWorksheetData['rowData']> = {}
@@ -799,7 +969,7 @@ function mapWorksheet(
     })
   })
 
-  for (let index = 1; index <= importedRowCount; index += 1) {
+  for (let index = 1; index <= resolvedRowCount; index += 1) {
     const row = worksheet.getRow(index)
     const dimensions: Partial<IRowData> = {}
     if (row.height) dimensions.h = pointsToPixels(row.height)
@@ -825,7 +995,7 @@ function mapWorksheet(
     hidden:
       worksheet.state === 'visible' ? BOOLEAN_FALSE : BOOLEAN_TRUE,
     ...(tabColor ? { tabColor } : {}),
-    rowCount: Math.max(DEFAULT_ROW_COUNT, importedRowCount),
+    rowCount: Math.max(DEFAULT_ROW_COUNT, resolvedRowCount),
     columnCount: Math.max(DEFAULT_COLUMN_COUNT, importedColumnCount),
     defaultRowHeight: pointsToPixels(worksheet.properties.defaultRowHeight ?? 15),
     defaultColumnWidth: worksheet.properties.defaultColWidth
@@ -890,12 +1060,15 @@ export async function importXlsxWorkbook(
     const worksheet = source.worksheets[index]
     if (!worksheet) continue
     const sheetId = `sheet-${randomUUID()}`
+    const dataValidationResult = mapWorksheetDataValidations(worksheet, date1904)
+    warnings.push(...dataValidationResult.warnings)
     sheetOrder.push(sheetId)
     sheets[sheetId] = mapWorksheet(
       worksheet,
       sheetId,
       date1904,
       populatedCellCount,
+      dataValidationResult.rules,
     )
     const rawNotes = rawFilters[index]?.notes
     const notes = rawNotes ?? mapWorksheetNotes(worksheet)
@@ -905,8 +1078,11 @@ export async function importXlsxWorkbook(
       )
     }
     const filter = rawFilters[index]?.filter
-    if (filter || notes.length > 0) {
+    if (filter || notes.length > 0 || dataValidationResult.rules.length > 0) {
       featureSheets[sheetId] = {
+        ...(dataValidationResult.rules.length > 0
+          ? { dataValidations: dataValidationResult.rules }
+          : {}),
         ...(filter ? { sharedFilter: filter } : {}),
         ...(notes.length > 0 ? { notes } : {}),
       }

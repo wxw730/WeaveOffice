@@ -17,6 +17,11 @@
 - `@univerjs/sheets-numfmt-ui`
 - `@univerjs/sheets-sort`
 - `@univerjs/sheets-sort-ui`
+- `@univerjs/data-validation`
+- `@univerjs/sheets-data-validation`
+- `@univerjs/sheets-data-validation-ui`
+- `@univerjs/sheets-conditional-formatting`
+- `@univerjs/sheets-conditional-formatting-ui`
 
 文末原始 API 清单由 `scripts/verify-univer-capability-inventory.mjs` 从已安装包的公开类型入口和 Facade 事件声明中提取。升级 Univer 后必须重新生成并人工评审能力矩阵，不能只更新版本号。
 
@@ -51,6 +56,8 @@
 | `SheetBeforeRangeSort`、`SheetRangeSorted` | 排序生命周期通知 | UI/业务监听；协同源使用底层 `ReorderRangeMutation` | 已支持 |
 | `SheetBeforeRangeFilter*`、`SheetRangeFilter*` | 筛选生命周期通知 | UI/业务监听；协同源使用底层 filter mutations | 已支持 |
 | `BeforeSheetNote*`、`SheetNote*` | 批注增删改及弹层显示通知 | 内容变更写入 `sheet.notes`；弹层显示状态保持本地 | 已支持 |
+| `SheetDataValidationChanged` 及 `BeforeSheetDataValidation*` | 数据验证规则增删改与前置通知 | 协同源使用底层 data-validation mutations；前置事件保留给 UI | 已支持 |
+| Conditional Formatting rule model | 条件格式规则增删改和优先级变化 | 监听原生规则模型；远端使用 conditional-formatting mutations 回放 | 已支持 |
 | `ActiveSheetChanged` | 当前工作表 | Awareness | 已支持 |
 | `SelectionChanged` | 当前选区 | Awareness | 已支持 |
 | `SheetCreated/Deleted/Moved/NameChanged` | 工作表生命周期通知 | 当前使用底层 mutation，事件仅用于业务 UI | mutation 已支持 |
@@ -74,9 +81,11 @@
 | 数字、货币、百分比格式 | `SetNumfmtMutation`、数字格式命令 | `cell.s.n` | 已支持 | 增加真实浏览器视觉回归 |
 | 自动填充、上下左右复制、移动范围 | fill/copy/move/reorder commands | 最终 `sheet.cells` | 部分支持 | 对每种命令验证最终变更范围 |
 | 区域和整行排序 | sheets-sort commands / `ReorderRangeMutation` | 一个事务内的最终 `sheet.cells` | 已支持 | 已覆盖升降序、标题行、公式相对引用校正、货币格式、刷新、协同安全撤销重做及离线并发收敛；首版不对 `rowOrder` 做 CRDT move |
-| 共享筛选 | sheets-filter model / filter mutations | `sheet.sharedFilter`：稳定范围锚点及按 columnId 拆分的条件 Map | 已支持 | 已覆盖同步、刷新、撤销重做、远端值重算、结构变化、离线不同列条件合并和手动隐藏隔离；派生隐藏行不持久化；当前 XLSX 导入导出暂不保留筛选条件 |
+| 共享筛选 | sheets-filter model / filter mutations | `sheet.sharedFilter`：稳定范围锚点及按 columnId 拆分的条件 Map | 已支持 | 已覆盖同步、刷新、撤销重做、远端值重算、结构变化、离线不同列条件合并和手动隐藏隔离；派生隐藏行不持久化；XLSX 支持可表达条件并对降级返回警告 |
 | 个人筛选视图 | sheets-filter sync switch / Univer 本地 FilterModel | 不进入公共 Y.Doc | 已支持（会话级） | 原生开关默认共享；关闭后范围与条件仅在本客户端生效、支持本地撤销重做，重新共享或刷新时恢复最新共享状态；跨刷新/跨设备持久化仍预留 |
-| 单元格批注 | sheets-note model / mutations | 稳定行列 ID 锚定的 `sheet.notes` | 已支持 | 原生右键菜单和批注弹层负责交互；同步正文、尺寸、作者及创建/更新时间，显示/隐藏弹层保持本地；已预留稳定 noteId，回复、提及、解决状态和附件后续扩展；当前 XLSX 导入导出暂不保留批注 |
+| 单元格批注 | sheets-note model / mutations | 稳定行列 ID 锚定的 `sheet.notes` | 已支持 | 原生右键菜单和批注弹层负责交互；同步正文、尺寸、作者及创建/更新时间，显示/隐藏弹层保持本地；已预留稳定 noteId，回复、提及、解决状态和附件后续扩展；XLSX 保留正文并警告不能无损保留的元数据 |
+| 数据验证（数字、整数、文本长度、日期、复选框、固定单选/多选） | data-validation model / add-update-remove mutations | `sheet.dataValidations`：rule uid 与稳定行列 ID 范围 | 已支持 | Schema v11；使用原生面板和控件，规则与值分离同步；插入删除行列后稳定重定位。XLSX 标准规则可映射，复选框与多选按保留值优先降级并警告 |
+| 条件格式（值/文本/日期/重复值/公式高亮、色阶、数据条、图标集） | conditional-formatting rule model / add-set-delete-move mutations | `sheet.conditionalFormats`：cfId、优先级、原生规则配置与稳定行列 ID 范围 | 已支持 | Schema v12；只同步规则，不逐格同步派生样式；插入删除行列后稳定重定位，规则优先级随文档协同。手动版本快照完整保留；XLSX 导入导出映射待后续专项实现 |
 | 插入、删除行列 | `InsertRowMutation`、`RemoveRowMutation`、`InsertColMutation`、`RemoveColMutation` | `rowOrder`、`columnOrder` | 已支持 | 已覆盖双客户端离线同位置行列插入、删除、重连收敛及公式引用浏览器回归 |
 | 移动行列 | `MoveRowsMutation`、`MoveColsMutation` | 稳定 ID 顺序 | 未支持 | 设计无重复的 CRDT move 语义 |
 | 行高、列宽 | row-height / row-auto-height / col-width mutations | `rows`、`columns` | 已支持 | `h + ia=0` 保存固定行高，`ah + ia` 保存文字换行、富文本和单元格图片产生的自动行高；已覆盖自动换行双客户端同步与刷新恢复，以及鼠标缩放列宽不改变固定行高的回归；继续增加自动列宽回归 |
@@ -117,6 +126,8 @@
 | `UniverYjsSortAdapter` | 捕获成功的范围排序、校正随行移动的相对公式，并将最终单元格状态作为一个 Yjs 事务提交 |
 | `UniverYjsFilterAdapter` | 同步共享筛选范围和列条件；个人模式阻断双向 Yjs 筛选回放；切回共享时恢复最新公共状态；触发远端值变化后的本地重算，并保持手动隐藏独立 |
 | `UniverYjsNoteAdapter` | 捕获 Univer 原生批注增删改，按稳定行列 ID 同步正文、尺寸与作者时间；结构变化后重定位，并保持弹层显示状态仅在本地 |
+| `UniverYjsDataValidationAdapter` | 监听 Univer 原生规则模型，将规则增删改写入稳定 ID Yjs Map；远端通过原生 mutation 增量回放，结构变化后重定位且阻断回环 |
+| `UniverYjsConditionalFormattingAdapter` | 监听 Univer 原生条件格式规则模型，将规则配置、优先级和稳定范围写入 Yjs；远端使用原生 mutation 重建规则顺序，由各客户端本地计算派生样式 |
 | `UniverYjsPermissionAdapter` | 双向镜像 Yjs 稳定规则与 Univer 原生工作表/范围保护模型；不拦截、不替换原生管理面板，只为官方用户选择扩展点提供应用成员与权限数据 |
 | `UniverYjsVisibilityAdapter` | 隐藏和取消隐藏行列 |
 | `UniverYjsFreezeAdapter` | 冻结和取消冻结行列；结构变化后按稳定 ID 还原坐标 |
@@ -131,7 +142,7 @@
 
 1. P0：服务端文档持久化设计与实现；本地协作 MVP 的持续批量写入、循环写入检测、工作表生命周期、合并、冻结、隐藏、尺寸、Canvas 鼠标、键盘、公式错误值及行列离线并发均已覆盖。
 2. P0：补充持久化后的服务重启、文档恢复与数据损坏保护测试。
-3. P1：排序、共享筛选、会话级个人筛选和单元格批注已完成，继续补齐移动行列及工作表共享配置。
+3. P1：排序、共享/个人筛选、单元格批注、数据验证和条件格式协同已完成，继续补齐移动行列及工作表共享配置。
 4. P1：移动行列、工作表隐藏/Tab 颜色、网格线和其他共享配置。
 5. P1：定义名称、范围元数据和大工作表复制。
 6. P2：保护与权限；必须和服务端鉴权一起实施。
@@ -142,7 +153,7 @@
 下面的区块是机器校验区，不要手工调整排序。
 
 <!-- generated-univer-api-inventory:start -->
-Inventory version: Univer OSS 0.25.1; 291 public command-like exports; 77 facade events.
+Inventory version: Univer OSS 0.25.1; 320 public command-like exports; 85 facade events.
 
 ### @univerjs/core
 
@@ -166,6 +177,22 @@ DocDisposed
 LifeCycleChanged
 Redo
 Undo
+```
+
+### @univerjs/data-validation
+
+Commands / mutations / operations (3):
+
+```text
+AddDataValidationMutation
+RemoveDataValidationMutation
+UpdateDataValidationMutation
+```
+
+Facade events (0):
+
+```text
+(none)
 ```
 
 ### @univerjs/sheets
@@ -367,6 +394,92 @@ SheetTabColorChanged
 SheetValueChanged
 WorkbookCreated
 WorkbookDisposed
+```
+
+### @univerjs/sheets-data-validation
+
+Commands / mutations / operations (7):
+
+```text
+AddSheetDataValidationCommand
+ClearRangeDataValidationCommand
+RemoveSheetAllDataValidationCommand
+RemoveSheetDataValidationCommand
+UpdateSheetDataValidationOptionsCommand
+UpdateSheetDataValidationRangeCommand
+UpdateSheetDataValidationSettingCommand
+```
+
+Facade events (8):
+
+```text
+BeforeSheetDataValidationAdd
+BeforeSheetDataValidationCriteriaUpdate
+BeforeSheetDataValidationDelete
+BeforeSheetDataValidationDeleteAll
+BeforeSheetDataValidationOptionsUpdate
+BeforeSheetDataValidationRangeUpdate
+SheetDataValidationChanged
+SheetDataValidatorStatusChanged
+```
+
+### @univerjs/sheets-data-validation-ui
+
+Commands / mutations / operations (0):
+
+```text
+(none)
+```
+
+Facade events (0):
+
+```text
+(none)
+```
+
+### @univerjs/sheets-conditional-formatting
+
+Commands / mutations / operations (10):
+
+```text
+AddCfCommand
+AddConditionalRuleMutation
+ClearRangeCfCommand
+ClearWorksheetCfCommand
+DeleteCfCommand
+DeleteConditionalRuleMutation
+MoveCfCommand
+MoveConditionalRuleMutation
+SetCfCommand
+SetConditionalRuleMutation
+```
+
+Facade events (0):
+
+```text
+(none)
+```
+
+### @univerjs/sheets-conditional-formatting-ui
+
+Commands / mutations / operations (9):
+
+```text
+AddAverageCfCommand
+AddColorScaleConditionalRuleCommand
+AddDataBarConditionalRuleCommand
+AddDuplicateValuesCfCommand
+AddNumberCfCommand
+AddRankCfCommand
+AddTextCfCommand
+AddTimePeriodCfCommand
+AddUniqueValuesCfCommand
+```
+
+Facade events (0):
+
+```text
+(none)
 ```
 
 ### @univerjs/sheets-ui

@@ -12,6 +12,7 @@ import ExcelJS, {
   type BorderStyle,
   type Cell,
   type Color,
+  type DataValidation,
   type FillPattern,
   type Font,
   type Worksheet,
@@ -23,6 +24,8 @@ import type { CollaborationPersistence } from '@weaveoffice/collaboration-core'
 import type {
   CollaborativeSpreadsheetFilterColumn,
   SpreadsheetInterchangeFeatures,
+  SpreadsheetInterchangeDataValidationRule,
+  SpreadsheetInterchangeRange,
   SpreadsheetInterchangeImage,
   SpreadsheetInterchangeSheetFeatures,
   SpreadsheetInterchangeSharedFilter,
@@ -31,6 +34,8 @@ import { decodeCollaborativeWorkbookUpdateWithFeatures } from './collaborative-w
 
 const INVALID_SHEET_NAME_CHARACTERS = /[\\/*?:[\]]/gu
 const MAX_SHEET_NAME_LENGTH = 31
+const EXCEL_EPOCH_1900 = Date.UTC(1899, 11, 30)
+const MILLISECONDS_PER_DAY = 86_400_000
 
 export type SpreadsheetExportErrorCode =
   | 'XLSX_EXPORT_CONTENT_EMPTY'
@@ -313,8 +318,111 @@ function columnIndexToLetters(column: number): string {
   return result
 }
 
-function rangeToReference(range: SpreadsheetInterchangeSharedFilter['range']): string {
+function rangeToReference(range: SpreadsheetInterchangeRange): string {
   return `${columnIndexToLetters(range.startColumn)}${range.startRow + 1}:${columnIndexToLetters(range.endColumn)}${range.endRow + 1}`
+}
+
+interface WorksheetDataValidationCollection {
+  add(address: string, validation: DataValidation): void
+}
+
+function listFormulaForExcel(formula: string | undefined): string | undefined {
+  if (!formula) return undefined
+  if (formula.startsWith('=')) return formula
+  try {
+    const values = JSON.parse(formula) as unknown
+    if (!Array.isArray(values) || !values.every((value) => typeof value === 'string')) {
+      return undefined
+    }
+    return `"${values.join(',').replaceAll('"', '""')}"`
+  } catch {
+    return `"${formula.replaceAll('"', '""')}"`
+  }
+}
+
+function excelDateFormula(formula: string | undefined): Date | undefined {
+  if (!formula) return undefined
+  const serial = Number(formula)
+  return Number.isFinite(serial)
+    ? new Date(EXCEL_EPOCH_1900 + serial * MILLISECONDS_PER_DAY)
+    : undefined
+}
+
+function toExcelDataValidation(
+  rule: SpreadsheetInterchangeDataValidationRule,
+  sheetName: string,
+  warnings: Set<string>,
+): DataValidation | undefined {
+  if (rule.type === 'checkbox') {
+    warnings.add(`工作表“${sheetName}”的复选框已按当前布尔值导出；XLSX 中不保留可点击复选框交互。`)
+    return undefined
+  }
+  const type = rule.type === 'listMultiple' ? 'list' : rule.type
+  if (rule.type === 'listMultiple') {
+    warnings.add(`工作表“${sheetName}”的多选下拉已降级为 Excel 单选下拉；当前已选文本保持不变。`)
+  }
+  const first =
+    type === 'list'
+      ? listFormulaForExcel(rule.formula1)
+      : type === 'date'
+        ? excelDateFormula(rule.formula1)
+        : rule.formula1
+  const second =
+    type === 'list'
+      ? undefined
+      : type === 'date'
+        ? excelDateFormula(rule.formula2)
+        : rule.formula2
+  if (type === 'list' && typeof first === 'string' && first.length > 255) {
+    warnings.add(`工作表“${sheetName}”存在超过 Excel 255 字符限制的固定下拉选项，已保留当前值但未导出下拉规则。`)
+    return undefined
+  }
+  if (type === 'list' && first === undefined) {
+    warnings.add(`工作表“${sheetName}”存在无法转换的下拉规则，已保留当前值但未导出下拉交互。`)
+    return undefined
+  }
+  const errorStyles: Record<0 | 1 | 2, string> = {
+    0: 'information',
+    1: 'stop',
+    2: 'warning',
+  }
+  return {
+    type,
+    formulae: [first, second].filter((value) => value !== undefined),
+    ...(typeof rule.allowBlank === 'boolean' ? { allowBlank: rule.allowBlank } : {}),
+    ...(rule.operator ? { operator: rule.operator } : {}),
+    ...(typeof rule.showErrorMessage === 'boolean'
+      ? { showErrorMessage: rule.showErrorMessage }
+      : {}),
+    ...(rule.error ? { error: rule.error } : {}),
+    ...(rule.errorStyle === undefined
+      ? {}
+      : { errorStyle: errorStyles[rule.errorStyle] }),
+    ...(rule.errorTitle ? { errorTitle: rule.errorTitle } : {}),
+    ...(typeof rule.showInputMessage === 'boolean'
+      ? { showInputMessage: rule.showInputMessage }
+      : {}),
+    ...(rule.prompt ? { prompt: rule.prompt } : {}),
+    ...(rule.promptTitle ? { promptTitle: rule.promptTitle } : {}),
+  }
+}
+
+function applyDataValidations(
+  target: Worksheet,
+  rules: readonly SpreadsheetInterchangeDataValidationRule[] | undefined,
+  sheetName: string,
+  warnings: Set<string>,
+): void {
+  const collection = (target as unknown as {
+    dataValidations: WorksheetDataValidationCollection
+  }).dataValidations
+  for (const rule of rules ?? []) {
+    const validation = toExcelDataValidation(rule, sheetName, warnings)
+    if (!validation) continue
+    for (const range of rule.ranges) {
+      collection.add(rangeToReference(range), validation)
+    }
+  }
 }
 
 function escapeXmlAttribute(value: string | number): string {
@@ -551,6 +659,12 @@ export async function exportWorkbookToXlsxWithFeatures(
     populateWorksheet(worksheet, source, workbook)
     const sheetFeatures = features.sheets[sheetId]
     applyInterchangeFeatures(worksheet, sheetFeatures)
+    applyDataValidations(
+      worksheet,
+      sheetFeatures?.dataValidations,
+      source.name ?? name,
+      warnings,
+    )
     await applyInterchangeImages(
       target,
       worksheet,

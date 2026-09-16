@@ -51,6 +51,34 @@ async function createWorkbookFile(): Promise<Uint8Array> {
   budget.getColumn(10).width = 12
   budget.autoFilter = 'A1:D2'
   budget.getCell('C5').note = '请确认项目名称'
+  budget.getCell('A6').dataValidation = {
+    type: 'whole',
+    operator: 'between',
+    formulae: [1, 10],
+    allowBlank: true,
+    showErrorMessage: true,
+    errorTitle: '整数范围',
+    error: '请输入 1 到 10 的整数',
+  }
+  budget.getCell('B6').dataValidation = {
+    type: 'decimal',
+    operator: 'greaterThan',
+    formulae: [0],
+  }
+  budget.getCell('C6').dataValidation = {
+    type: 'textLength',
+    operator: 'lessThanOrEqual',
+    formulae: [20],
+  }
+  budget.getCell('D6').dataValidation = {
+    type: 'date',
+    operator: 'between',
+    formulae: [new Date('2026-01-01T00:00:00Z'), new Date('2026-12-31T00:00:00Z')],
+  }
+  budget.getCell('E6').dataValidation = {
+    type: 'list',
+    formulae: ['"待处理,进行中,已完成"'],
+  }
 
   const notes = source.addWorksheet('说明')
   notes.getCell('A1').value = '从 Excel 导入'
@@ -130,6 +158,17 @@ async function verify(): Promise<void> {
     imported.features.sheets[budgetId]?.notes?.[0]?.note.content,
     '请确认项目名称',
   )
+  const importedValidations = imported.features.sheets[budgetId]?.dataValidations
+  assert.equal(importedValidations?.length, 5)
+  assert.deepEqual(
+    importedValidations?.map((rule) => rule.type).sort(),
+    ['date', 'decimal', 'list', 'textLength', 'whole'],
+  )
+  const importedList = importedValidations?.find((rule) => rule.type === 'list')
+  assert.equal(importedList?.formula1, '["待处理","进行中","已完成"]')
+  assert.deepEqual(importedList?.ranges, [
+    { startRow: 5, endRow: 5, startColumn: 4, endColumn: 4 },
+  ])
 
   const headerStyle = budget.cellData?.[0]?.[0]?.s as IStyleData
   assert.equal(headerStyle.bl, 1)
@@ -173,6 +212,7 @@ async function verify(): Promise<void> {
     endColumn: 3,
   })
   assert.deepEqual(collaborativeBudget.getNote(4, 2)?.content, '请确认项目名称')
+  assert.equal(collaborativeBudget.getDataValidationRules().length, 5)
   assert.equal(collaborativeBudget.getCell(10, 5), undefined)
   assert.equal(collaborativeBudget.getCell(10, 6)?.v, '')
   collaborative.destroy()
