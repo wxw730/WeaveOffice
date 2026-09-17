@@ -1,6 +1,6 @@
 # WeaveOffice 数据库结构与迁移
 
-最后更新：2026-09-13
+最后更新：2026-09-17
 
 ## 当前边界
 
@@ -23,8 +23,8 @@ SQL 和 InnoDB 事务；项目内轻量迁移器负责按版本执行 SQL 文件
 | `document_shares` | 分享权限、有效期、令牌摘要及后续密码/取消分享扩展字段 |
 | `document_versions` | 用户手动版本的文档归属、对象文件、创建者和软删除时间，不保存版本正文 |
 | `uploaded_files` | 对象存储文件的归属、对象键、摘要、大小、用途和生命周期 |
-| `yjs_document_snapshots` | 自动快照的对象键、大小、SHA-256、ETag 和文档内序号；不保存正文 |
-| `yjs_document_updates` | 快照之后的 Yjs 二进制增量和文档内序号 |
+| `yjs_document_snapshots` | 自动快照的对象键、大小、SHA-256、ETag 和文档内修订号 `revision_no`；不保存正文 |
+| `yjs_document_updates` | 快照之后的 Yjs 二进制增量和文档内修订号 `revision_no` |
 
 `spreadsheet` 和 `document`（Word/DOCX）共用 `documents`，但使用独立的编辑器适配器。Yjs
 增量使用 `LONGBLOB`，完整自动快照二进制和状态向量均不进入 MySQL。需要状态向量时从恢复后的
@@ -92,6 +92,9 @@ npm run verify:mysql-persistence
 `database_migrations`。MySQL DDL 会隐式提交，因此数据库迁移应作为部署前的单独任务运行，不能
 依赖业务进程启动时自动修改表结构。每条迁移语句应设计为可安全重试，并在生产执行前完成备份和
 SQL 审查。
+
+`0007` 只把 `yjs_document_snapshots.sequence` 和 `yjs_document_updates.sequence` 重命名为
+`revision_no`；`documents.collaboration_sequence` 作为文档级修订号分配器保持不变。
 
 `0004`/`0005` 是受控的数据迁移：先暂存对象元数据列，逐份上传旧 `snapshot`、核对大小与
 SHA-256，再删除 MySQL 二进制列。该首次迁移必须在 API 和协作服务停止写入后执行；失败时可直接

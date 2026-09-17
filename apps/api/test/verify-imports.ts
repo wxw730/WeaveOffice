@@ -41,7 +41,7 @@ import { createApiServer } from '../src/routes/index.js'
 import { createDocxFixture } from '../../../packages/document-import/test/docx-fixture.js'
 
 interface UpdateRow {
-  sequence: string
+  revision_no: string
   update: Buffer
 }
 
@@ -171,13 +171,13 @@ async function verify(): Promise<void> {
       new Uint8Array(xlsx),
     )
     const persisted = await database.queryRows<UpdateRow>(
-      `select sequence, \`update\` as \`update\`
+      `select revision_no, \`update\` as \`update\`
        from yjs_document_updates
        where document_id = ?`,
       [documentId],
     )
     assert.equal(persisted.length, 1)
-    assert.equal(persisted[0]?.sequence, '1')
+    assert.equal(persisted[0]?.revision_no, '1')
 
     const documentRow = await database.queryRows<{
       collaboration_sequence: string
@@ -242,13 +242,13 @@ async function verify(): Promise<void> {
       new Uint8Array(docx),
     )
     const persistedDocx = await database.queryRows<UpdateRow>(
-      `select sequence, \`update\` as \`update\`
+      `select revision_no, \`update\` as \`update\`
        from yjs_document_updates
        where document_id = ?`,
       [importedDocxId],
     )
     assert.equal(persistedDocx.length, 1)
-    assert.equal(persistedDocx[0]?.sequence, '1')
+    assert.equal(persistedDocx[0]?.revision_no, '1')
     const docxUpdate = persistedDocx[0]?.update
     assert(docxUpdate)
     const yDocxDocument = new Y.Doc()

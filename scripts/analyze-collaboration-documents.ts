@@ -266,7 +266,7 @@ async function main(): Promise<void> {
          d.collaboration_sequence as sequence,
          coalesce((select count(*) from yjs_document_snapshots s where s.document_id = d.id), 0) as snapshot_count,
          coalesce((select sum(s.byte_size) from yjs_document_snapshots s where s.document_id = d.id), 0) as snapshot_bytes,
-         coalesce((select s.byte_size from yjs_document_snapshots s where s.document_id = d.id order by s.sequence desc limit 1), 0) as latest_snapshot_bytes,
+         coalesce((select s.byte_size from yjs_document_snapshots s where s.document_id = d.id order by s.revision_no desc limit 1), 0) as latest_snapshot_bytes,
          coalesce((select count(*) from yjs_document_updates u where u.document_id = d.id), 0) as update_count,
          coalesce((select sum(octet_length(u.\`update\`)) from yjs_document_updates u where u.document_id = d.id), 0) as update_bytes
        from documents d

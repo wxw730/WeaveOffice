@@ -20,7 +20,7 @@ deploy/kubernetes/
 │   ├── server.env.example
 │   └── runtime-config.json
 └── mysql/
-    └── weaveoffice-schema-v0006.sql
+    └── weaveoffice-schema-v0007.sql
 ```
 
 真正复制到内网的交付物只有三个镜像、`server.env`、`nginx.conf`、`runtime-config.json` 和 MySQL
@@ -119,10 +119,10 @@ ctr --namespace k8s.io images import weaveoffice-collaboration-0.1.0.tar
 完整最终态 DDL 位于：
 
 ```text
-deploy/kubernetes/mysql/weaveoffice-schema-v0006.sql
+deploy/kubernetes/mysql/weaveoffice-schema-v0007.sql
 ```
 
-它包含当前所有业务表、外键、索引以及 `database_migrations` 的 0001～0006 校验记录；其中
+它包含当前所有业务表、外键、索引以及 `database_migrations` 的 0001～0007 校验记录；其中
 `yjs_document_snapshots` 只保存 QingStor 对象键和完整性元数据，不包含快照二进制正文，也没有
 已经移除的 `state_vector` 字段。
 
@@ -140,7 +140,7 @@ CREATE DATABASE weave_office
 mysql --host=mysql.internal.example --port=3306 --user=dba --password \
   --default-character-set=utf8mb4 \
   weave_office \
-  < deploy/kubernetes/mysql/weaveoffice-schema-v0006.sql
+  < deploy/kubernetes/mysql/weaveoffice-schema-v0007.sql
 ```
 
 运行期账号至少需要该数据库的 `SELECT`、`INSERT`、`UPDATE`、`DELETE` 权限。若使用应用自带迁移
@@ -171,15 +171,15 @@ GRANT CREATE, ALTER, DROP, INDEX, REFERENCES
 `weaveoffice-api.yaml` 内包含一次性 Job：
 
 ```text
-weaveoffice-database-migrate-v0006
+weaveoffice-database-migrate-v0007
 ```
 
-它会按顺序执行 `packages/database/migrations/mysql/0001`～`0006`，使用 MySQL advisory lock 防止
+它会按顺序执行 `packages/database/migrations/mysql/0001`～`0007`，使用 MySQL advisory lock 防止
 并发迁移，并检查已执行 SQL 的 SHA-256。使用此方式前必须先创建空数据库和 QingStor Bucket，且
 `DATABASE_URL` 中的账号必须具有迁移权限。
 
-如果 DBA 已执行完整 DDL，Job 会发现 0001～0006 已登记并正常空跑。未来新增 0007 时，需要把
-Job 名称同步改为 `weaveoffice-database-migrate-v0007`，并使用新版本 API 镜像；Kubernetes Job 的
+如果 DBA 已执行完整 DDL，Job 会发现 0001～0007 已登记并正常空跑。未来新增 0008 时，需要把
+Job 名称同步改为 `weaveoffice-database-migrate-v0008`，并使用新版本 API 镜像；Kubernetes Job 的
 Pod 模板不可原地修改。
 
 ## 5. 准备外置配置
@@ -246,10 +246,10 @@ kubectl apply --filename=deploy/kubernetes/weaveoffice-api.yaml
 kubectl --namespace weaveoffice wait \
   --for=condition=complete \
   --timeout=300s \
-  job/weaveoffice-database-migrate-v0006
+  job/weaveoffice-database-migrate-v0007
 
 kubectl --namespace weaveoffice logs \
-  job/weaveoffice-database-migrate-v0006
+  job/weaveoffice-database-migrate-v0007
 ```
 
 如果 DBA 已执行完整 DDL，并且运行期账号只有 DML 权限，则跳过 YAML 中的迁移 Job，只应用带

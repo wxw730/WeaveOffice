@@ -49,6 +49,28 @@ async function verify(): Promise<void> {
     )
     assert.equal(Number(migrationRows[0]?.count), 1)
 
+    const revisionColumnRows = await database.queryRows<{
+      columnName: string
+      tableName: string
+    }>(
+      `select table_name as tableName, column_name as columnName
+       from information_schema.columns
+       where table_schema = database()
+         and table_name in ('yjs_document_snapshots', 'yjs_document_updates')
+         and column_name in ('revision_no', 'sequence')
+      order by table_name, column_name`,
+    )
+    assert.deepEqual(revisionColumnRows, [
+      {
+        columnName: 'revision_no',
+        tableName: 'yjs_document_snapshots',
+      },
+      {
+        columnName: 'revision_no',
+        tableName: 'yjs_document_updates',
+      },
+    ])
+
     const connection = await database.getConnection()
     const userId = randomUUID()
     const documentId = randomUUID()
@@ -115,7 +137,7 @@ async function verify(): Promise<void> {
       assert.equal((await files.findById(reservedFile.id))?.status, 'deleted')
       await connection.execute(
         `insert into yjs_document_snapshots
-           (document_id, sequence, object_key, byte_size, sha256)
+           (document_id, revision_no, object_key, byte_size, sha256)
          values (?, 1, ?, 3, ?)`,
         [
           documentId,
@@ -124,7 +146,7 @@ async function verify(): Promise<void> {
         ],
       )
       await connection.execute(
-        `insert into yjs_document_updates (document_id, sequence, \`update\`)
+        `insert into yjs_document_updates (document_id, revision_no, \`update\`)
          values (?, 2, ?)`,
         [documentId, Buffer.from([6, 7, 8])],
       )

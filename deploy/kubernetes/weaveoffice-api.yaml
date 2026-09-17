@@ -1,7 +1,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: weaveoffice-database-migrate-v0006
+  name: weaveoffice-database-migrate-v0007
   namespace: weaveoffice
   labels:
     app.kubernetes.io/name: weaveoffice

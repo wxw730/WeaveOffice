@@ -220,7 +220,7 @@ export function createMySqlDocumentService(
 
         if (initialCollaborationUpdate) {
           await connection.execute(
-            `insert into yjs_document_updates (document_id, sequence, \`update\`)
+            `insert into yjs_document_updates (document_id, revision_no, \`update\`)
              values (?, ?, ?)`,
             [
               documentId,

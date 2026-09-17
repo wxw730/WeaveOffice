@@ -160,16 +160,16 @@ async function verify(): Promise<void> {
       concurrentPersistence.save(documentKey, createUpdate('second', 'two')),
     ])
 
-    const sequenceRows = await database.queryRows<{ sequence: string }>(
-      `select sequence
+    const revisionRows = await database.queryRows<{ revision_no: string }>(
+      `select revision_no
        from yjs_document_updates u
        join documents d on d.id = u.document_id
        where d.collaboration_key = ?
-       order by sequence`,
+       order by revision_no`,
       [documentKey],
     )
     assert.deepEqual(
-      sequenceRows.map((row) => row.sequence),
+      revisionRows.map((row) => row.revision_no),
       ['1', '2'],
     )
 

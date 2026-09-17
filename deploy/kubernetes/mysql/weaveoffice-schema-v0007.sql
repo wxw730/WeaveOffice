@@ -1,5 +1,5 @@
 -- WeaveOffice MySQL 8 initial schema, equivalent to application migrations
--- 0001_initial.sql through 0006_drop_collaboration_snapshot_state_vector.sql.
+-- 0001_initial.sql through 0007_rename_collaboration_revision_columns.sql.
 -- Run this file only against a new/empty database. The database must be created
 -- by the internal MySQL platform/DBA first and selected by the mysql client.
 
@@ -90,14 +90,14 @@ CREATE TABLE document_shares (
 CREATE TABLE yjs_document_snapshots (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   document_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  sequence BIGINT UNSIGNED NOT NULL,
+  revision_no BIGINT UNSIGNED NOT NULL,
   object_key VARCHAR(1024) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   byte_size BIGINT UNSIGNED NOT NULL,
   sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   etag VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  UNIQUE KEY yjs_document_snapshots_document_sequence_unique
-    (document_id, sequence),
+  UNIQUE KEY yjs_document_snapshots_document_revision_no_unique
+    (document_id, revision_no),
   CONSTRAINT yjs_document_snapshots_document_id_documents_id_fk
     FOREIGN KEY (document_id) REFERENCES documents (id) ON DELETE CASCADE
 ) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
@@ -105,11 +105,11 @@ CREATE TABLE yjs_document_snapshots (
 CREATE TABLE yjs_document_updates (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   document_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  sequence BIGINT UNSIGNED NOT NULL,
+  revision_no BIGINT UNSIGNED NOT NULL,
   `update` LONGBLOB NOT NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  UNIQUE KEY yjs_document_updates_document_sequence_unique
-    (document_id, sequence),
+  UNIQUE KEY yjs_document_updates_document_revision_no_unique
+    (document_id, revision_no),
   CONSTRAINT yjs_document_updates_document_id_documents_id_fk
     FOREIGN KEY (document_id) REFERENCES documents (id) ON DELETE CASCADE
 ) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
@@ -158,7 +158,7 @@ CREATE TABLE document_versions (
 ) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
 
 -- Keep these exact checksums so the application migration runner can continue
--- with 0007 and later without trying to replay the six migrations represented
+-- with 0008 and later without trying to replay the seven migrations represented
 -- by this consolidated schema.
 INSERT INTO database_migrations (version, checksum) VALUES
   ('0001_initial.sql', 'b88542d9486ce184d92ccae92a87e699baa387ebd375b8319f065c388c3c61d2'),
@@ -166,4 +166,5 @@ INSERT INTO database_migrations (version, checksum) VALUES
   ('0003_document_versions.sql', '53948be3df69cd740c0cd407ddf4b28a312a20a1b765f553dc4504255460b081'),
   ('0004_stage_collaboration_snapshot_objects.sql', '75a48daff765e022a4765875f22dc62ebf427305de719e40ed85053604b53fdb'),
   ('0005_finalize_collaboration_snapshot_objects.sql', 'cc1aee291d7e814d12ff8081acfe7418cda11629f38d0fdca7a2c2bea351f86a'),
-  ('0006_drop_collaboration_snapshot_state_vector.sql', 'b2a02dfce5232db9b975716549a49ea35a57856bd710401437b28605b67fcc8b');
+  ('0006_drop_collaboration_snapshot_state_vector.sql', 'b2a02dfce5232db9b975716549a49ea35a57856bd710401437b28605b67fcc8b'),
+  ('0007_rename_collaboration_revision_columns.sql', 'fcf75daab9215174fc5b115faf37e8b3bde8ab702c623b3273461e338602a4e7');

@@ -20,7 +20,7 @@ interface DocumentRow {
 }
 
 interface PersistedUpdateRow {
-  sequence: number | string
+  revision_no: number | string
   update: Buffer
 }
 
@@ -28,7 +28,7 @@ interface PersistedSnapshotRow {
   byte_size: number | string
   etag: string | null
   object_key: string
-  sequence: number | string
+  revision_no: number | string
   sha256: string
 }
 
@@ -134,10 +134,10 @@ export function createMySqlCollaborationPersistence(
     suffix = '',
   ): Promise<PersistedSnapshotRow[]> =>
     connection.queryRows<PersistedSnapshotRow>(
-      `select sequence, object_key, byte_size, sha256, etag
+      `select revision_no, object_key, byte_size, sha256, etag
        from yjs_document_snapshots
        where document_id = ?
-       order by sequence desc
+       order by revision_no desc
        ${suffix}`,
       [documentId],
     )
@@ -171,12 +171,14 @@ export function createMySqlCollaborationPersistence(
           'limit 1 for share',
         )
         const snapshot = snapshotRows[0]
-        const snapshotSequence = snapshot ? parseSequence(snapshot.sequence) : -1
+        const snapshotSequence = snapshot
+          ? parseSequence(snapshot.revision_no)
+          : -1
         const updateRows = await connection.queryRows<PersistedUpdateRow>(
-          `select sequence, \`update\` as \`update\`
+          `select revision_no, \`update\` as \`update\`
            from yjs_document_updates
-           where document_id = ? and sequence > ?
-           order by sequence`,
+           where document_id = ? and revision_no > ?
+           order by revision_no`,
           [document.id, snapshotSequence],
         )
 
@@ -196,7 +198,7 @@ export function createMySqlCollaborationPersistence(
           }
 
           for (const persistedUpdate of updateRows) {
-            parseSequence(persistedUpdate.sequence)
+            parseSequence(persistedUpdate.revision_no)
             Y.applyUpdate(yDocument, persistedUpdate.update)
           }
 
@@ -229,7 +231,7 @@ export function createMySqlCollaborationPersistence(
           [sequence, document.id],
         )
         await connection.execute(
-          `insert into yjs_document_updates (document_id, sequence, \`update\`)
+          `insert into yjs_document_updates (document_id, revision_no, \`update\`)
            values (?, ?, ?)`,
           [document.id, sequence, Buffer.from(update)],
         )
@@ -256,15 +258,15 @@ export function createMySqlCollaborationPersistence(
         const snapshotRows = await readSnapshotRows(connection, document.id)
         const previousSnapshot = snapshotRows[0]
         const previousSequence = previousSnapshot
-          ? parseSequence(previousSnapshot.sequence)
+          ? parseSequence(previousSnapshot.revision_no)
           : -1
         const updateRows = await connection.queryRows<PersistedUpdateRow>(
-          `select sequence, \`update\` as \`update\`
+          `select revision_no, \`update\` as \`update\`
            from yjs_document_updates
            where document_id = ?
-             and sequence > ?
-             and sequence <= ?
-           order by sequence`,
+             and revision_no > ?
+             and revision_no <= ?
+           order by revision_no`,
           [document.id, previousSequence, currentSequence],
         )
         const yDocument = new Y.Doc()
@@ -280,7 +282,7 @@ export function createMySqlCollaborationPersistence(
           }
 
           for (const persistedUpdate of updateRows) {
-            parseSequence(persistedUpdate.sequence)
+            parseSequence(persistedUpdate.revision_no)
             Y.applyUpdate(yDocument, persistedUpdate.update)
           }
 
@@ -291,7 +293,7 @@ export function createMySqlCollaborationPersistence(
           })
           await connection.execute(
             `insert into yjs_document_snapshots
-               (document_id, sequence, object_key, byte_size, sha256, etag)
+               (document_id, revision_no, object_key, byte_size, sha256, etag)
              values (?, ?, ?, ?, ?, ?)
              on duplicate key update object_key = values(object_key),
                                      byte_size = values(byte_size),
@@ -312,12 +314,12 @@ export function createMySqlCollaborationPersistence(
 
         await connection.execute(
           `delete from yjs_document_updates
-           where document_id = ? and sequence <= ?`,
+           where document_id = ? and revision_no <= ?`,
           [document.id, currentSequence],
         )
         await connection.execute(
           `delete from yjs_document_snapshots
-           where document_id = ? and sequence < ?`,
+           where document_id = ? and revision_no < ?`,
           [document.id, currentSequence],
         )
         commitAttempted = true
@@ -386,7 +388,7 @@ export function createMySqlCollaborationPersistence(
         )
         await connection.execute(
           `insert into yjs_document_snapshots
-             (document_id, sequence, object_key, byte_size, sha256, etag)
+             (document_id, revision_no, object_key, byte_size, sha256, etag)
            values (?, ?, ?, ?, ?, ?)`,
           [
             document.id,
