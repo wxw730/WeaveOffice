@@ -137,7 +137,7 @@ function createContentDisposition(
   extension: 'docx' | 'xlsx',
 ): string {
   const encoded = encodeURIComponent(`${title}.${extension}`).replaceAll("'", '%27')
-  return `attachment; filename="WeaveOffice.${extension}"; filename*=UTF-8''${encoded}`
+  return `attachment; filename="CebOffice.${extension}"; filename*=UTF-8''${encoded}`
 }
 
 export interface RegisterExportRoutesOptions {

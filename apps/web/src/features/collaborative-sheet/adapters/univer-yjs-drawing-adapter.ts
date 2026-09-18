@@ -11,7 +11,12 @@ import type {
   LocalCollaborativeSheet,
   LocalCollaborativeWorkbook,
 } from '../collaboration'
-import { normalizeDocumentImageDrawing } from '../../documents'
+import {
+  materializeDocumentImageDrawing,
+  normalizeDocumentImageDrawing,
+  persistDocumentImageDrawing,
+  type DocumentImageStorageContext,
+} from '../../documents'
 
 interface SheetDrawingObserver {
   drawings: Y.Map<CollaborativeDrawingData>
@@ -28,6 +33,7 @@ interface Unsubscribable {
 export interface UniverYjsDrawingAdapterOptions {
   collaborativeWorkbook: LocalCollaborativeWorkbook
   drawingService: ISheetDrawingService
+  imageStorage?: DocumentImageStorageContext
   readOnly?: boolean
   univerAPI: FUniver
   workbookId: string
@@ -113,10 +119,16 @@ export class UniverYjsDrawingAdapter {
           continue
         }
 
+        const clonedDrawing = structuredClone(drawing) as ISheetImage
+        const persistedDrawing = sheet.getDrawing(drawingSearch.drawingId)
         sheet.setDrawing(
-          normalizeDocumentImageDrawing(
-            structuredClone(drawing) as ISheetImage,
-          ),
+          this.options.imageStorage
+            ? persistDocumentImageDrawing(
+                clonedDrawing,
+                persistedDrawing,
+                this.options.imageStorage,
+              )
+            : normalizeDocumentImageDrawing(clonedDrawing),
         )
       }
     }, this.localOrigin)
@@ -191,9 +203,14 @@ export class UniverYjsDrawingAdapter {
         const existingImage = worksheet.getImageById(drawingId)
 
         if (drawing) {
-          const normalizedDrawing = normalizeDocumentImageDrawing(drawing)
-          if (existingImage) worksheet.updateImages([normalizedDrawing])
-          else worksheet.insertImages([normalizedDrawing])
+          const renderedDrawing = this.options.imageStorage
+            ? materializeDocumentImageDrawing(
+                drawing,
+                this.options.imageStorage,
+              )
+            : normalizeDocumentImageDrawing(drawing)
+          if (existingImage) worksheet.updateImages([renderedDrawing])
+          else worksheet.insertImages([renderedDrawing])
         } else if (existingImage) {
           worksheet.deleteImages([existingImage])
         }

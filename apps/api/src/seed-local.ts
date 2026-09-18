@@ -42,7 +42,7 @@ async function seedLocalDatabase(): Promise<void> {
                                status = 'active',
                                trashed_at = null,
                                updated_at = utc_timestamp(3)`,
-      [randomUUID(), userId, LOCAL_DOCUMENT_KEY, 'WeaveOffice Demo'],
+      [randomUUID(), userId, LOCAL_DOCUMENT_KEY, 'CebOffice Demo'],
     )
     const documents = await connection.queryRows<{ id: string }>(
       'select id from documents where collaboration_key = ?',

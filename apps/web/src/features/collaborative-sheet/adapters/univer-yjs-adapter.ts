@@ -5,6 +5,11 @@ import type { ISheetValueChangedEventParams } from '@univerjs/sheets/facade'
 import type * as Y from 'yjs'
 
 import {
+  materializeDocumentImageCellData,
+  persistDocumentImageCellData,
+  type DocumentImageStorageContext,
+} from '../../documents'
+import {
   parseCellIdentityKey,
   toCollaborativeCellData,
   type LocalCollaborativeSheet,
@@ -58,6 +63,7 @@ function isObject(value: unknown): value is object {
 
 export interface UniverYjsAdapterOptions {
   collaborativeWorkbook: LocalCollaborativeWorkbook
+  imageStorage?: DocumentImageStorageContext
   ignoredValueChangeCommandIds?: ReadonlySet<string>
   remoteApplyGuard: UniverYjsRemoteApplyGuard
   univerAPI: FUniver
@@ -194,7 +200,13 @@ export class UniverYjsAdapter {
               data === null
                 ? null
                 : toCollaborativeCellData(
-                    data,
+                    this.options.imageStorage
+                      ? persistDocumentImageCellData(
+                          data,
+                          collaborativeSheet.getCell(row, column),
+                          this.options.imageStorage,
+                        )
+                      : data,
                     styles?.getStyleByCell(data) ?? undefined,
                   ),
           })
@@ -307,7 +319,14 @@ export class UniverYjsAdapter {
       changedCells.push({
         row,
         column,
-        data: data ? collaborativeSheet.resolveCellData(data) : null,
+        data: data
+          ? this.options.imageStorage
+            ? materializeDocumentImageCellData(
+                collaborativeSheet.resolveCellData(data),
+                this.options.imageStorage,
+              )
+            : collaborativeSheet.resolveCellData(data)
+          : null,
       })
     }
 

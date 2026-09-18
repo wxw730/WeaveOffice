@@ -165,6 +165,7 @@ import {
   createDocumentImageIoOverride,
   DOCUMENT_IMAGE_MAX_BYTES,
   listDocumentMembers,
+  materializeDocumentFileSources,
   type DocumentImageStorageContext,
   type DocumentImageIoService,
 } from '../../documents'
@@ -292,6 +293,14 @@ export interface StandaloneSpreadsheetTestDriver {
     width: number,
     height: number,
   ): Promise<string>
+  insertStoredFloatingImage(
+    sheetId: string,
+    row: number,
+    column: number,
+    width: number,
+    height: number,
+    source: string,
+  ): Promise<string>
   insertSheet(name: string): string
   createSharedFilter(
     sheetId: string,
@@ -386,6 +395,14 @@ export interface StandaloneSpreadsheetTestDriver {
   showColumns(sheetId: string, column: number, count: number): void
   showRows(sheetId: string, row: number, count: number): void
   getFloatingImages(sheetId: string): SpreadsheetFloatingImageSnapshot[]
+  getFloatingImageSource(
+    sheetId: string,
+    drawingId: string,
+  ): SpreadsheetFloatingImageSourceSnapshot | null
+  getImageCacheSource(
+    source: string,
+    imageSourceType: ImageSourceType,
+  ): string | null
   unmergeCells(
     sheetId: string,
     row: number,
@@ -399,6 +416,11 @@ export interface SpreadsheetFloatingImageSnapshot {
   drawingId: string
   height: number
   width: number
+}
+
+export interface SpreadsheetFloatingImageSourceSnapshot {
+  imageSourceType: string
+  source: string
 }
 
 export interface SpreadsheetRangeSnapshot {
@@ -434,12 +456,23 @@ export interface StandaloneSpreadsheetOptions {
   viewAllProtectedRanges?: boolean
 }
 
+function materializeWorkbookFileSources(
+  workbookData: IWorkbookData,
+  context: DocumentImageStorageContext,
+): IWorkbookData {
+  return materializeDocumentFileSources(workbookData, context)
+}
+
 export async function createStandaloneSpreadsheet(
   container: HTMLElement,
   workbookData: IWorkbookData,
   options: StandaloneSpreadsheetOptions,
 ): Promise<StandaloneSpreadsheetSession> {
   options.signal?.throwIfAborted()
+
+  const editorWorkbookData = options.imageStorage
+    ? materializeWorkbookFileSources(workbookData, options.imageStorage)
+    : workbookData
 
   const zhCNLocale = mergeLocales(
     DesignZhCN,
@@ -703,7 +736,7 @@ export async function createStandaloneSpreadsheet(
     }
 
     univerAPI = FUniver.newAPI(univer)
-    univerAPI.createWorkbook(workbookData)
+    univerAPI.createWorkbook(editorWorkbookData)
     // The worksheet provider is normally created in the plugin's steady phase.
     // Resolve it eagerly so find/replace is ready as soon as the editor is shown.
     univer.__getInjector().get(SheetsFindReplaceController)
@@ -727,6 +760,7 @@ export async function createStandaloneSpreadsheet(
       })
       adapter = createUniverYjsAdapter({
         collaborativeWorkbook: options.collaborativeWorkbook,
+        imageStorage: options.imageStorage,
         ignoredValueChangeCommandIds: new Set([ReorderRangeMutation.id]),
         remoteApplyGuard,
         univerAPI,
@@ -760,6 +794,7 @@ export async function createStandaloneSpreadsheet(
       drawingAdapter = createUniverYjsDrawingAdapter({
         collaborativeWorkbook: options.collaborativeWorkbook,
         drawingService: sheetDrawingService,
+        imageStorage: options.imageStorage,
         readOnly: options.readOnly,
         univerAPI,
         workbookId: workbookData.id,
@@ -1183,6 +1218,40 @@ export async function createStandaloneSpreadsheet(
       getSheet(sheetId).insertImages([image])
       return image.drawingId
     },
+    async insertStoredFloatingImage(
+      sheetId,
+      row,
+      column,
+      width,
+      height,
+      source,
+    ) {
+      const collaborativeSheet = options.collaborativeWorkbook?.getSheet(sheetId)
+      if (!collaborativeSheet) {
+        throw new Error('Collaborative worksheet is unavailable.')
+      }
+
+      const image = await getSheet(sheetId)
+        .newOverGridImage()
+        .setSource(
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+3MxZ5wAAAABJRU5ErkJggg==',
+          ImageSourceType.BASE64,
+        )
+        .setRow(row)
+        .setColumn(column)
+        .setWidth(width)
+        .setHeight(height)
+        .buildAsync()
+
+      options.collaborativeWorkbook?.document.transact(() => {
+        collaborativeSheet.setDrawing({
+          ...image,
+          imageSourceType: ImageSourceType.UUID,
+          source,
+        })
+      }, 'e2e-stored-floating-image')
+      return image.drawingId
+    },
     insertSheet(name) {
       return getWorkbook().insertSheet(name).getSheetId()
     },
@@ -1500,6 +1569,23 @@ export async function createStandaloneSpreadsheet(
           height: drawing?.transform?.height ?? 0,
           width: drawing?.transform?.width ?? 0,
         }))
+    },
+    getFloatingImageSource(sheetId, drawingId) {
+      const drawing = options.collaborativeWorkbook
+        ?.getSheet(sheetId)
+        ?.getDrawing(drawingId)
+      if (!drawing) return null
+
+      return {
+        imageSourceType: drawing.imageSourceType,
+        source: drawing.source,
+      }
+    },
+    getImageCacheSource(source, imageSourceType) {
+      return (
+        documentImageIoService?.getImageSourceCache(source, imageSourceType)
+          ?.src ?? null
+      )
     },
     unmergeCells(sheetId, row, column, rowCount, columnCount) {
       getSheet(sheetId)

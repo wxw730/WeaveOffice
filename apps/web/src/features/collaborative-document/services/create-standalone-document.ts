@@ -70,6 +70,7 @@ import type { LocalCollaborativeDocument } from '../collaboration'
 import {
   createDocumentImageIoOverride,
   DOCUMENT_IMAGE_MAX_BYTES,
+  materializeDocumentFileSources,
   normalizeDocumentImageDrawings,
   type DocumentImageIoService,
   type DocumentImageStorageContext,
@@ -138,10 +139,12 @@ export async function createStandaloneDocument(
 ): Promise<StandaloneDocumentSession> {
   options.signal?.throwIfAborted()
 
-  const editorDocumentData: IDocumentData = {
-    ...documentData,
-    drawings: normalizeDocumentImageDrawings(documentData.drawings),
-  }
+  const editorDocumentData: IDocumentData = options.imageStorage
+    ? materializeDocumentFileSources(documentData, options.imageStorage)
+    : {
+        ...documentData,
+        drawings: normalizeDocumentImageDrawings(documentData.drawings),
+      }
 
   const univer = new Univer({
     locale: LocaleType.ZH_CN,
@@ -232,6 +235,7 @@ export async function createStandaloneDocument(
       collaborativeDocument: options.collaborativeDocument,
       documentId: documentData.id,
       drawingManagerService,
+      imageStorage: options.imageStorage,
       univerAPI,
     })
     // Docs Drawing UI wires its image renderer during the rendered lifecycle.

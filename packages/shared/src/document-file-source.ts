@@ -1,5 +1,7 @@
 const DOCUMENT_FILE_SOURCE_PROTOCOL = 'weaveoffice-file:'
 const FILE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
+const DOCUMENT_FILE_SOURCE_PATTERN =
+  /^weaveoffice-file:\/\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/image\.([a-z0-9]+)$/iu
 
 export interface DocumentFileSource {
   fileId: string
@@ -29,31 +31,11 @@ export function createDocumentFileSource(
 export function parseDocumentFileSource(
   source: string,
 ): DocumentFileSource | undefined {
-  if (!source.startsWith(`${DOCUMENT_FILE_SOURCE_PROTOCOL}//`)) {
-    return undefined
-  }
+  const match = DOCUMENT_FILE_SOURCE_PATTERN.exec(source)
+  if (!match?.[1] || !match[2]) return undefined
 
-  try {
-    const url = new URL(source)
-    const extension = url.pathname.match(/\.([a-z0-9]+)$/iu)?.[1]
-    if (
-      url.protocol !== DOCUMENT_FILE_SOURCE_PROTOCOL ||
-      !FILE_ID_PATTERN.test(url.hostname) ||
-      url.username !== '' ||
-      url.password !== '' ||
-      url.port !== '' ||
-      url.search !== '' ||
-      url.hash !== '' ||
-      !extension
-    ) {
-      return undefined
-    }
-
-    return {
-      fileId: url.hostname,
-      extension: extension.toLowerCase(),
-    }
-  } catch {
-    return undefined
+  return {
+    fileId: match[1].toLowerCase(),
+    extension: match[2].toLowerCase(),
   }
 }

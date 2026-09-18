@@ -206,5 +206,5 @@ export function publishSpreadsheetInitializationPerformance(
       detail: snapshot,
     }),
   )
-  console.info('[WeaveOffice] 表格初始化性能', snapshot)
+  console.info('[CebOffice] 表格初始化性能', snapshot)
 }

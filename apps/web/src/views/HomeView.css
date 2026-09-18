@@ -25,21 +25,11 @@
 }
 
 .brand__mark {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  grid-template-columns: repeat(2, 7px);
-  place-content: center;
-  gap: 3px;
-  border-radius: var(--el-border-radius-base);
-  background: var(--el-color-primary);
-}
-
-.brand__mark i {
-  width: 7px;
-  height: 7px;
-  border-radius: 1px;
-  background: var(--el-color-white);
+  display: block;
+  width: 62px;
+  height: 25px;
+  flex: 0 0 auto;
+  object-fit: contain;
 }
 
 .account-row {

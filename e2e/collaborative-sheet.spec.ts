@@ -2899,6 +2899,153 @@ test('floating image resize keeps its ratio and converges after refresh', async 
   }
 })
 
+test('object-stored images use HTTP sources for peers and refresh while Yjs keeps the stable source', async ({
+  browser,
+}) => {
+  const roomId = `stored-image-${Date.now()}-${randomUUID()}`
+  const fileId = '12345678-1234-4123-8123-123456789abc'
+  const stableSource = `weaveoffice-file://${fileId}/image.png`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstRequests: string[] = []
+  const secondRequests: string[] = []
+  const failedPrivateProtocolRequests: string[] = []
+  const pageErrors: string[] = []
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+3MxZ5wAAAABJRU5ErkJggg==',
+    'base64',
+  )
+
+  const installImageRoute = async (
+    context: typeof firstContext,
+    requests: string[],
+  ): Promise<void> => {
+    await context.route(
+      `**/api/v1/documents/${roomId}/files/${fileId}*`,
+      async (route) => {
+        requests.push(route.request().url())
+        await route.fulfill({
+          body: png,
+          contentType: 'image/png',
+          status: 200,
+        })
+      },
+    )
+  }
+
+  await installImageRoute(firstContext, firstRequests)
+  await installImageRoute(secondContext, secondRequests)
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  for (const page of [firstPage, secondPage]) {
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    page.on('requestfailed', (request) => {
+      if (request.url().startsWith('weaveoffice-file:')) {
+        failedPrivateProtocolRequests.push(request.url())
+      }
+    })
+  }
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    const legacyBase64CacheSource = await firstPage.evaluate(
+      (source) =>
+        window.__COLLABORATIVE_SHEET_E2E__?.getImageCacheSource(
+          source,
+          'BASE64',
+        ) ?? null,
+      stableSource,
+    )
+    expect(legacyBase64CacheSource).not.toBeNull()
+    expect(new URL(legacyBase64CacheSource ?? '').pathname).toBe(
+      `/api/v1/documents/${roomId}/files/${fileId}`,
+    )
+    expect(legacyBase64CacheSource).not.toContain('weaveoffice-file:')
+
+    const drawingId = await firstPage.evaluate(
+      async ({ sheetId, source }) => {
+        const driver = window.__COLLABORATIVE_SHEET_E2E__
+        if (!driver) throw new Error('Spreadsheet E2E driver is not ready.')
+        return driver.insertStoredFloatingImage(
+          sheetId,
+          1,
+          1,
+          240,
+          120,
+          source,
+        )
+      },
+      { sheetId: INITIAL_SHEET_ID, source: stableSource },
+    )
+
+    await expect.poll(() => firstRequests.length).toBeGreaterThan(0)
+    await expect.poll(() => secondRequests.length).toBeGreaterThan(0)
+    await expect
+      .poll(() =>
+        secondPage.evaluate(
+          ({ sheetId, drawingId }) =>
+            window.__COLLABORATIVE_SHEET_E2E__
+              ?.getFloatingImages(sheetId)
+              .find((image) => image.drawingId === drawingId),
+          { sheetId: INITIAL_SHEET_ID, drawingId },
+        ),
+      )
+      .toEqual({ drawingId, width: 240, height: 120 })
+
+    expect(
+      await secondPage.evaluate(
+        ({ sheetId, drawingId }) =>
+          window.__COLLABORATIVE_SHEET_E2E__?.setFloatingImageSize(
+            sheetId,
+            drawingId,
+            360,
+            180,
+          ),
+        { sheetId: INITIAL_SHEET_ID, drawingId },
+      ),
+    ).toBe(true)
+
+    await expect
+      .poll(() =>
+        firstPage.evaluate(
+          ({ sheetId, drawingId }) =>
+            window.__COLLABORATIVE_SHEET_E2E__?.getFloatingImageSource(
+              sheetId,
+              drawingId,
+            ),
+          { sheetId: INITIAL_SHEET_ID, drawingId },
+        ),
+      )
+      .toEqual({ imageSourceType: 'UUID', source: stableSource })
+
+    await firstPage.reload()
+    await waitForSpreadsheet(firstPage)
+    await expect
+      .poll(() =>
+        firstPage.evaluate(
+          ({ sheetId, drawingId }) =>
+            window.__COLLABORATIVE_SHEET_E2E__
+              ?.getFloatingImages(sheetId)
+              .find((image) => image.drawingId === drawingId),
+          { sheetId: INITIAL_SHEET_ID, drawingId },
+        ),
+      )
+      .toEqual({ drawingId, width: 360, height: 180 })
+
+    expect(failedPrivateProtocolRequests).toEqual([])
+    expect(pageErrors).toEqual([])
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
 test('cell notes synchronize metadata, dimensions, undo, and refresh', async ({
   browser,
 }) => {

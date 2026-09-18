@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { Clock3, Save } from '@lucide/vue'
 import type { DocumentType } from '@weaveoffice/shared'
 import {
   ElButton,
@@ -265,11 +264,9 @@ onBeforeUnmount(() =>
       :disabled="saving"
       @click="saveCurrentVersion"
     >
-      <Save :size="15" />
       保存
     </el-button>
     <el-button size="small" @click="openVersions">
-      <Clock3 :size="15" />
       查看版本
     </el-button>
   </div>

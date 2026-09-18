@@ -586,11 +586,14 @@ onMounted(() => void loadDocuments())
 <template>
   <el-container class="home-page" direction="vertical">
     <el-header class="topbar">
-      <RouterLink class="brand" to="/" aria-label="WeaveOffice 首页">
-        <span class="brand__mark" aria-hidden="true">
-          <i></i><i></i><i></i><i></i>
-        </span>
-        <span>WeaveOffice</span>
+      <RouterLink class="brand" to="/" aria-label="CebOffice 首页">
+        <img
+          class="brand__mark"
+          src="/small_logo.png"
+          alt=""
+          aria-hidden="true"
+        />
+        <span>CebOffice</span>
       </RouterLink>
       <div v-if="currentUser" class="account-row">
         <el-avatar :size="34">{{ accountInitial }}</el-avatar>
@@ -894,7 +897,7 @@ onMounted(() => void loadDocuments())
         >
           <template #extra>
             <RouterLink to="/login">
-              <el-button type="primary">登录 WeaveOffice</el-button>
+              <el-button type="primary">登录 CebOffice</el-button>
             </RouterLink>
           </template>
         </el-result>

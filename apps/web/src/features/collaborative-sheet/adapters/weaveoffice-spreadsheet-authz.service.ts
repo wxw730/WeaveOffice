@@ -454,7 +454,7 @@ export class WeaveOfficeSpreadsheetAuthzService implements IAuthzIoService {
     return (
       collaborator?.subject ?? {
         avatar: '',
-        name: this.options.currentUserId ?? 'WeaveOffice user',
+        name: this.options.currentUserId ?? 'CebOffice user',
         userID: this.options.currentUserId ?? 'anonymous',
       }
     )

@@ -264,7 +264,7 @@ onMounted(() => void loadMembers())
               {{ adding ? '添加中…' : '添加成员' }}
             </button>
           </div>
-          <p>对方需要先注册 WeaveOffice 账号。</p>
+          <p>对方需要先注册 CebOffice 账号。</p>
         </form>
 
         <p v-else class="members-dialog__readonly">

@@ -6,12 +6,18 @@ interface RuntimeConfigFile {
     roomIdleTimeoutMinutes?: unknown
     webSocketUrl?: unknown
   }
+  diagnostics?: {
+    imageLogging?: unknown
+  }
 }
 
 export interface RuntimeConfig {
   collaboration: {
     roomIdleTimeoutMs: number
     webSocketUrl: string
+  }
+  diagnostics: {
+    imageLogging: boolean
   }
 }
 
@@ -21,6 +27,9 @@ const defaultRuntimeConfig: RuntimeConfig = {
     webSocketUrl:
       import.meta.env.VITE_COLLABORATION_WS_URL?.trim().replace(/\/$/u, '') ||
       DEFAULT_COLLABORATION_WEBSOCKET_URL,
+  },
+  diagnostics: {
+    imageLogging: false,
   },
 }
 
@@ -52,6 +61,9 @@ function normalizeRuntimeConfig(value: unknown): RuntimeConfig {
     collaboration: {
       roomIdleTimeoutMs,
       webSocketUrl,
+    },
+    diagnostics: {
+      imageLogging: config?.diagnostics?.imageLogging === true,
     },
   }
 }
@@ -102,10 +114,16 @@ export async function loadRuntimeConfig(): Promise<void> {
       throw new Error(`HTTP ${response.status}`)
     }
     runtimeConfig = normalizeRuntimeConfig(await response.json())
+    if (runtimeConfig.diagnostics.imageLogging) {
+      console.log(
+        '[CebOffice:image-debug]',
+        '图片诊断日志已启用；日志不会输出 Base64、访问令牌或对象存储凭据。',
+      )
+    }
   } catch (error) {
     runtimeConfig = defaultRuntimeConfig
     console.warn(
-      '[runtime-config] Failed to load runtime-config.json; using the 3-minute default.',
+      '[runtime-config] Failed to load runtime-config.json; using defaults.',
       error,
     )
   }

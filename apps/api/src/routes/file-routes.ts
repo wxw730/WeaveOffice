@@ -159,7 +159,7 @@ function sendFileError(reply: ApiReply, error: FileServiceError) {
 function createContentDisposition(file: UploadedFile): string {
   const disposition = file.purpose === 'image' ? 'inline' : 'attachment'
   const encoded = encodeURIComponent(file.originalName).replaceAll("'", '%27')
-  return `${disposition}; filename="WeaveOffice-file"; filename*=UTF-8''${encoded}`
+  return `${disposition}; filename="CebOffice-file"; filename*=UTF-8''${encoded}`
 }
 
 async function readAuthorizedAccess(

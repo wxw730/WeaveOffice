@@ -83,7 +83,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
     page.locator('.standalone-spreadsheet > .presence-bar'),
   ).toHaveCount(0)
   await expect(page.locator('.sheet-page__document')).toHaveText(
-    'WeaveOffice Demo',
+    'CebOffice Demo',
   )
 
   await page
@@ -157,7 +157,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
   await expect(page.getByRole('heading', { name: '我的文档' })).toBeVisible()
   const demoDocument = page
     .locator('.document-card')
-    .filter({ has: page.getByRole('link', { name: 'WeaveOffice Demo' }) })
+    .filter({ has: page.getByRole('link', { name: 'CebOffice Demo' }) })
   await expect(demoDocument).toBeVisible()
   const demoDocumentId = await demoDocument
     .locator('[data-document-id]')
@@ -196,7 +196,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
   const homeErrorMessage = page.locator('.el-message--error')
   await expect(homeErrorMessage).toContainText('服务连接失败')
   await stableDemoDocument
-    .getByRole('link', { name: 'WeaveOffice Demo' })
+    .getByRole('link', { name: 'CebOffice Demo' })
     .click()
   await expect(page).toHaveURL(/\/collaborative-sheet\/demo$/)
   await expect(homeErrorMessage).toHaveCount(0)
@@ -214,10 +214,10 @@ test('login cookie protects the document route and authenticates WebSocket acces
     }),
   ).toBeVisible()
   await stableDemoDocument.getByRole('button', { name: '重命名' }).click()
-  await stableDemoDocument.getByLabel('文档名称').fill('WeaveOffice Demo')
+  await stableDemoDocument.getByLabel('文档名称').fill('CebOffice Demo')
   await stableDemoDocument.getByRole('button', { name: '保存' }).click()
   await expect(
-    stableDemoDocument.getByRole('link', { name: 'WeaveOffice Demo' }),
+    stableDemoDocument.getByRole('link', { name: 'CebOffice Demo' }),
   ).toBeVisible()
 
   const importTitle = `浏览器导入-${randomUUID()}`

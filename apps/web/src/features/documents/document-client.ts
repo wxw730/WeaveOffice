@@ -255,7 +255,7 @@ function readDownloadFileName(
     }
   }
 
-  return `${fallbackTitle || 'WeaveOffice'}.${extension}`
+  return `${fallbackTitle || 'CebOffice'}.${extension}`
 }
 
 export async function exportXlsxDocument(

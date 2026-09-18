@@ -104,7 +104,7 @@ const submit = async (): Promise<void> => {
 <template>
   <main class="login-page">
     <form class="login-card" novalidate @submit.prevent="submit">
-      <p class="login-card__eyebrow">WeaveOffice</p>
+      <p class="login-card__eyebrow">CebOffice</p>
       <h1>{{ title }}</h1>
 
       <label v-if="mode === 'register'">

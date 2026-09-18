@@ -15,7 +15,13 @@ import {
 import type * as Y from 'yjs'
 
 import type { LocalCollaborativeDocument } from '../collaboration/local-collaborative-document'
-import { normalizeDocumentImageDrawings } from '../../documents'
+import {
+  materializeDocumentFileSources,
+  normalizeDocumentImageDrawings,
+  persistDocumentFileSources,
+  persistDocumentImageDrawings,
+  type DocumentImageStorageContext,
+} from '../../documents'
 
 function createDocumentBodyFragment(
   body: IDocumentBody,
@@ -118,6 +124,7 @@ export interface UniverYjsDocumentAdapterOptions {
   collaborativeDocument: LocalCollaborativeDocument
   documentId: string
   drawingManagerService?: IDrawingManagerService
+  imageStorage?: DocumentImageStorageContext
   univerAPI: FUniver
 }
 
@@ -238,7 +245,7 @@ export class UniverYjsDocumentAdapter {
     if (!snapshot?.body) return
 
     this.options.collaborativeDocument.applyDocumentData(
-      snapshot,
+      this.prepareSnapshotForPersistence(snapshot),
       this.localOrigin,
     )
   }
@@ -288,7 +295,7 @@ export class UniverYjsDocumentAdapter {
         }
       }
       this.options.collaborativeDocument.applyDocumentData(
-        nextSnapshot,
+        this.prepareSnapshotForPersistence(nextSnapshot),
         this.localOrigin,
       )
     })
@@ -316,6 +323,28 @@ export class UniverYjsDocumentAdapter {
       ?.getSnapshot()
   }
 
+  private prepareSnapshotForPersistence(
+    snapshot: IDocumentData,
+  ): IDocumentData {
+    if (!this.options.imageStorage) return snapshot
+
+    const persistedSnapshot =
+      this.options.collaborativeDocument.toDocumentData(snapshot)
+    const restoredSnapshot = persistDocumentFileSources(
+      snapshot,
+      persistedSnapshot,
+      this.options.imageStorage,
+    )
+    return {
+      ...restoredSnapshot,
+      drawings: persistDocumentImageDrawings(
+        restoredSnapshot.drawings,
+        persistedSnapshot.drawings,
+        this.options.imageStorage,
+      ),
+    }
+  }
+
   private executeRemoteMutation(actions: JSONXActions): void {
     const params: IRichTextEditingMutationParams = {
       unitId: this.options.documentId,
@@ -336,10 +365,17 @@ export class UniverYjsDocumentAdapter {
 
     const collaborativeSnapshot =
       this.options.collaborativeDocument.toDocumentData(currentSnapshot)
-    const targetSnapshot: IDocumentData = {
-      ...collaborativeSnapshot,
-      drawings: normalizeDocumentImageDrawings(collaborativeSnapshot.drawings),
-    }
+    const targetSnapshot: IDocumentData = this.options.imageStorage
+      ? materializeDocumentFileSources(
+          collaborativeSnapshot,
+          this.options.imageStorage,
+        )
+      : {
+          ...collaborativeSnapshot,
+          drawings: normalizeDocumentImageDrawings(
+            collaborativeSnapshot.drawings,
+          ),
+        }
     const targetBody = targetSnapshot.body
     if (!targetBody) return
 

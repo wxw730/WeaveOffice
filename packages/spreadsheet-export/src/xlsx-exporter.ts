@@ -634,7 +634,7 @@ export async function exportWorkbookToXlsxWithFeatures(
   options: SpreadsheetExportOptions = {},
 ): Promise<SpreadsheetExportResult> {
   const target = new ExcelJS.Workbook()
-  target.creator = 'WeaveOffice'
+  target.creator = 'CebOffice'
   target.created = new Date()
   target.calcProperties.fullCalcOnLoad = true
   const usedNames = new Set<string>()
