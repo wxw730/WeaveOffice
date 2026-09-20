@@ -25,6 +25,7 @@ COPY packages/sharing/package.json packages/sharing/package.json
 COPY packages/spreadsheet-export/package.json packages/spreadsheet-export/package.json
 COPY packages/spreadsheet-import/package.json packages/spreadsheet-import/package.json
 COPY scripts/patch-univer-context-menu.mjs scripts/patch-univer-context-menu.mjs
+COPY scripts/patch-univer-sheet-facade.mjs scripts/patch-univer-sheet-facade.mjs
 
 RUN npm ci --no-audit --no-fund
 

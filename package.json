@@ -13,7 +13,7 @@
   },
   "type": "module",
   "scripts": {
-    "patch:univer": "node scripts/patch-univer-context-menu.mjs",
+    "patch:univer": "node scripts/patch-univer-context-menu.mjs && node scripts/patch-univer-sheet-facade.mjs",
     "postinstall": "npm run patch:univer",
     "predev": "npm run patch:univer",
     "dev": "vite --config apps/web/vite.config.ts",
