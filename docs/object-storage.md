@@ -1,6 +1,6 @@
 # CebOffice 对象存储设计
 
-最后更新：2026-09-18
+最后更新：2026-09-20
 
 ## 1. 当前范围
 
@@ -103,12 +103,11 @@ Yjs Update 补偿删除，避免向用户返回半成功文档。成功时原始
 当前文档和当前访问方式生成受保护的下载地址；因此成员访问和分享访问使用同一份 Yjs 数据。
 Word 的剪贴板服务还需要单独注册 `onBeforePasteImage` 钩子，将 Ctrl/Command+V 获得的图片文件
 接到同一个上传服务；否则 Univer Docs 会默认把粘贴图片转换成 Base64。
-稳定引用在持久化模型中使用 `ImageSourceType.UUID`。工作簿或 Word 文档进入 Univer 前，统一将
-浮动图片、单元格富文本图片、Word 图片以及 JSON 编码资源中的稳定引用物化为当前文档的同源
-`/api/v1/documents/.../files/...` 地址和 `ImageSourceType.URL`，避免任何 Univer 初始化、协同回放、
-拖动或缩放路径把私有协议直接交给浏览器。编辑器数据写回 Yjs 前执行反向转换，恢复原来的
-`weaveoffice-file://...` 和 `UUID` 类型，因此 API 地址、部署域名和分享令牌不会进入协同数据。
-转换采用结构共享，未包含图片引用的数据分支不会复制；早期版本保存为 `URL` 类型的稳定引用也会
+稳定引用在持久化模型中使用 `ImageSourceType.UUID`。图片进入 Univer 的加载服务，以及浮动图片、
+单元格富文本图片和 Word 图片的协同回放边界时，会将稳定引用转换为当前文档的同源
+`/api/v1/documents/.../files/...` 地址；编辑器中的地址写回 Yjs 前恢复为原来的
+`weaveoffice-file://...` 和 `UUID` 类型。因此 API 地址、部署域名和分享令牌不会进入协同数据。
+转换只检查已知图片字段，不递归扫描整个工作簿或文档；早期版本保存为 `URL` 类型的稳定引用也会
 在边界自动兼容，不需要迁移 Yjs 数据或对象文件。
 
 如果 `memory`/`leveldb` 轻量环境完全没有配置对象存储、文件路由返回 404，编辑器会回退到原有 Base64 存储方式，
@@ -126,23 +125,6 @@ Word 的剪贴板服务还需要单独注册 `onBeforePasteImage` 钩子，将 C
 `documents/{documentId}/collaboration-snapshots/{sequence}-{uuid}.yjs`，MySQL
 `yjs_document_snapshots` 只记录对象键、字节数、SHA-256、ETag 和序号。读取时必须核对
 正文大小与 SHA-256；快照对象与用户可见的 `archive` 手动版本相互独立。
-
-### 图片浏览器诊断日志
-
-图片上传后刷新、协同窗口回放或渲染异常时，可在 Web 挂载的 `runtime-config.json` 中临时启用：
-
-```json
-{
-  "diagnostics": {
-    "imageLogging": true
-  }
-}
-```
-
-重启 Web 并刷新浏览器后，在控制台筛选 `[CebOffice:image-debug]`。日志覆盖对象存储上传结果、Yjs
-稳定引用的物化与反向持久化、Univer 图片服务解析、缓存命中以及浏览器图片加载成功/失败。文档 ID
-和文件 ID 会脱敏，日志只记录 URL 类型而不记录实际 URL，不会输出 Base64、Cookie、分享令牌或
-对象存储凭据。完成排查后将开关恢复为 `false`。
 
 ## 6. 本地验证
 

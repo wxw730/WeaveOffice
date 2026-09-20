@@ -22,25 +22,6 @@ test('editor image service stores a token-free reference and preserves optional-
   page,
 }) => {
   let uploadedByteLength = 0
-  const diagnosticMessages: string[] = []
-  page.on('console', (message) => {
-    if (message.text().includes('[CebOffice:image-debug]')) {
-      diagnosticMessages.push(message.text())
-    }
-  })
-  await page.route('**/runtime-config.json', async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        collaboration: {
-          roomIdleTimeoutMinutes: 3,
-          webSocketUrl: '/collaboration',
-        },
-        diagnostics: { imageLogging: true },
-      }),
-    })
-  })
   await page.route('**/api/v1/documents/**/files?*', async (route) => {
     if (route.request().url().includes('fallback-document')) {
       await route.fulfill({
@@ -102,15 +83,6 @@ test('editor image service stores a token-free reference and preserves optional-
       ): T
       materializeDocumentImageCellData<T extends object>(
         cellData: T,
-        context: { collaborationKey: string; shareToken?: string },
-      ): T
-      materializeDocumentFileSources<T>(
-        value: T,
-        context: { collaborationKey: string; shareToken?: string },
-      ): T
-      persistDocumentFileSources<T>(
-        value: T,
-        persistedValue: unknown,
         context: { collaborationKey: string; shareToken?: string },
       ): T
       persistDocumentImageDrawing<T extends {
@@ -233,34 +205,6 @@ test('editor image service stores a token-free reference and preserves optional-
         shareToken: 'local-share-token',
       },
     )
-    const materializedResource = imageModule.materializeDocumentFileSources(
-      JSON.stringify({
-        drawing: {
-          imageSourceType: 'BASE64',
-          source:
-            'weaveoffice-file://12345678-1234-4123-8123-123456789abc/image.png',
-        },
-      }),
-      {
-        collaborationKey: 'runtime-document',
-        shareToken: 'local-share-token',
-      },
-    )
-    const persistedResource = JSON.stringify({
-      drawing: {
-        imageSourceType: 'UUID',
-        source:
-          'weaveoffice-file://12345678-1234-4123-8123-123456789abc/image.png',
-      },
-    })
-    const restoredResource = imageModule.persistDocumentFileSources(
-      materializedResource,
-      persistedResource,
-      {
-        collaborationKey: 'runtime-document',
-        shareToken: 'local-share-token',
-      },
-    )
     service.dispose()
 
     const fallbackService = new imageModule.DocumentImageIoService({
@@ -287,22 +231,9 @@ test('editor image service stores a token-free reference and preserves optional-
       materializedSourceType: materializedDrawing.imageSourceType ?? '',
       materializedCellSource:
         materializedCell.p.drawings.image.source ?? '',
-      materializedResourceSource: (
-        JSON.parse(materializedResource) as {
-          drawing: { imageSourceType: string; source: string }
-        }
-      ).drawing.source,
-      materializedResourceSourceType: (
-        JSON.parse(materializedResource) as {
-          drawing: { imageSourceType: string; source: string }
-        }
-      ).drawing.imageSourceType,
       persistedSource: persistedDrawing.source ?? '',
       persistedSourceType: persistedDrawing.imageSourceType ?? '',
       restoredCellSource: restoredCell.p.drawings.image.source ?? '',
-      restoredResource: JSON.parse(restoredResource) as {
-        drawing: { imageSourceType: string; source: string }
-      },
     }
   })
 
@@ -319,17 +250,9 @@ test('editor image service stores a token-free reference and preserves optional-
   expect(result.materializedSource).toBe(result.resolved)
   expect(result.materializedSourceType).toBe('URL')
   expect(result.materializedCellSource).toBe(result.resolved)
-  expect(result.materializedResourceSource).toBe(result.resolved)
-  expect(result.materializedResourceSourceType).toBe('URL')
   expect(result.persistedSource).toBe(result.source)
   expect(result.persistedSourceType).toBe('UUID')
   expect(result.restoredCellSource).toBe(result.source)
-  expect(result.restoredResource).toEqual({
-    drawing: {
-      imageSourceType: 'UUID',
-      source: result.source,
-    },
-  })
   expect(result.previewSource).toMatch(/^blob:/u)
   expect(result.resolved).toBe(
     '/api/v1/documents/runtime-document/files/12345678-1234-4123-8123-123456789abc?shareToken=local-share-token',
@@ -344,11 +267,6 @@ test('editor image service stores a token-free reference and preserves optional-
   )
   expect(result.legacyBase64CacheSource).not.toContain('weaveoffice-file:')
   expect(result.fallbackSource).toMatch(/^data:image\/png;base64,/u)
-  await expect
-    .poll(() => diagnosticMessages.join('\n'))
-    .toContain('image-cache-resolve-stable-marker')
-  expect(diagnosticMessages.join('\n')).not.toContain('local-share-token')
-  expect(diagnosticMessages.join('\n')).not.toContain('data:image')
 })
 
 test('stored Word images use the HTTP file route after peer replay and editor recreation', async ({

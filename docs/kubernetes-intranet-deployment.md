@@ -223,10 +223,6 @@ API 和 Collaboration 镜像的默认启动命令会自动尝试读取 `/etc/wea
 分别只读挂载到 `/usr/share/nginx/html/runtime-config.json` 和 `/etc/nginx/nginx.conf`；只挂载单个
 Nginx 主配置文件，不覆盖镜像自带的 `/etc/nginx/mime.types`。
 
-`runtime-config.json` 中的 `diagnostics.imageLogging` 默认是 `false`。排查内网图片问题时可改成
-`true`，重启 Web Pod 并刷新浏览器，然后在控制台筛选 `[CebOffice:image-debug]`；排查结束后恢复
-为 `false`。日志不会打印 Base64、分享令牌或对象存储密钥。
-
 ## 6. 修改镜像地址
 
 分别修改以下三处：

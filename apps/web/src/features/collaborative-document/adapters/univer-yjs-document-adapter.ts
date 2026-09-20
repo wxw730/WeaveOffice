@@ -16,9 +16,8 @@ import type * as Y from 'yjs'
 
 import type { LocalCollaborativeDocument } from '../collaboration/local-collaborative-document'
 import {
-  materializeDocumentFileSources,
+  materializeDocumentImageDrawings,
   normalizeDocumentImageDrawings,
-  persistDocumentFileSources,
   persistDocumentImageDrawings,
   type DocumentImageStorageContext,
 } from '../../documents'
@@ -330,15 +329,10 @@ export class UniverYjsDocumentAdapter {
 
     const persistedSnapshot =
       this.options.collaborativeDocument.toDocumentData(snapshot)
-    const restoredSnapshot = persistDocumentFileSources(
-      snapshot,
-      persistedSnapshot,
-      this.options.imageStorage,
-    )
     return {
-      ...restoredSnapshot,
+      ...snapshot,
       drawings: persistDocumentImageDrawings(
-        restoredSnapshot.drawings,
+        snapshot.drawings,
         persistedSnapshot.drawings,
         this.options.imageStorage,
       ),
@@ -365,17 +359,15 @@ export class UniverYjsDocumentAdapter {
 
     const collaborativeSnapshot =
       this.options.collaborativeDocument.toDocumentData(currentSnapshot)
-    const targetSnapshot: IDocumentData = this.options.imageStorage
-      ? materializeDocumentFileSources(
-          collaborativeSnapshot,
-          this.options.imageStorage,
-        )
-      : {
-          ...collaborativeSnapshot,
-          drawings: normalizeDocumentImageDrawings(
+    const targetSnapshot: IDocumentData = {
+      ...collaborativeSnapshot,
+      drawings: this.options.imageStorage
+        ? materializeDocumentImageDrawings(
             collaborativeSnapshot.drawings,
-          ),
-        }
+            this.options.imageStorage,
+          )
+        : normalizeDocumentImageDrawings(collaborativeSnapshot.drawings),
+    }
     const targetBody = targetSnapshot.body
     if (!targetBody) return
 

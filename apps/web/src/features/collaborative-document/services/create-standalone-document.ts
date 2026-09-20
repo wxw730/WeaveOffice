@@ -70,7 +70,7 @@ import type { LocalCollaborativeDocument } from '../collaboration'
 import {
   createDocumentImageIoOverride,
   DOCUMENT_IMAGE_MAX_BYTES,
-  materializeDocumentFileSources,
+  materializeDocumentImageDrawings,
   normalizeDocumentImageDrawings,
   type DocumentImageIoService,
   type DocumentImageStorageContext,
@@ -139,12 +139,15 @@ export async function createStandaloneDocument(
 ): Promise<StandaloneDocumentSession> {
   options.signal?.throwIfAborted()
 
-  const editorDocumentData: IDocumentData = options.imageStorage
-    ? materializeDocumentFileSources(documentData, options.imageStorage)
-    : {
-        ...documentData,
-        drawings: normalizeDocumentImageDrawings(documentData.drawings),
-      }
+  const editorDocumentData: IDocumentData = {
+    ...documentData,
+    drawings: options.imageStorage
+      ? materializeDocumentImageDrawings(
+          documentData.drawings,
+          options.imageStorage,
+        )
+      : normalizeDocumentImageDrawings(documentData.drawings),
+  }
 
   const univer = new Univer({
     locale: LocaleType.ZH_CN,

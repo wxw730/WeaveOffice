@@ -2,8 +2,5 @@
   "collaboration": {
     "roomIdleTimeoutMinutes": 3,
     "webSocketUrl": "/collaboration"
-  },
-  "diagnostics": {
-    "imageLogging": false
   }
 }

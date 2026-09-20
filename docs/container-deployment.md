@@ -121,9 +121,6 @@ OBJECT_STORAGE_FORCE_PATH_STYLE=true
   "collaboration": {
     "roomIdleTimeoutMinutes": 3,
     "webSocketUrl": "/collaboration"
-  },
-  "diagnostics": {
-    "imageLogging": false
   }
 }
 ```
@@ -131,11 +128,6 @@ OBJECT_STORAGE_FORCE_PATH_STYLE=true
 相对地址 `/collaboration` 会根据当前网页自动使用 `ws://` 或 `wss://`。如 WebSocket 使用独立
 域名，也可以填写完整的 `wss://collaboration.example.com/collaboration`。该文件会被浏览器读取，
 禁止放置任何密码和密钥。
-
-排查图片上传后刷新、协同回放或渲染失败时，可临时将
-`diagnostics.imageLogging` 改为 `true`，重启 Web 并刷新浏览器。浏览器控制台会输出
-`[CebOffice:image-debug]` 结构化日志；日志中的文档和文件 ID 已脱敏，不包含 Base64、分享令牌或
-对象存储凭据。排查结束后应恢复为 `false`。
 
 ### 内网 HTTPS 私有 CA
 

@@ -14,13 +14,6 @@ export default defineConfig(({ mode }) => {
   const collaborationProxyTarget =
     environment.VITE_COLLABORATION_PROXY_TARGET?.trim() ||
     'ws://localhost:1234'
-  const proxy = {
-    '/api': apiProxyTarget,
-    '/collaboration': {
-      target: collaborationProxyTarget,
-      ws: true,
-    },
-  }
 
   return {
     root: appRoot,
@@ -30,9 +23,14 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: true,
       outDir: '../../dist/web',
     },
-    preview: { proxy },
     server: {
-      proxy,
+      proxy: {
+        '/api': apiProxyTarget,
+        '/collaboration': {
+          target: collaborationProxyTarget,
+          ws: true,
+        },
+      },
     },
   }
 })
