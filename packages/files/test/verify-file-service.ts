@@ -135,6 +135,21 @@ async function verify(): Promise<void> {
   assert.equal(imported.purpose, 'import')
   assert.match(imported.objectKey, /\/import\//u)
 
+  const preallocatedImageId = '33333333-3333-4333-8333-333333333333'
+  const importedImage = await harness.service.upload({
+    body: new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]),
+    contentType: 'image/png',
+    documentId: '11111111-1111-4111-8111-111111111111',
+    fileId: preallocatedImageId,
+    originalName: 'excel-image-1.png',
+    ownerId: '22222222-2222-4222-8222-222222222222',
+    purpose: 'image',
+  })
+  assert.equal(importedImage.id, preallocatedImageId)
+  assert.match(importedImage.objectKey, new RegExp(`${preallocatedImageId}\\.png$`, 'u'))
+
   const archived = await harness.service.upload({
     body: new Uint8Array([1, 2, 3, 4]),
     contentType: 'application/vnd.weaveoffice.yjs-update',
@@ -165,6 +180,23 @@ async function verify(): Promise<void> {
       ),
     (error: unknown) =>
       error instanceof FileServiceError && error.code === 'FILE_NOT_FOUND',
+  )
+  await assert.rejects(
+    () =>
+      harness.service.upload({
+        body: new Uint8Array([
+          0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+        ]),
+        contentType: 'image/png',
+        documentId: '11111111-1111-4111-8111-111111111111',
+        fileId: 'invalid-file-id',
+        originalName: 'invalid.png',
+        ownerId: '22222222-2222-4222-8222-222222222222',
+        purpose: 'image',
+      }),
+    (error: unknown) =>
+      error instanceof FileServiceError &&
+      error.code === 'FILE_CONTENT_INVALID',
   )
   await assert.rejects(
     () =>

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { Buffer } from 'node:buffer'
 
 import type {
   BooleanNumber,
@@ -27,13 +28,19 @@ import ExcelJS, {
   type Color,
   type DataValidation,
   type Font,
+  type Image,
+  type IAnchor,
+  type Style,
+  type Workbook,
   type Worksheet,
 } from 'exceljs'
 import JSZip from 'jszip'
 import {
+  createDocumentFileSource,
   MAX_XLSX_FILE_SIZE_BYTES,
   type CollaborativeSpreadsheetFilterColumn,
   type SpreadsheetInterchangeFeatures,
+  type SpreadsheetInterchangeImage,
   type SpreadsheetInterchangeDataValidationRule,
   type SpreadsheetInterchangeSheetFeatures,
   type SpreadsheetInterchangeSharedFilter,
@@ -43,8 +50,9 @@ export { MAX_XLSX_FILE_SIZE_BYTES, XLSX_MIME_TYPE } from '@weaveoffice/shared'
 
 const MAX_WORKSHEETS = 100
 const MAX_ROWS_PER_SHEET = 100_000
-const MAX_COLUMNS_PER_SHEET = 2_000
-const MAX_POPULATED_CELLS = 500_000
+const MAX_COLUMNS_PER_SHEET = 16_384
+const MAX_CONTENT_CELLS = 500_000
+const EXCEL_MAX_COLUMNS = 16_384
 const DEFAULT_ROW_COUNT = 100
 const DEFAULT_COLUMN_COUNT = 26
 const EXCEL_EPOCH_1900 = Date.UTC(1899, 11, 30)
@@ -97,8 +105,17 @@ export interface SpreadsheetImportStats {
 export interface SpreadsheetImportResult {
   workbook: IWorkbookData
   features: SpreadsheetInterchangeFeatures
+  imageFiles: SpreadsheetImportedImageFile[]
   stats: SpreadsheetImportStats
   warnings: string[]
+}
+
+export interface SpreadsheetImportedImageFile {
+  body: Uint8Array
+  contentType: 'image/gif' | 'image/jpeg' | 'image/png'
+  extension: 'gif' | 'jpeg' | 'png'
+  fileId: string
+  originalName: string
 }
 
 export interface ImportXlsxOptions {
@@ -123,6 +140,28 @@ interface WorksheetModelWithRows {
   rows?: Array<{ cells: Array<{ address: string }> }>
 }
 
+interface ExcelExtendedColor extends Partial<Color> {
+  auto?: boolean
+  indexed?: number
+  tint?: number
+}
+
+interface ExcelImageRange {
+  br?: IAnchor
+  ext?: { height: number; width: number }
+  tl: IAnchor
+}
+
+interface WorkbookModelWithThemes {
+  themes?: Record<string, string> | string[]
+}
+
+interface WorksheetColumnStylePlan {
+  columnStyles: Map<number, IStyleData>
+  defaultStyle?: IStyleData
+  lastRelevantColumn: number
+}
+
 interface WorksheetWithDataValidations {
   dataValidations?: { model?: Record<string, DataValidation> }
 }
@@ -139,6 +178,10 @@ const IMPORTED_NOTE_AUTHOR = {
 } as const
 const DEFAULT_NOTE_WIDTH = 160
 const DEFAULT_NOTE_HEIGHT = 72
+const DEFAULT_EXCEL_FONT_SIZE_POINTS = 11
+const AUTO_HEIGHT_HORIZONTAL_PADDING = 8
+const AUTO_HEIGHT_VERTICAL_PADDING = 4
+const AUTO_HEIGHT_LINE_HEIGHT_RATIO = 1.2
 const SUPPORTED_CUSTOM_FILTER_OPERATORS = new Set([
   'equal',
   'greaterThan',
@@ -147,6 +190,34 @@ const SUPPORTED_CUSTOM_FILTER_OPERATORS = new Set([
   'lessThanOrEqual',
   'notEqual',
 ])
+
+const THEME_COLOR_NAMES = [
+  'lt1',
+  'dk1',
+  'lt2',
+  'dk2',
+  'accent1',
+  'accent2',
+  'accent3',
+  'accent4',
+  'accent5',
+  'accent6',
+  'hlink',
+  'folHlink',
+] as const
+
+// ECMA-376 default indexed palette. Indices 64 and 65 represent automatic
+// foreground/background colors and deliberately have no fixed RGB value.
+const INDEXED_COLORS = [
+  '000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF',
+  '000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF',
+  '800000', '008000', '000080', '808000', '800080', '008080', 'C0C0C0', '808080',
+  '9999FF', '993366', 'FFFFCC', 'CCFFFF', '660066', 'FF8080', '0066CC', 'CCCCFF',
+  '000080', 'FF00FF', 'FFFF00', '00FFFF', '800080', '800000', '008080', '0000FF',
+  '00CCFF', 'CCFFFF', 'CCFFCC', 'FFFF99', '99CCFF', 'FF99CC', 'CC99FF', 'FFCC99',
+  '3366FF', '33CCCC', '99CC00', 'FFCC00', 'FF9900', 'FF6600', '666699', '969696',
+  '003366', '339966', '003300', '333300', '993300', '993366', '333399', '333333',
+] as const
 
 function normalizeWorkbookTitle(options: ImportXlsxOptions): string {
   const requestedTitle = options.title?.trim()
@@ -184,14 +255,69 @@ function assertImportableFile(data: Uint8Array, fileName: string): void {
   }
 }
 
-function colorToRgb(color: Partial<Color> | undefined): string | undefined {
+function normalizeRgb(value: string | undefined): string | undefined {
+  const rgb = value?.trim()
+  return rgb && /^[\da-f]{6}$/iu.test(rgb)
+    ? `#${rgb.toUpperCase()}`
+    : undefined
+}
+
+function parseThemeColors(workbook: Workbook): Map<number, string> {
+  const themes = (workbook.model as unknown as WorkbookModelWithThemes).themes
+  const themeXml = themes
+    ? Object.values(themes).find((value) => typeof value === 'string')
+    : undefined
+  const colors = new Map<number, string>()
+  if (!themeXml) return colors
+
+  const colorScheme = /<(?:[\w-]+:)?clrScheme\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?clrScheme>/u.exec(themeXml)?.[1]
+  if (!colorScheme) return colors
+
+  THEME_COLOR_NAMES.forEach((name, index) => {
+    const entry = new RegExp(
+      `<(?:[\\w-]+:)?${name}\\b[^>]*>([\\s\\S]*?)<\\/(?:[\\w-]+:)?${name}>`,
+      'u',
+    ).exec(colorScheme)?.[1]
+    const value = entry
+      ? /<(?:[\w-]+:)?srgbClr\b[^>]*\bval=["']([\da-f]{6})["']/iu.exec(entry)?.[1]
+        ?? /<(?:[\w-]+:)?sysClr\b[^>]*\blastClr=["']([\da-f]{6})["']/iu.exec(entry)?.[1]
+      : undefined
+    const rgb = normalizeRgb(value)
+    if (rgb) colors.set(index, rgb)
+  })
+  return colors
+}
+
+function applyTint(rgb: string, tint: number | undefined): string {
+  if (!Number.isFinite(tint) || tint === 0) return rgb
+  const amount = Math.max(-1, Math.min(1, tint ?? 0))
+  const channels = [1, 3, 5].map((offset) =>
+    Number.parseInt(rgb.slice(offset, offset + 2), 16),
+  )
+  return `#${channels.map((channel) => {
+    const adjusted = amount < 0
+      ? channel * (1 + amount)
+      : channel + (255 - channel) * amount
+    return Math.round(adjusted).toString(16).padStart(2, '0')
+  }).join('').toUpperCase()}`
+}
+
+function colorToRgb(
+  color: ExcelExtendedColor | undefined,
+  themeColors: ReadonlyMap<number, string>,
+): string | undefined {
   const argb = color?.argb?.trim()
+  let rgb = argb && /^[\da-f]{6}([\da-f]{2})?$/iu.test(argb)
+    ? `#${argb.slice(-6).toUpperCase()}`
+    : undefined
 
-  if (!argb || !/^[\da-f]{6}([\da-f]{2})?$/iu.test(argb)) {
-    return undefined
+  if (!rgb && Number.isSafeInteger(color?.theme)) {
+    rgb = themeColors.get(Number(color?.theme))
   }
-
-  return `#${argb.slice(-6).toUpperCase()}`
+  if (!rgb && Number.isSafeInteger(color?.indexed)) {
+    rgb = normalizeRgb(INDEXED_COLORS[Number(color?.indexed)])
+  }
+  return rgb ? applyTint(rgb, color?.tint) : undefined
 }
 
 function mapHorizontalAlignment(
@@ -245,30 +371,46 @@ function mapBorderStyle(
   return style ? values[style] : undefined
 }
 
-function mapBorder(border: Partial<Border> | undefined): IBorderStyleData | undefined {
+function mapBorder(
+  border: Partial<Border> | undefined,
+  themeColors: ReadonlyMap<number, string>,
+): IBorderStyleData | undefined {
   const style = mapBorderStyle(border?.style)
 
   return style === undefined
     ? undefined
     : {
         s: style,
-        cl: { rgb: colorToRgb(border?.color) ?? '#000000' },
+        cl: {
+          rgb: colorToRgb(border?.color as ExcelExtendedColor, themeColors)
+            ?? '#000000',
+        },
       }
 }
 
-function mapBorders(cell: Cell): IBorderData | undefined {
-  const top = mapBorder(cell.border?.top)
-  const right = mapBorder(cell.border?.right)
-  const bottom = mapBorder(cell.border?.bottom)
-  const left = mapBorder(cell.border?.left)
+function mapBorders(
+  source: Pick<Partial<Style>, 'border'>,
+  themeColors: ReadonlyMap<number, string>,
+): IBorderData | undefined {
+  const top = mapBorder(source.border?.top, themeColors)
+  const right = mapBorder(source.border?.right, themeColors)
+  const bottom = mapBorder(source.border?.bottom, themeColors)
+  const left = mapBorder(source.border?.left, themeColors)
 
   return top || right || bottom || left
     ? { t: top, r: right, b: bottom, l: left }
     : undefined
 }
 
-function mapFont(style: IStyleData, font: Partial<Font>): void {
-  const fontColor = colorToRgb(font.color)
+function mapFont(
+  style: IStyleData,
+  font: Partial<Font>,
+  themeColors: ReadonlyMap<number, string>,
+): void {
+  const fontColor = colorToRgb(
+    font.color as ExcelExtendedColor,
+    themeColors,
+  )
 
   if (font.name) style.ff = font.name
   if (font.size) style.fs = font.size
@@ -284,16 +426,20 @@ function mapFont(style: IStyleData, font: Partial<Font>): void {
   }
 }
 
-function mapCellStyle(cell: Cell): IStyleData | undefined {
+function mapExcelStyle(
+  sourceStyle: Partial<Style> | undefined,
+  themeColors: ReadonlyMap<number, string>,
+): IStyleData | undefined {
+  const source = sourceStyle ?? {}
   const style: IStyleData = {}
-  const alignment = cell.alignment ?? {}
+  const alignment = source.alignment ?? {}
   const horizontal = mapHorizontalAlignment(alignment)
   const vertical = mapVerticalAlignment(alignment)
-  const borders = mapBorders(cell)
+  const borders = mapBorders(source, themeColors)
 
-  mapFont(style, cell.font ?? {})
-  if (cell.numFmt && cell.numFmt !== 'General') {
-    style.n = { pattern: cell.numFmt }
+  mapFont(style, source.font ?? {}, themeColors)
+  if (source.numFmt && source.numFmt !== 'General') {
+    style.n = { pattern: source.numFmt }
   }
   if (horizontal !== undefined) style.ht = horizontal
   if (vertical !== undefined) style.vt = vertical
@@ -305,13 +451,109 @@ function mapCellStyle(cell: Cell): IStyleData | undefined {
   }
   if (borders) style.bd = borders
 
-  const fill = cell.fill
+  const fill = source.fill
   if (fill?.type === 'pattern' && fill.pattern === 'solid') {
-    const background = colorToRgb(fill.fgColor)
+    const background = colorToRgb(
+      (fill.fgColor ?? fill.bgColor) as ExcelExtendedColor,
+      themeColors,
+    )
     if (background) style.bg = { rgb: background }
   }
 
   return Object.keys(style).length > 0 ? style : undefined
+}
+
+function mapCellStyle(
+  cell: Cell,
+  themeColors: ReadonlyMap<number, string>,
+): IStyleData | undefined {
+  return mapExcelStyle(cell, themeColors)
+}
+
+function styleKey(style: IStyleData | undefined): string {
+  return style === undefined ? '' : JSON.stringify(style)
+}
+
+function createWorksheetColumnStylePlan(
+  worksheet: Worksheet,
+  minimumColumnCount: number,
+  themeColors: ReadonlyMap<number, string>,
+): WorksheetColumnStylePlan {
+  // ExcelJS represents a valid worksheet without a <cols> node as null at
+  // runtime, even though its public TypeScript declaration says Column[].
+  // Empty worksheets commonly use this representation.
+  const columns = worksheet.columns ?? []
+  const declaredColumnCount = columns.length
+  const consideredColumnCount = Math.max(
+    minimumColumnCount,
+    declaredColumnCount,
+  )
+  const styles = Array.from(
+    { length: consideredColumnCount },
+    (_, index) => {
+      const column = columns[index]
+      return column ? mapExcelStyle(column.style, themeColors) : undefined
+    },
+  )
+  const styleCounts = new Map<string, { count: number; style?: IStyleData }>()
+
+  for (const style of styles) {
+    const key = styleKey(style)
+    const current = styleCounts.get(key)
+    if (current) {
+      current.count += 1
+    } else {
+      styleCounts.set(key, { count: 1, style })
+    }
+  }
+
+  // A non-empty worksheet default is safe only when every represented Excel
+  // column has a mappable style. Otherwise an unstyled column could not clear
+  // that default through Univer's column-style composition.
+  const hasUnstyledColumn = styleCounts.has('')
+  const defaultStyle = hasUnstyledColumn
+    ? undefined
+    : [...styleCounts.values()].sort((left, right) => right.count - left.count)[0]
+        ?.style
+  const defaultStyleKey = styleKey(defaultStyle)
+  const columnStyles = new Map<number, IStyleData>()
+  let lastRelevantColumn = -1
+  const defaultColumnWidth = worksheet.properties.defaultColWidth
+
+  for (let index = 0; index < consideredColumnCount; index += 1) {
+    const style = styles[index]
+    const column = columns[index]
+    const hasDimensions = Boolean(
+      column && (
+        column.hidden ||
+        (
+          column.width !== undefined &&
+          (
+            defaultColumnWidth === undefined ||
+            Math.abs(column.width - defaultColumnWidth) > Number.EPSILON
+          )
+        )
+      ),
+    )
+
+    if (style && styleKey(style) !== defaultStyleKey) {
+      columnStyles.set(index, style)
+      lastRelevantColumn = index
+    }
+    if (hasDimensions) lastRelevantColumn = index
+  }
+
+  // Excel often serializes a workbook-wide column style as 1:XFD. Once that
+  // style becomes Univer's worksheet default, it must not force the logical
+  // worksheet to contain all 16,384 columns.
+  if (
+    declaredColumnCount !== EXCEL_MAX_COLUMNS &&
+    declaredColumnCount > 0
+  ) {
+    lastRelevantColumn = Math.max(lastRelevantColumn, declaredColumnCount - 1)
+  }
+
+  return { columnStyles, defaultStyle, lastRelevantColumn }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -881,6 +1123,372 @@ function excelColumnWidthToPixels(width: number): number {
   return Math.max(1, Math.round(width * 7 + 5))
 }
 
+function getWorksheetColumnWidth(worksheet: Worksheet, column: number): number {
+  const width = worksheet.getColumn(column + 1).width
+    ?? worksheet.properties.defaultColWidth
+  return width ? excelColumnWidthToPixels(width) : 88
+}
+
+function getWorksheetRowHeight(worksheet: Worksheet, row: number): number {
+  return pointsToPixels(
+    worksheet.getRow(row + 1).height
+      ?? worksheet.properties.defaultRowHeight
+      ?? 15,
+  )
+}
+
+function isWideTextCodePoint(codePoint: number): boolean {
+  return (
+    (codePoint >= 0x1100 && codePoint <= 0x11ff) ||
+    (codePoint >= 0x2e80 && codePoint <= 0xa4cf) ||
+    (codePoint >= 0xac00 && codePoint <= 0xd7af) ||
+    (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
+    (codePoint >= 0xfe10 && codePoint <= 0xfe6f) ||
+    (codePoint >= 0xff00 && codePoint <= 0xffef) ||
+    codePoint > 0xffff
+  )
+}
+
+function estimateTextGlyphWidth(
+  character: string,
+  fontSizePixels: number,
+): number {
+  const codePoint = character.codePointAt(0) ?? 0
+  if (character === '\t') return fontSizePixels * 2.2
+  if (/\s/u.test(character)) return fontSizePixels * 0.35
+  if (isWideTextCodePoint(codePoint)) return fontSizePixels
+  if (/[A-Z]/u.test(character)) return fontSizePixels * 0.65
+  if (/[a-z\d_]/u.test(character)) return fontSizePixels * 0.55
+  return fontSizePixels * 0.45
+}
+
+function countWrappedTextLines(
+  text: string,
+  availableWidth: number,
+  fontSizePixels: number,
+  bold: boolean,
+): number {
+  const widthScale = bold ? 1.05 : 1
+  let lineCount = 1
+  let lineWidth = 0
+
+  for (const character of text.replace(/\r\n?/gu, '\n')) {
+    if (character === '\n') {
+      lineCount += 1
+      lineWidth = 0
+      continue
+    }
+
+    const characterWidth = estimateTextGlyphWidth(character, fontSizePixels)
+      * widthScale
+    if (lineWidth > 0 && lineWidth + characterWidth > availableWidth) {
+      lineCount += 1
+      lineWidth = characterWidth
+    } else {
+      lineWidth += characterWidth
+    }
+  }
+
+  return lineCount
+}
+
+function getCellAutoHeight(
+  cell: Cell,
+  availableWidth: number,
+  defaultRowHeight: number,
+): number | undefined {
+  const text = cell.text
+  if (!text) return undefined
+
+  const fontSizePixels = (cell.font?.size ?? DEFAULT_EXCEL_FONT_SIZE_POINTS)
+    * 96 / 72
+  const indentWidth = Math.max(0, cell.alignment?.indent ?? 0)
+    * fontSizePixels
+  const contentWidth = Math.max(
+    1,
+    availableWidth - AUTO_HEIGHT_HORIZONTAL_PADDING - indentWidth,
+  )
+  const lineCount = cell.alignment?.wrapText === true || /[\r\n]/u.test(text)
+    ? countWrappedTextLines(
+        text,
+        contentWidth,
+        fontSizePixels,
+        cell.font?.bold === true,
+      )
+    : 1
+  const height = Math.ceil(
+    lineCount * fontSizePixels * AUTO_HEIGHT_LINE_HEIGHT_RATIO
+      + AUTO_HEIGHT_VERTICAL_PADDING,
+  )
+
+  return Math.max(defaultRowHeight, height)
+}
+
+function getMergedCellWidth(
+  worksheet: Worksheet,
+  range: IRange | undefined,
+  column: number,
+): number {
+  const startColumn = range?.startColumn ?? column
+  const endColumn = range?.endColumn ?? column
+  let width = 0
+
+  for (let index = startColumn; index <= endColumn; index += 1) {
+    if (!worksheet.getColumn(index + 1).hidden) {
+      width += getWorksheetColumnWidth(worksheet, index)
+    }
+  }
+
+  return Math.max(1, width)
+}
+
+interface MergedAutoHeightRequirement {
+  endRow: number
+  height: number
+  startRow: number
+}
+
+function calculateWorksheetAutoRowHeights(
+  worksheet: Worksheet,
+  merges: readonly IRange[],
+): Map<number, number> {
+  const defaultRowHeight = pointsToPixels(
+    worksheet.properties.defaultRowHeight ?? 15,
+  )
+  const autoHeights = new Map<number, number>()
+  const mergedRequirements: MergedAutoHeightRequirement[] = []
+  const mergeStarts = new Map<string, IRange>()
+  for (const range of merges) {
+    mergeStarts.set(`${range.startRow}:${range.startColumn}`, range)
+  }
+
+  const worksheetModel = worksheet.model as unknown as WorksheetModelWithRows
+  for (const rowModel of worksheetModel.rows ?? []) {
+    for (const cellModel of rowModel.cells) {
+      const position = parseCellPosition(cellModel.address)
+      if (!position) continue
+
+      const cell = worksheet.getCell(cellModel.address)
+      if (cell.type === ExcelJS.ValueType.Merge) continue
+      if (worksheet.getRow(position.row + 1).height !== undefined) continue
+
+      const merge = mergeStarts.get(`${position.row}:${position.column}`)
+      const requiredHeight = getCellAutoHeight(
+        cell,
+        getMergedCellWidth(worksheet, merge, position.column),
+        defaultRowHeight,
+      )
+      if (requiredHeight === undefined) continue
+
+      if (merge && merge.endRow > merge.startRow) {
+        mergedRequirements.push({
+          startRow: merge.startRow,
+          endRow: merge.endRow,
+          height: requiredHeight,
+        })
+        continue
+      }
+
+      if (requiredHeight > (autoHeights.get(position.row) ?? defaultRowHeight)) {
+        autoHeights.set(position.row, requiredHeight)
+      }
+    }
+  }
+
+  // Excel cannot persist calculated auto heights in every producer's XLSX.
+  // For a vertically merged wrapped cell, preserve the required total height
+  // by sharing any missing height across rows that do not have a fixed height.
+  for (const requirement of mergedRequirements) {
+    let currentHeight = 0
+    const flexibleRows: number[] = []
+    for (let row = requirement.startRow; row <= requirement.endRow; row += 1) {
+      const sourceRow = worksheet.getRow(row + 1)
+      currentHeight += sourceRow.height === undefined
+        ? (autoHeights.get(row) ?? defaultRowHeight)
+        : pointsToPixels(sourceRow.height)
+      if (sourceRow.height === undefined && !sourceRow.hidden) {
+        flexibleRows.push(row)
+      }
+    }
+
+    const missingHeight = requirement.height - currentHeight
+    if (missingHeight <= 0 || flexibleRows.length === 0) continue
+    const increase = missingHeight / flexibleRows.length
+    for (const row of flexibleRows) {
+      autoHeights.set(
+        row,
+        Math.ceil((autoHeights.get(row) ?? defaultRowHeight) + increase),
+      )
+    }
+  }
+
+  return autoHeights
+}
+
+function mapImageAnchor(
+  worksheet: Worksheet,
+  anchor: IAnchor,
+): SpreadsheetInterchangeImage['from'] {
+  const column = Math.max(0, Math.floor(anchor.col))
+  const row = Math.max(0, Math.floor(anchor.row))
+  return {
+    row,
+    column,
+    rowOffset: Math.max(
+      0,
+      Math.round((anchor.row - row) * getWorksheetRowHeight(worksheet, row)),
+    ),
+    columnOffset: Math.max(
+      0,
+      Math.round(
+        (anchor.col - column) * getWorksheetColumnWidth(worksheet, column),
+      ),
+    ),
+  }
+}
+
+function advanceImageAnchor(
+  worksheet: Worksheet,
+  start: SpreadsheetInterchangeImage['from'],
+  width: number,
+  height: number,
+): SpreadsheetInterchangeImage['from'] {
+  let column = start.column
+  let columnOffset = start.columnOffset + width
+  while (
+    columnOffset >= getWorksheetColumnWidth(worksheet, column) &&
+    column < MAX_COLUMNS_PER_SHEET - 1
+  ) {
+    columnOffset -= getWorksheetColumnWidth(worksheet, column)
+    column += 1
+  }
+
+  let row = start.row
+  let rowOffset = start.rowOffset + height
+  while (
+    rowOffset >= getWorksheetRowHeight(worksheet, row) &&
+    row < MAX_ROWS_PER_SHEET - 1
+  ) {
+    rowOffset -= getWorksheetRowHeight(worksheet, row)
+    row += 1
+  }
+
+  return {
+    row,
+    column,
+    rowOffset: Math.max(0, Math.round(rowOffset)),
+    columnOffset: Math.max(0, Math.round(columnOffset)),
+  }
+}
+
+function imageAnchorAbsolutePosition(
+  worksheet: Worksheet,
+  anchor: SpreadsheetInterchangeImage['from'],
+): { left: number; top: number } {
+  let left = anchor.columnOffset
+  for (let column = 0; column < anchor.column; column += 1) {
+    left += getWorksheetColumnWidth(worksheet, column)
+  }
+  let top = anchor.rowOffset
+  for (let row = 0; row < anchor.row; row += 1) {
+    top += getWorksheetRowHeight(worksheet, row)
+  }
+  return { left, top }
+}
+
+function readEmbeddedImage(
+  image: Image,
+  imageId: number,
+): SpreadsheetImportedImageFile | undefined {
+  const extension = image.extension === 'jpeg' ? 'jpeg' : image.extension
+  if (!['gif', 'jpeg', 'png'].includes(extension)) return undefined
+  const contentType = `image/${extension}` as SpreadsheetImportedImageFile['contentType']
+  let body: Uint8Array | undefined
+  if (image.buffer) {
+    body = new Uint8Array(image.buffer)
+  } else if (image.base64) {
+    const encoded = image.base64.includes(',')
+      ? image.base64.slice(image.base64.indexOf(',') + 1)
+      : image.base64
+    body = new Uint8Array(Buffer.from(encoded, 'base64'))
+  }
+  if (!body || body.byteLength === 0) return undefined
+
+  const fileId = randomUUID()
+  return {
+    body,
+    contentType,
+    extension,
+    fileId,
+    originalName: `excel-image-${imageId + 1}.${extension}`,
+  }
+}
+
+function mapWorksheetImages(
+  workbook: Workbook,
+  worksheet: Worksheet,
+  imageFilesByMediaId: Map<number, SpreadsheetImportedImageFile>,
+): { images: SpreadsheetInterchangeImage[]; warnings: string[] } {
+  const images: SpreadsheetInterchangeImage[] = []
+  const warnings = new Set<string>()
+
+  for (const entry of worksheet.getImages()) {
+    const imageId = Number(entry.imageId)
+    const sourceImage = Number.isSafeInteger(imageId)
+      ? workbook.getImage(imageId)
+      : undefined
+    let imageFile = imageFilesByMediaId.get(imageId)
+    if (!imageFile && sourceImage) {
+      imageFile = readEmbeddedImage(sourceImage, imageId)
+      if (imageFile) imageFilesByMediaId.set(imageId, imageFile)
+    }
+    if (!imageFile) {
+      warnings.add(
+        `工作表“${worksheet.name}”包含无法读取的浮动图片，已跳过。`,
+      )
+      continue
+    }
+
+    const range = entry.range as unknown as ExcelImageRange
+    const from = mapImageAnchor(worksheet, range.tl)
+    let to: SpreadsheetInterchangeImage['from']
+    let width: number
+    let height: number
+    if (range.ext) {
+      width = Math.max(1, Math.round(range.ext.width))
+      height = Math.max(1, Math.round(range.ext.height))
+      to = advanceImageAnchor(worksheet, from, width, height)
+    } else if (range.br) {
+      to = mapImageAnchor(worksheet, range.br)
+      const start = imageAnchorAbsolutePosition(worksheet, from)
+      const end = imageAnchorAbsolutePosition(worksheet, to)
+      width = Math.max(1, end.left - start.left)
+      height = Math.max(1, end.top - start.top)
+    } else {
+      warnings.add(
+        `工作表“${worksheet.name}”包含缺少尺寸信息的浮动图片，已跳过。`,
+      )
+      continue
+    }
+
+    images.push({
+      drawingId: randomUUID(),
+      source: createDocumentFileSource(imageFile.fileId, imageFile.extension),
+      width,
+      height,
+      from,
+      to,
+    })
+  }
+
+  if (worksheet.getBackgroundImageId()) {
+    warnings.add(
+      `工作表“${worksheet.name}”包含工作表背景图片；Univer 原生浮动图片模型无法等价表达，当前版本已跳过背景图片。`,
+    )
+  }
+  return { images, warnings: [...warnings] }
+}
+
 function mapFreeze(worksheet: Worksheet): IWorksheetData['freeze'] {
   const frozen = worksheet.views?.find((view) => view.state === 'frozen')
   const xSplit = frozen?.state === 'frozen' ? frozen.xSplit ?? 0 : 0
@@ -907,12 +1515,45 @@ function assertWorksheetSize(
   }
 }
 
+function collectWorksheetStyleWarnings(worksheet: Worksheet): string[] {
+  let hasUnsupportedFill = false
+  let hasDiagonalBorder = false
+  const model = worksheet.model as unknown as WorksheetModelWithRows
+  for (const row of model.rows ?? []) {
+    for (const cellModel of row.cells) {
+      const cell = worksheet.getCell(cellModel.address)
+      const fill = cell.fill
+      if (
+        fill?.type === 'gradient' ||
+        (fill?.type === 'pattern' &&
+          fill.pattern !== 'solid' &&
+          fill.pattern !== 'none')
+      ) {
+        hasUnsupportedFill = true
+      }
+      if (cell.border?.diagonal?.style) hasDiagonalBorder = true
+    }
+  }
+
+  return [
+    ...(hasUnsupportedFill
+      ? [`工作表“${worksheet.name}”包含渐变或图案填充；当前 Univer 原生单元格背景只能等价保留纯色填充，相关填充已跳过。`]
+      : []),
+    ...(hasDiagonalBorder
+      ? [`工作表“${worksheet.name}”包含对角线边框；当前 Univer 原生导入映射仅保留上、右、下、左四边边框，对角线边框已跳过。`]
+      : []),
+  ]
+}
+
 function mapWorksheet(
   worksheet: Worksheet,
   sheetId: string,
   date1904: boolean,
   populatedCellCount: { value: number },
+  contentCellCount: { value: number },
+  themeColors: ReadonlyMap<number, string>,
   dataValidations: readonly SpreadsheetInterchangeDataValidationRule[] = [],
+  images: readonly SpreadsheetInterchangeImage[] = [],
 ): Partial<IWorksheetData> {
   const merges = worksheet.model.merges
     .map(parseMerge)
@@ -923,71 +1564,117 @@ function mapWorksheet(
     ...merges.map((range) => range.endColumn),
   )
   const importedRowCount = Math.max(worksheet.rowCount, lastMergedRow + 1)
-  const importedColumnCount = Math.max(
+  const minimumColumnCount = Math.max(
     worksheet.columnCount,
-    worksheet.columns.length,
     lastMergedColumn + 1,
     ...dataValidations.flatMap((rule) => rule.ranges.map((range) => range.endColumn + 1)),
+    ...images.flatMap((image) => [image.from.column + 1, (image.to?.column ?? image.from.column) + 1]),
+  )
+  const columnStylePlan = createWorksheetColumnStylePlan(
+    worksheet,
+    Math.max(DEFAULT_COLUMN_COUNT, minimumColumnCount),
+    themeColors,
+  )
+  const importedColumnCount = Math.max(
+    minimumColumnCount,
+    columnStylePlan.lastRelevantColumn + 1,
   )
   const validationRowCount = Math.max(
     0,
     ...dataValidations.flatMap((rule) => rule.ranges.map((range) => range.endRow + 1)),
   )
-  const resolvedRowCount = Math.max(importedRowCount, validationRowCount)
+  const imageRowCount = Math.max(
+    0,
+    ...images.flatMap((image) => [image.from.row + 1, (image.to?.row ?? image.from.row) + 1]),
+  )
+  const resolvedRowCount = Math.max(
+    importedRowCount,
+    validationRowCount,
+    imageRowCount,
+  )
 
   assertWorksheetSize(resolvedRowCount, importedColumnCount, worksheet.name)
 
   const cellData: NonNullable<IWorksheetData['cellData']> = {}
   const rowData: NonNullable<IWorksheetData['rowData']> = {}
   const columnData: NonNullable<IWorksheetData['columnData']> = {}
+  const autoRowHeights = calculateWorksheetAutoRowHeights(worksheet, merges)
 
-  worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-    const rowIndex = rowNumber - 1
-
-    row.eachCell({ includeEmpty: false }, (cell, columnNumber) => {
-      if (cell.type === ExcelJS.ValueType.Merge) {
-        return
-      }
-
-      const value = mapCellValue(cell.value, date1904, cell.formula)
-      const style = mapCellStyle(cell)
+  const worksheetModel = worksheet.model as unknown as WorksheetModelWithRows
+  for (const row of worksheetModel.rows ?? []) {
+    for (const cellModel of row.cells) {
+      const position = parseCellPosition(cellModel.address)
+      if (!position) continue
+      const cell = worksheet.getCell(cellModel.address)
+      const value = cell.type === ExcelJS.ValueType.Merge
+        ? undefined
+        : mapCellValue(cell.value, date1904, cell.formula)
+      const style = mapCellStyle(cell, themeColors)
       if (!value && !style) {
-        return
+        continue
       }
 
       populatedCellCount.value += 1
-      if (populatedCellCount.value > MAX_POPULATED_CELLS) {
+      if (value) contentCellCount.value += 1
+      if (contentCellCount.value > MAX_CONTENT_CELLS) {
         throw new SpreadsheetImportError(
           'XLSX_WORKBOOK_TOO_LARGE',
-          `工作簿的非空单元格不能超过 ${MAX_POPULATED_CELLS} 个。`,
+          `工作簿中有内容的单元格不能超过 ${MAX_CONTENT_CELLS} 个；纯样式空白单元格不受此限制。`,
         )
       }
 
-      const rowCells = cellData[rowIndex] ?? {}
-      rowCells[columnNumber - 1] = { ...value, ...(style ? { s: style } : {}) }
-      cellData[rowIndex] = rowCells
-    })
-  })
+      const rowCells = cellData[position.row] ?? {}
+      rowCells[position.column] = {
+        ...value,
+        ...(style ? { s: style } : {}),
+      }
+      cellData[position.row] = rowCells
+    }
+  }
 
   for (let index = 1; index <= resolvedRowCount; index += 1) {
     const row = worksheet.getRow(index)
     const dimensions: Partial<IRowData> = {}
-    if (row.height) dimensions.h = pointsToPixels(row.height)
+    if (row.height !== undefined) {
+      dimensions.h = pointsToPixels(row.height)
+      dimensions.ia = BOOLEAN_FALSE
+    } else {
+      const autoHeight = autoRowHeights.get(index - 1)
+      if (autoHeight !== undefined) {
+        dimensions.ah = autoHeight
+        dimensions.ia = BOOLEAN_TRUE
+      }
+    }
     if (row.hidden) dimensions.hd = BOOLEAN_TRUE
-    if (dimensions.h !== undefined) dimensions.ia = BOOLEAN_FALSE
+    const rowStyle = mapExcelStyle(row, themeColors)
+    if (rowStyle) dimensions.s = rowStyle
     if (Object.keys(dimensions).length > 0) rowData[index - 1] = dimensions
   }
 
   for (let index = 1; index <= importedColumnCount; index += 1) {
     const column = worksheet.getColumn(index)
     const dimensions: Partial<IColumnData> = {}
-    if (column.width) dimensions.w = excelColumnWidthToPixels(column.width)
+    if (
+      column.width !== undefined &&
+      (
+        worksheet.properties.defaultColWidth === undefined ||
+        Math.abs(column.width - worksheet.properties.defaultColWidth) >
+          Number.EPSILON
+      )
+    ) {
+      dimensions.w = excelColumnWidthToPixels(column.width)
+    }
     if (column.hidden) dimensions.hd = BOOLEAN_TRUE
+    const columnStyle = columnStylePlan.columnStyles.get(index - 1)
+    if (columnStyle) dimensions.s = columnStyle
     if (Object.keys(dimensions).length > 0) columnData[index - 1] = dimensions
   }
 
   const view = worksheet.views?.[0]
-  const tabColor = colorToRgb(worksheet.properties.tabColor)
+  const tabColor = colorToRgb(
+    worksheet.properties.tabColor as ExcelExtendedColor,
+    themeColors,
+  )
 
   return {
     id: sheetId,
@@ -1011,6 +1698,9 @@ function mapWorksheet(
     cellData,
     rowData,
     columnData,
+    ...(columnStylePlan.defaultStyle
+      ? { defaultStyle: columnStylePlan.defaultStyle }
+      : {}),
   }
 }
 
@@ -1051,8 +1741,11 @@ export async function importXlsxWorkbook(
   const sheetOrder: string[] = []
   const sheets: IWorkbookData['sheets'] = {}
   const featureSheets: SpreadsheetInterchangeFeatures['sheets'] = {}
+  const imageFilesByMediaId = new Map<number, SpreadsheetImportedImageFile>()
   const populatedCellCount = { value: 0 }
+  const contentCellCount = { value: 0 }
   const date1904 = source.properties.date1904 === true
+  const themeColors = parseThemeColors(source)
   const rawFilters = await readRawWorksheetFilters(data, source.worksheets)
   const warnings: string[] = rawFilters.flatMap((result) => result.warnings)
 
@@ -1061,14 +1754,24 @@ export async function importXlsxWorkbook(
     if (!worksheet) continue
     const sheetId = `sheet-${randomUUID()}`
     const dataValidationResult = mapWorksheetDataValidations(worksheet, date1904)
+    const imageResult = mapWorksheetImages(
+      source,
+      worksheet,
+      imageFilesByMediaId,
+    )
     warnings.push(...dataValidationResult.warnings)
+    warnings.push(...imageResult.warnings)
+    warnings.push(...collectWorksheetStyleWarnings(worksheet))
     sheetOrder.push(sheetId)
     sheets[sheetId] = mapWorksheet(
       worksheet,
       sheetId,
       date1904,
       populatedCellCount,
+      contentCellCount,
+      themeColors,
       dataValidationResult.rules,
+      imageResult.images,
     )
     const rawNotes = rawFilters[index]?.notes
     const notes = rawNotes ?? mapWorksheetNotes(worksheet)
@@ -1078,19 +1781,23 @@ export async function importXlsxWorkbook(
       )
     }
     const filter = rawFilters[index]?.filter
-    if (filter || notes.length > 0 || dataValidationResult.rules.length > 0) {
+    if (
+      filter ||
+      notes.length > 0 ||
+      dataValidationResult.rules.length > 0 ||
+      imageResult.images.length > 0
+    ) {
       featureSheets[sheetId] = {
         ...(dataValidationResult.rules.length > 0
           ? { dataValidations: dataValidationResult.rules }
           : {}),
         ...(filter ? { sharedFilter: filter } : {}),
         ...(notes.length > 0 ? { notes } : {}),
+        ...(imageResult.images.length > 0
+          ? { images: imageResult.images }
+          : {}),
       }
     }
-  }
-
-  if (source.worksheets.some((worksheet) => worksheet.getImages().length > 0)) {
-    warnings.push('当前版本暂不导入 Excel 中的浮动图片。')
   }
   return {
     workbook: {
@@ -1103,6 +1810,7 @@ export async function importXlsxWorkbook(
       sheets,
     },
     features: { sheets: featureSheets },
+    imageFiles: [...imageFilesByMediaId.values()],
     stats: {
       sheetCount: sheetOrder.length,
       populatedCellCount: populatedCellCount.value,

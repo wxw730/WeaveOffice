@@ -15,6 +15,7 @@ import {
   DocumentImportError,
   encodeInitialDocumentUpdate,
   MAX_DOCX_FILE_SIZE_BYTES,
+  type DocumentImportedImageFile,
   type DocumentImporter,
 } from '@weaveoffice/document-import'
 import {
@@ -23,6 +24,7 @@ import {
   SpreadsheetImportError,
   XLSX_MIME_TYPE,
   type SpreadsheetImporter,
+  type SpreadsheetImportedImageFile,
 } from '@weaveoffice/spreadsheet-import'
 
 interface ImportXlsxQuery {
@@ -185,7 +187,7 @@ async function compensateCreatedDocument(
     : false
 }
 
-async function storeOriginalImport(
+async function storeOfficeImport(
   server: ApiServer,
   files: FileService,
   documents: DocumentService,
@@ -194,10 +196,32 @@ async function storeOriginalImport(
     contentType: string
     documentId: string
     fileName: string
+    imageFiles: readonly (
+      | DocumentImportedImageFile
+      | SpreadsheetImportedImageFile
+    )[]
     ownerId: string
   },
 ): Promise<void> {
+  const uploadedImageIds: string[] = []
+
   try {
+    for (const image of input.imageFiles) {
+      const uploaded = await files.upload({
+        body: image.body,
+        contentType: image.contentType,
+        documentId: input.documentId,
+        fileId: image.fileId,
+        originalName: image.originalName,
+        ownerId: input.ownerId,
+        purpose: 'image',
+      })
+      if (uploaded.id !== image.fileId) {
+        throw new Error('File service did not honor the preallocated image id.')
+      }
+      uploadedImageIds.push(uploaded.id)
+    }
+
     await files.upload({
       body: input.body,
       contentType: input.contentType,
@@ -207,6 +231,19 @@ async function storeOriginalImport(
       purpose: 'import',
     })
   } catch (error) {
+    const cleanupResults = await Promise.allSettled(
+      uploadedImageIds.map((fileId) =>
+        files.remove(fileId, input.documentId),
+      ),
+    )
+    for (const result of cleanupResults) {
+      if (result.status === 'rejected') {
+        server.log.error(
+          result.reason,
+          `Failed to clean up an imported image for document ${input.documentId}.`,
+        )
+      }
+    }
     try {
       const removed = await compensateCreatedDocument(
         documents,
@@ -233,7 +270,7 @@ function sendImportStorageError(reply: ApiReply, error: FileServiceError) {
   return reply.code(503).send({
     error: {
       code: error.code,
-      message: '原始文件保存失败，请稍后重试。',
+      message: '导入文件保存到对象存储失败，请稍后重试。',
     },
   })
 }
@@ -301,6 +338,12 @@ export function registerImportRoutes(
           const imported = await spreadsheetImporter.importXlsx(request.body, {
             fileName: request.query.fileName,
           })
+          if (imported.imageFiles.length > 0 && !files) {
+            throw new FileServiceError(
+              'FILE_CONTENT_UNAVAILABLE',
+              '该 XLSX 包含图片，但对象存储尚未配置。',
+            )
+          }
           const initialUpdate = encodeInitialWorkbookUpdate(
             imported.workbook,
             imported.features,
@@ -311,11 +354,12 @@ export function registerImportRoutes(
             initialUpdate,
           )
           if (files) {
-            await storeOriginalImport(server, files, documents, {
+            await storeOfficeImport(server, files, documents, {
               body: request.body,
               contentType: XLSX_MIME_TYPE,
               documentId: document.id,
               fileName: request.query.fileName,
+              imageFiles: imported.imageFiles,
               ownerId: user.userId,
             })
           }
@@ -378,6 +422,12 @@ export function registerImportRoutes(
           const imported = await documentImporter.importDocx(request.body, {
             fileName: request.query.fileName,
           })
+          if (imported.imageFiles.length > 0 && !files) {
+            throw new FileServiceError(
+              'FILE_CONTENT_UNAVAILABLE',
+              '该 DOCX 包含图片，但对象存储尚未配置。',
+            )
+          }
           const initialUpdate = encodeInitialDocumentUpdate(imported.document)
           const document = await documents.create(
             user.userId,
@@ -385,11 +435,12 @@ export function registerImportRoutes(
             initialUpdate,
           )
           if (files) {
-            await storeOriginalImport(server, files, documents, {
+            await storeOfficeImport(server, files, documents, {
               body: request.body,
               contentType: DOCX_MIME_TYPE,
               documentId: document.id,
               fileName: request.query.fileName,
+              imageFiles: imported.imageFiles,
               ownerId: user.userId,
             })
           }

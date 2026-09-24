@@ -2,22 +2,31 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 
 import type {
+  BaselineOffset,
   BooleanNumber,
+  DashStyleType,
   HorizontalAlign,
   IDocDrawingBase,
   IDocumentData,
+  IDocumentStyle,
   IListData,
   IParagraph,
+  IParagraphBorder,
   IParagraphStyle,
   ITable,
   ITableCell,
+  ITableCellBorder,
+  ITableCellMargin,
   ITableColumn,
   ITableRow,
   ITextRun,
   ITextStyle,
+  SpacingRule,
+  TabStopAlignment,
   VerticalAlignmentType,
 } from '@univerjs/core'
 import {
+  createDocumentFileSource,
   MAX_DOCX_FILE_SIZE_BYTES,
   type DocumentImportStats,
 } from '@weaveoffice/shared'
@@ -32,13 +41,26 @@ const MAX_PARAGRAPHS = 100_000
 const MAX_TABLES = 1_000
 const MAX_IMAGES = 200
 const MAX_EXTRACTED_IMAGE_BYTES = 20 * 1024 * 1024
-const MAX_SINGLE_IMAGE_BYTES = 14 * 1024 * 1024
+const MAX_SINGLE_IMAGE_BYTES = 10 * 1024 * 1024
 
+const FALSE = 0 as BooleanNumber
 const TRUE = 1 as BooleanNumber
 const HORIZONTAL_LEFT = 1 as HorizontalAlign
 const HORIZONTAL_CENTER = 2 as HorizontalAlign
 const HORIZONTAL_RIGHT = 3 as HorizontalAlign
 const HORIZONTAL_JUSTIFIED = 4 as HorizontalAlign
+const SPACING_AUTO = 0 as SpacingRule
+const SPACING_AT_LEAST = 1 as SpacingRule
+const SPACING_EXACT = 2 as SpacingRule
+const DASH_SOLID = 1 as DashStyleType
+const DASH_DOT = 2 as DashStyleType
+const DASH_DASH = 3 as DashStyleType
+const BASELINE_NORMAL = 1 as BaselineOffset
+const BASELINE_SUBSCRIPT = 2 as BaselineOffset
+const BASELINE_SUPERSCRIPT = 3 as BaselineOffset
+const TAB_START = 1 as TabStopAlignment
+const TAB_CENTER = 2 as TabStopAlignment
+const TAB_END = 3 as TabStopAlignment
 
 const TABLE_ROW_START_TOKEN = '\x1B'
 const TABLE_CELL_START_TOKEN = '\x1C'
@@ -91,7 +113,66 @@ interface ComposerOptions {
   zip: JSZip
   relationships: Map<string, ImageRelationship>
   numbering: Map<string, NumberingDefinition>
+  settings: DocumentSettings
+  styles: DocumentStyleResolver
   warnings: Set<string>
+}
+
+interface DocumentSettings {
+  defaultTabStop?: number
+}
+
+interface DocumentTheme {
+  colors: Map<string, string>
+  fonts: Map<string, string>
+}
+
+interface ParsedTableBorders {
+  bottom?: ITableCellBorder
+  insideHorizontal?: ITableCellBorder
+  insideVertical?: ITableCellBorder
+  left?: ITableCellBorder
+  right?: ITableCellBorder
+  top?: ITableCellBorder
+}
+
+interface ParsedTableStyle {
+  borders?: ParsedTableBorders
+  cellMargin?: ITableCellMargin
+}
+
+interface DocumentStyleDefinition {
+  basedOn?: string
+  id: string
+  name?: string
+  paragraphStyle?: IParagraphStyle
+  runStyle?: ITextStyle
+  tableStyle?: ParsedTableStyle
+  type?: string
+}
+
+interface ResolvedParagraphStyle {
+  paragraphStyle?: IParagraphStyle
+  runStyle?: ITextStyle
+}
+
+type VerticalMergeKind = 'continue' | 'restart'
+
+interface PlannedWordTableCell {
+  columnSpan: number
+  element: XmlElement
+  startColumn: number
+  verticalMerge?: VerticalMergeKind
+}
+
+interface PlannedWordTableRow {
+  columnCount: number
+  cells: PlannedWordTableCell[]
+}
+
+interface ActiveVerticalMerge {
+  anchorCell: ITableCell
+  columnSpan: number
 }
 
 export type DocumentImportErrorCode =
@@ -118,8 +199,21 @@ export interface ImportDocxOptions {
 
 export interface ImportedDocumentResult {
   document: IDocumentData
+  imageFiles: DocumentImportedImageFile[]
   stats: DocumentImportStats
   warnings: string[]
+}
+
+export interface DocumentImportedImageFile {
+  body: Uint8Array
+  contentType:
+    | 'image/bmp'
+    | 'image/gif'
+    | 'image/jpeg'
+    | 'image/png'
+    | 'image/webp'
+  fileId: string
+  originalName: string
 }
 
 export interface DocumentImporter {
@@ -359,36 +453,321 @@ function normalizeHexColor(value: string | undefined): string | undefined {
   return /^[\da-f]{6}$/iu.test(value) ? `#${value.toUpperCase()}` : undefined
 }
 
-function parseRunStyle(runProperties: XmlElement | undefined): ITextStyle | undefined {
+function mergeTextStyles(
+  ...values: Array<ITextStyle | undefined>
+): ITextStyle | undefined {
+  const result = Object.assign({}, ...values.filter(Boolean)) as ITextStyle
+  return Object.keys(result).length > 0 ? result : undefined
+}
+
+function mergeParagraphStyles(
+  ...values: Array<IParagraphStyle | undefined>
+): IParagraphStyle | undefined {
+  const result = Object.assign({}, ...values.filter(Boolean)) as IParagraphStyle
+  return Object.keys(result).length > 0 ? result : undefined
+}
+
+function mergeTableStyles(
+  ...values: Array<ParsedTableStyle | undefined>
+): ParsedTableStyle | undefined {
+  const result: ParsedTableStyle = {}
+  for (const value of values) {
+    if (!value) continue
+    if (value.borders) {
+      result.borders = { ...result.borders, ...value.borders }
+    }
+    if (value.cellMargin) result.cellMargin = value.cellMargin
+  }
+  return Object.keys(result).length > 0 ? result : undefined
+}
+
+function parseDocumentTheme(xml: string | undefined): DocumentTheme {
+  const theme: DocumentTheme = { colors: new Map(), fonts: new Map() }
+  if (!xml) return theme
+  const root = findFirst(parseXml(xml), 'a:theme')
+  const themeElements = child(root, 'a:themeElements')
+  const fontScheme = child(themeElements, 'a:fontScheme')
+
+  for (const [groupName, elementName] of [
+    ['major', 'a:majorFont'],
+    ['minor', 'a:minorFont'],
+  ] as const) {
+    const group = child(fontScheme, elementName)
+    if (!group) continue
+    const latin = attribute(child(group, 'a:latin'), 'typeface')
+    const eastAsia =
+      attribute(child(group, 'a:ea'), 'typeface') ||
+      children(group, 'a:font')
+        .find((font) =>
+          ['Hans', 'Hant', 'Jpan', 'Hang'].includes(
+            attribute(font, 'script') ?? '',
+          ),
+        )
+        ?.attributes['@_typeface']
+    const complex = attribute(child(group, 'a:cs'), 'typeface')
+    if (latin) {
+      theme.fonts.set(`${groupName}ascii`, latin)
+      theme.fonts.set(`${groupName}hansi`, latin)
+    }
+    if (eastAsia) theme.fonts.set(`${groupName}eastasia`, eastAsia)
+    if (complex) theme.fonts.set(`${groupName}bidi`, complex)
+  }
+
+  const colorScheme = child(themeElements, 'a:clrScheme')
+  for (const colorElement of colorScheme?.children ?? []) {
+    const colorName = colorElement.name.replace(/^a:/u, '').toLowerCase()
+    const colorValue = colorElement.children
+      .map(
+        (value) =>
+          normalizeHexColor(attribute(value, 'val')) ??
+          normalizeHexColor(attribute(value, 'lastClr')),
+      )
+      .find(Boolean)
+    if (colorValue) theme.colors.set(colorName, colorValue)
+  }
+  return theme
+}
+
+function applyColorComponent(value: number, modifier: number, tint: boolean): number {
+  return Math.max(
+    0,
+    Math.min(
+      255,
+      Math.round(tint ? value + (255 - value) * modifier : value * modifier),
+    ),
+  )
+}
+
+function applyThemeColorTransform(
+  color: string,
+  tintValue: string | undefined,
+  shadeValue: string | undefined,
+): string {
+  const components = color.slice(1).match(/.{2}/gu)?.map((value) => parseInt(value, 16))
+  if (!components || components.length !== 3) return color
+  const tint = tintValue ? parseInt(tintValue, 16) / 255 : undefined
+  const shade = shadeValue ? parseInt(shadeValue, 16) / 255 : undefined
+  const transformed = components.map((component) => {
+    let value = component
+    if (shade !== undefined && Number.isFinite(shade)) {
+      value = applyColorComponent(value, shade, false)
+    }
+    if (tint !== undefined && Number.isFinite(tint)) {
+      value = applyColorComponent(value, tint, true)
+    }
+    return value.toString(16).padStart(2, '0')
+  })
+  return `#${transformed.join('').toUpperCase()}`
+}
+
+function resolveWordColor(
+  element: XmlElement | undefined,
+  theme: DocumentTheme,
+  valueAttribute = 'w:val',
+  themeAttribute = 'w:themeColor',
+  tintAttribute = 'w:themeTint',
+  shadeAttribute = 'w:themeShade',
+): string | undefined {
+  if (!element) return undefined
+  const themeNames: Record<string, string> = {
+    dark1: 'dk1',
+    dark2: 'dk2',
+    followedhyperlink: 'folhlink',
+    hyperlink: 'hlink',
+    light1: 'lt1',
+    light2: 'lt2',
+  }
+  const requestedTheme = attribute(element, themeAttribute)?.toLowerCase()
+  const themeColor = requestedTheme
+    ? theme.colors.get(themeNames[requestedTheme] ?? requestedTheme)
+    : undefined
+  const color = themeColor ?? normalizeHexColor(attribute(element, valueAttribute))
+  return color
+    ? applyThemeColorTransform(
+        color,
+        attribute(element, tintAttribute),
+        attribute(element, shadeAttribute),
+      )
+    : undefined
+}
+
+function resolveFontName(
+  font: XmlElement | undefined,
+  theme: DocumentTheme,
+): string | undefined {
+  if (!font) return undefined
+  const explicit =
+    attribute(font, 'w:eastAsia') ??
+    attribute(font, 'w:ascii') ??
+    attribute(font, 'w:hAnsi') ??
+    attribute(font, 'w:cs')
+  if (explicit) return explicit
+  for (const themeAttribute of [
+    'w:eastAsiaTheme',
+    'w:asciiTheme',
+    'w:hAnsiTheme',
+    'w:cstheme',
+  ]) {
+    const themeKey = attribute(font, themeAttribute)?.toLowerCase()
+    const themedFont = themeKey ? theme.fonts.get(themeKey) : undefined
+    if (themedFont) return themedFont
+  }
+  return undefined
+}
+
+function parseOptionalToggle(
+  parent: XmlElement | undefined,
+  name: string,
+): BooleanNumber | undefined {
+  const element = child(parent, name)
+  if (!element) return undefined
+  return toggleIsEnabled(element) ? TRUE : FALSE
+}
+
+const HIGHLIGHT_COLORS: Readonly<Record<string, string>> = {
+  black: '#000000',
+  blue: '#0000FF',
+  cyan: '#00FFFF',
+  darkblue: '#000080',
+  darkcyan: '#008080',
+  darkgray: '#808080',
+  darkgreen: '#008000',
+  darkmagenta: '#800080',
+  darkred: '#800000',
+  darkyellow: '#808000',
+  green: '#00FF00',
+  lightgray: '#C0C0C0',
+  magenta: '#FF00FF',
+  red: '#FF0000',
+  white: '#FFFFFF',
+  yellow: '#FFFF00',
+}
+
+function parseRunStyle(
+  runProperties: XmlElement | undefined,
+  theme: DocumentTheme,
+): ITextStyle | undefined {
   if (!runProperties) return undefined
   const style: ITextStyle = {}
   const font = child(runProperties, 'w:rFonts')
-  const fontName =
-    attribute(font, 'w:eastAsia') ??
-    attribute(font, 'w:ascii') ??
-    attribute(font, 'w:hAnsi')
+  const fontName = resolveFontName(font, theme)
   const fontSize = numberAttribute(child(runProperties, 'w:sz'), 'w:val')
-  const color = normalizeHexColor(attribute(child(runProperties, 'w:color'), 'w:val'))
+  const color = resolveWordColor(child(runProperties, 'w:color'), theme)
 
   if (fontName) style.ff = fontName
   if (fontSize && fontSize > 0) style.fs = fontSize / 2
-  if (toggleIsEnabled(child(runProperties, 'w:b'))) style.bl = TRUE
-  if (toggleIsEnabled(child(runProperties, 'w:i'))) style.it = TRUE
-  if (toggleIsEnabled(child(runProperties, 'w:strike'))) {
-    style.st = { s: TRUE }
-  }
+  const bold = parseOptionalToggle(runProperties, 'w:b')
+  const italic = parseOptionalToggle(runProperties, 'w:i')
+  const strike = parseOptionalToggle(runProperties, 'w:strike')
+  if (bold !== undefined) style.bl = bold
+  if (italic !== undefined) style.it = italic
+  if (strike !== undefined) style.st = { s: strike }
   const underline = child(runProperties, 'w:u')
-  if (toggleIsEnabled(underline)) {
-    style.ul = { s: TRUE }
+  if (underline) {
+    style.ul = { s: toggleIsEnabled(underline) ? TRUE : FALSE }
   }
   if (color) style.cl = { rgb: color }
   const verticalAlign = attribute(child(runProperties, 'w:vertAlign'), 'w:val')
-  if (verticalAlign === 'superscript') style.va = 1
-  if (verticalAlign === 'subscript') style.va = 2
+  if (verticalAlign === 'superscript') style.va = BASELINE_SUPERSCRIPT
+  if (verticalAlign === 'subscript') style.va = BASELINE_SUBSCRIPT
+  if (verticalAlign === 'baseline') style.va = BASELINE_NORMAL
+  const highlightName = attribute(child(runProperties, 'w:highlight'), 'w:val')
+    ?.toLowerCase()
+  const shading = child(runProperties, 'w:shd')
+  const background =
+    (highlightName ? HIGHLIGHT_COLORS[highlightName] : undefined) ??
+    resolveWordColor(
+      shading,
+      theme,
+      'w:fill',
+      'w:themeFill',
+      'w:themeFillTint',
+      'w:themeFillShade',
+    )
+  if (background) style.bg = { rgb: background }
   return Object.keys(style).length > 0 ? style : undefined
 }
 
-function parseParagraphStyle(properties: XmlElement | undefined): IParagraphStyle | undefined {
+function parseBorderDash(value: string | undefined): DashStyleType {
+  if (value === 'dotted') return DASH_DOT
+  if (value === 'dashed' || value === 'dashSmallGap' || value === 'dotDash') {
+    return DASH_DASH
+  }
+  return DASH_SOLID
+}
+
+function parseTableCellBorder(
+  element: XmlElement | undefined,
+  theme: DocumentTheme,
+): ITableCellBorder | undefined {
+  if (!element) return undefined
+  const value = attribute(element, 'w:val')
+  if (value === 'nil' || value === 'none') return undefined
+  return {
+    color: {
+      rgb: resolveWordColor(element, theme, 'w:color') ?? '#000000',
+    },
+    width: { v: Math.max(0.25, (numberAttribute(element, 'w:sz') ?? 4) / 8) },
+    dashStyle: parseBorderDash(value),
+  }
+}
+
+function parseParagraphBorder(
+  element: XmlElement | undefined,
+  theme: DocumentTheme,
+): IParagraphBorder | undefined {
+  const border = parseTableCellBorder(element, theme)
+  if (!border) return undefined
+  return {
+    color: border.color,
+    width: border.width?.v ?? 0.5,
+    dashStyle: border.dashStyle ?? DASH_SOLID,
+    padding: (numberAttribute(element, 'w:space') ?? 0) * 0.75,
+  }
+}
+
+function parseTableBorders(
+  element: XmlElement | undefined,
+  theme: DocumentTheme,
+): ParsedTableBorders | undefined {
+  if (!element) return undefined
+  const borders: ParsedTableBorders = {
+    top: parseTableCellBorder(child(element, 'w:top'), theme),
+    right: parseTableCellBorder(
+      child(element, 'w:end') ?? child(element, 'w:right'),
+      theme,
+    ),
+    bottom: parseTableCellBorder(child(element, 'w:bottom'), theme),
+    left: parseTableCellBorder(
+      child(element, 'w:start') ?? child(element, 'w:left'),
+      theme,
+    ),
+    insideHorizontal: parseTableCellBorder(child(element, 'w:insideH'), theme),
+    insideVertical: parseTableCellBorder(child(element, 'w:insideV'), theme),
+  }
+  return Object.values(borders).some(Boolean) ? borders : undefined
+}
+
+function parseTableCellMargin(
+  element: XmlElement | undefined,
+  fallback?: ITableCellMargin,
+): ITableCellMargin | undefined {
+  if (!element && !fallback) return undefined
+  const read = (preferred: string, legacy: string, defaultValue: number): number =>
+    (numberAttribute(child(element, preferred) ?? child(element, legacy), 'w:w') ??
+      defaultValue * 20) / 20
+  return {
+    start: { v: read('w:start', 'w:left', fallback?.start.v ?? 10) },
+    end: { v: read('w:end', 'w:right', fallback?.end.v ?? 10) },
+    top: { v: read('w:top', 'w:top', fallback?.top.v ?? 5) },
+    bottom: { v: read('w:bottom', 'w:bottom', fallback?.bottom.v ?? 5) },
+  }
+}
+
+function parseParagraphStyle(
+  properties: XmlElement | undefined,
+  theme: DocumentTheme,
+): IParagraphStyle | undefined {
   if (!properties) return undefined
   const style: IParagraphStyle = {}
   const alignment = attribute(child(properties, 'w:jc'), 'w:val')
@@ -405,19 +784,22 @@ function parseParagraphStyle(properties: XmlElement | undefined): IParagraphStyl
     style.horizontalAlign = alignments[alignment]
   }
 
-  const styleId = attribute(child(properties, 'w:pStyle'), 'w:val')?.toLowerCase()
-  const headingMatch = styleId?.match(/^heading([1-5])$/u)
-  if (headingMatch) style.namedStyleType = 3 + Number(headingMatch[1])
-  if (styleId === 'title') style.namedStyleType = 2
-  if (styleId === 'subtitle') style.namedStyleType = 3
-
   const spacing = child(properties, 'w:spacing')
   const above = numberAttribute(spacing, 'w:before')
   const below = numberAttribute(spacing, 'w:after')
   const line = numberAttribute(spacing, 'w:line')
   if (above !== undefined) style.spaceAbove = { v: above / 20 }
   if (below !== undefined) style.spaceBelow = { v: below / 20 }
-  if (line !== undefined) style.lineSpacing = line / 240
+  if (line !== undefined) {
+    const lineRule = attribute(spacing, 'w:lineRule')
+    style.spacingRule =
+      lineRule === 'exact'
+        ? SPACING_EXACT
+        : lineRule === 'atLeast'
+          ? SPACING_AT_LEAST
+          : SPACING_AUTO
+    style.lineSpacing = style.spacingRule === SPACING_AUTO ? line / 240 : line / 20
+  }
 
   const indentation = child(properties, 'w:ind')
   const start = numberAttribute(indentation, 'w:start') ?? numberAttribute(indentation, 'w:left')
@@ -429,7 +811,214 @@ function parseParagraphStyle(properties: XmlElement | undefined): IParagraphStyl
   if (firstLine !== undefined) style.indentFirstLine = { v: firstLine / 20 }
   if (hanging !== undefined) style.hanging = { v: hanging / 20 }
 
+  const tabStops = children(child(properties, 'w:tabs'), 'w:tab').flatMap(
+    (tab) => {
+      const offset = numberAttribute(tab, 'w:pos')
+      const alignment = attribute(tab, 'w:val')?.toLowerCase()
+      const alignments: Readonly<Record<string, TabStopAlignment>> = {
+        left: TAB_START,
+        start: TAB_START,
+        center: TAB_CENTER,
+        right: TAB_END,
+        end: TAB_END,
+      }
+      return offset !== undefined && alignment && alignments[alignment]
+        ? [{ offset: offset / 20, alignment: alignments[alignment] }]
+        : []
+    },
+  )
+  if (tabStops.length > 0) style.tabStops = tabStops
+
+  const keepLines = parseOptionalToggle(properties, 'w:keepLines')
+  const keepNext = parseOptionalToggle(properties, 'w:keepNext')
+  const widowControl = parseOptionalToggle(properties, 'w:widowControl')
+  if (keepLines !== undefined) style.keepLines = keepLines
+  if (keepNext !== undefined) style.keepNext = keepNext
+  if (widowControl !== undefined) style.widowControl = widowControl
+
+  const shading = resolveWordColor(
+    child(properties, 'w:shd'),
+    theme,
+    'w:fill',
+    'w:themeFill',
+    'w:themeFillTint',
+    'w:themeFillShade',
+  )
+  if (shading) style.shading = { backgroundColor: { rgb: shading } }
+
+  const paragraphBorders = child(properties, 'w:pBdr')
+  if (paragraphBorders) {
+    style.borderTop = parseParagraphBorder(child(paragraphBorders, 'w:top'), theme)
+    style.borderRight = parseParagraphBorder(
+      child(paragraphBorders, 'w:end') ?? child(paragraphBorders, 'w:right'),
+      theme,
+    )
+    style.borderBottom = parseParagraphBorder(
+      child(paragraphBorders, 'w:bottom'),
+      theme,
+    )
+    style.borderLeft = parseParagraphBorder(
+      child(paragraphBorders, 'w:start') ?? child(paragraphBorders, 'w:left'),
+      theme,
+    )
+    style.borderBetween = parseParagraphBorder(
+      child(paragraphBorders, 'w:between'),
+      theme,
+    )
+  }
+
   return Object.keys(style).length > 0 ? style : undefined
+}
+
+function namedStyleType(
+  styleId: string | undefined,
+  styleName: string | undefined,
+): number | undefined {
+  const value = `${styleId ?? ''} ${styleName ?? ''}`.trim().toLowerCase()
+  if (!value) return undefined
+  const heading = value.match(/(?:heading|标题)\s*([1-5])/u)
+  if (heading) return 3 + Number(heading[1])
+  if (/(?:^|\s)(?:subtitle|副标题)(?:\s|$)/u.test(value)) return 3
+  if (/(?:^|\s)(?:title|标题)(?:\s|$)/u.test(value)) return 2
+  if (/(?:^|\s)(?:normal|正文)(?:\s|$)/u.test(value)) return 1
+  return undefined
+}
+
+class DocumentStyleResolver {
+  private readonly resolved = new Map<string, DocumentStyleDefinition>()
+
+  constructor(
+    readonly theme: DocumentTheme,
+    readonly defaultParagraphStyle: IParagraphStyle | undefined,
+    readonly defaultRunStyle: ITextStyle | undefined,
+    private readonly definitions: ReadonlyMap<string, DocumentStyleDefinition>,
+  ) {}
+
+  private resolveDefinition(
+    styleId: string | undefined,
+    stack = new Set<string>(),
+  ): DocumentStyleDefinition | undefined {
+    if (!styleId) return undefined
+    const cached = this.resolved.get(styleId)
+    if (cached) return cached
+    const definition = this.definitions.get(styleId)
+    if (!definition || stack.has(styleId)) return definition
+    stack.add(styleId)
+    const base = this.resolveDefinition(definition.basedOn, stack)
+    stack.delete(styleId)
+    const result: DocumentStyleDefinition = {
+      ...definition,
+      paragraphStyle: mergeParagraphStyles(
+        base?.paragraphStyle,
+        definition.paragraphStyle,
+      ),
+      runStyle: mergeTextStyles(base?.runStyle, definition.runStyle),
+      tableStyle: mergeTableStyles(base?.tableStyle, definition.tableStyle),
+    }
+    this.resolved.set(styleId, result)
+    return result
+  }
+
+  resolveParagraph(properties: XmlElement | undefined): ResolvedParagraphStyle {
+    const styleId = attribute(child(properties, 'w:pStyle'), 'w:val')
+    const definition = this.resolveDefinition(styleId)
+    const direct = parseParagraphStyle(properties, this.theme)
+    const namedType = namedStyleType(styleId, definition?.name)
+    const paragraphStyle = mergeParagraphStyles(
+      this.defaultParagraphStyle,
+      definition?.paragraphStyle,
+      direct,
+      namedType === undefined ? undefined : { namedStyleType: namedType },
+    )
+    const paragraphMarkRun = parseRunStyle(child(properties, 'w:rPr'), this.theme)
+    return {
+      paragraphStyle,
+      runStyle: mergeTextStyles(
+        this.defaultRunStyle,
+        definition?.runStyle,
+        paragraphMarkRun,
+      ),
+    }
+  }
+
+  resolveRun(
+    runProperties: XmlElement | undefined,
+    paragraphRunStyle: ITextStyle | undefined,
+  ): ITextStyle | undefined {
+    const styleId = attribute(child(runProperties, 'w:rStyle'), 'w:val')
+    const definition = this.resolveDefinition(styleId)
+    return mergeTextStyles(
+      paragraphRunStyle,
+      definition?.runStyle,
+      parseRunStyle(runProperties, this.theme),
+    )
+  }
+
+  resolveTable(properties: XmlElement | undefined): ParsedTableStyle | undefined {
+    const styleId = attribute(child(properties, 'w:tblStyle'), 'w:val')
+    const definition = this.resolveDefinition(styleId)
+    return mergeTableStyles(definition?.tableStyle, {
+      borders: parseTableBorders(child(properties, 'w:tblBorders'), this.theme),
+      cellMargin: parseTableCellMargin(child(properties, 'w:tblCellMar')),
+    })
+  }
+}
+
+function parseDocumentStyles(
+  xml: string | undefined,
+  theme: DocumentTheme,
+): DocumentStyleResolver {
+  if (!xml) return new DocumentStyleResolver(theme, undefined, undefined, new Map())
+  const root = findFirst(parseXml(xml), 'w:styles')
+  const defaults = child(root, 'w:docDefaults')
+  const defaultRunStyle = parseRunStyle(
+    child(child(defaults, 'w:rPrDefault'), 'w:rPr'),
+    theme,
+  )
+  const defaultParagraphStyle = parseParagraphStyle(
+    child(child(defaults, 'w:pPrDefault'), 'w:pPr'),
+    theme,
+  )
+  const definitions = new Map<string, DocumentStyleDefinition>()
+  for (const style of children(root, 'w:style')) {
+    const id = attribute(style, 'w:styleId')
+    if (!id) continue
+    const tableProperties = child(style, 'w:tblPr')
+    definitions.set(id, {
+      id,
+      type: attribute(style, 'w:type'),
+      name: attribute(child(style, 'w:name'), 'w:val'),
+      basedOn: attribute(child(style, 'w:basedOn'), 'w:val'),
+      paragraphStyle: parseParagraphStyle(child(style, 'w:pPr'), theme),
+      runStyle: parseRunStyle(child(style, 'w:rPr'), theme),
+      tableStyle: tableProperties
+        ? {
+            borders: parseTableBorders(
+              child(tableProperties, 'w:tblBorders'),
+              theme,
+            ),
+            cellMargin: parseTableCellMargin(
+              child(tableProperties, 'w:tblCellMar'),
+            ),
+          }
+        : undefined,
+    })
+  }
+  return new DocumentStyleResolver(
+    theme,
+    defaultParagraphStyle,
+    defaultRunStyle,
+    definitions,
+  )
+}
+
+function parseDocumentSettings(xml: string | undefined): DocumentSettings {
+  if (!xml) return {}
+  const root = findFirst(parseXml(xml), 'w:settings')
+  const defaultTabStop = numberAttribute(child(root, 'w:defaultTabStop'), 'w:val')
+  return {
+    ...(defaultTabStop !== undefined ? { defaultTabStop: defaultTabStop / 20 } : {}),
+  }
 }
 
 function parseDrawingReference(element: XmlElement): DrawingReference | undefined {
@@ -449,15 +1038,16 @@ function parseDrawingReference(element: XmlElement): DrawingReference | undefine
   }
 }
 
-function imageMimeType(fileName: string): string | undefined {
+function imageMimeType(
+  fileName: string,
+): DocumentImportedImageFile['contentType'] | undefined {
   const extension = path.posix.extname(fileName).toLowerCase()
-  const types: Record<string, string> = {
+  const types: Record<string, DocumentImportedImageFile['contentType']> = {
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
     '.gif': 'image/gif',
     '.webp': 'image/webp',
-    '.svg': 'image/svg+xml',
     '.bmp': 'image/bmp',
   }
   return types[extension]
@@ -483,6 +1073,94 @@ function collectBlockElements(container: XmlElement): XmlElement[] {
   return result
 }
 
+/**
+ * Word writes the same text box twice when it includes both DrawingML and
+ * legacy VML fallbacks. Prefer the modern mc:Choice branch so the visible
+ * text is imported once, while still accepting older VML-only documents.
+ */
+function collectTextBoxContents(container: XmlElement): XmlElement[] {
+  const result: XmlElement[] = []
+  const visit = (element: XmlElement): void => {
+    if (element.name === 'w:txbxContent') {
+      result.push(element)
+      return
+    }
+    if (element.name === 'mc:AlternateContent') {
+      const preferred = child(element, 'mc:Choice') ?? child(element, 'mc:Fallback')
+      if (preferred) visit(preferred)
+      return
+    }
+    for (const nested of element.children) visit(nested)
+  }
+  for (const element of container.children) visit(element)
+  return result
+}
+
+function tableCellColumnSpan(element: XmlElement): number {
+  return Math.max(
+    1,
+    Math.floor(
+      numberAttribute(child(child(element, 'w:tcPr'), 'w:gridSpan'), 'w:val') ??
+        1,
+    ),
+  )
+}
+
+function tableCellVerticalMerge(
+  element: XmlElement,
+): VerticalMergeKind | undefined {
+  const merge = child(child(element, 'w:tcPr'), 'w:vMerge')
+  if (!merge) return undefined
+  return attribute(merge, 'w:val')?.toLowerCase() === 'restart'
+    ? 'restart'
+    : 'continue'
+}
+
+function planWordTableRow(element: XmlElement): PlannedWordTableRow {
+  const rowProperties = child(element, 'w:trPr')
+  let columnIndex = Math.max(
+    0,
+    Math.floor(numberAttribute(child(rowProperties, 'w:gridBefore'), 'w:val') ?? 0),
+  )
+  const cells = children(element, 'w:tc').map((cell): PlannedWordTableCell => {
+    const columnSpan = tableCellColumnSpan(cell)
+    const verticalMerge = tableCellVerticalMerge(cell)
+    const planned = {
+      columnSpan,
+      element: cell,
+      startColumn: columnIndex,
+      ...(verticalMerge ? { verticalMerge } : {}),
+    }
+    columnIndex += columnSpan
+    return planned
+  })
+  const trailingColumns = Math.max(
+    0,
+    Math.floor(numberAttribute(child(rowProperties, 'w:gridAfter'), 'w:val') ?? 0),
+  )
+  return { cells, columnCount: columnIndex + trailingColumns }
+}
+
+function rangesOverlap(
+  firstStart: number,
+  firstSpan: number,
+  secondStart: number,
+  secondSpan: number,
+): boolean {
+  return (
+    firstStart < secondStart + secondSpan &&
+    secondStart < firstStart + firstSpan
+  )
+}
+
+function coveredTableCell(): ITableCell {
+  return { rowSpan: 0, columnSpan: 0 }
+}
+
+function emptyParagraphElement(): XmlElement {
+  return { name: 'w:p', attributes: {}, children: [] }
+}
+
 class DocumentComposer {
   private dataStream = ''
   private readonly textRuns: ITextRun[] = []
@@ -502,6 +1180,10 @@ class DocumentComposer {
   private readonly drawings: Record<string, IDocDrawingBase> = {}
   private readonly drawingOrder: string[] = []
   private readonly lists: Record<string, IListData> = {}
+  private readonly imageFilesByTarget = new Map<
+    string,
+    DocumentImportedImageFile
+  >()
   private extractedImageBytes = 0
 
   constructor(private readonly options: ComposerOptions) {
@@ -549,14 +1231,27 @@ class DocumentComposer {
     }
   }
 
-  private parseRuns(container: XmlElement): Array<ParsedRun | DrawingReference> {
+  private parseRuns(
+    container: XmlElement,
+    paragraphRunStyle: ITextStyle | undefined,
+  ): Array<ParsedRun | DrawingReference> {
     const result: Array<ParsedRun | DrawingReference> = []
     const visit = (element: XmlElement): void => {
       if (element.name === 'w:del') return
       if (element.name === 'w:r') {
-        const style = parseRunStyle(child(element, 'w:rPr'))
+        const style = this.options.styles.resolveRun(
+          child(element, 'w:rPr'),
+          paragraphRunStyle,
+        )
         const visitRunContent = (item: XmlElement): void => {
           if (item.name === 'w:rPr') return
+          if (item.name === 'w:txbxContent') return
+          if (item.name === 'mc:AlternateContent') {
+            const preferred =
+              child(item, 'mc:Choice') ?? child(item, 'mc:Fallback')
+            if (preferred) visitRunContent(preferred)
+            return
+          }
           if (item.name === 'w:t' || item.name === 'w:instrText') {
             result.push({ text: textContent(item), style })
           } else if (item.name === 'w:tab') {
@@ -602,33 +1297,48 @@ class DocumentComposer {
       this.options.warnings.add('部分图片路径无效，已跳过。')
       return
     }
-    const imageFile = this.options.zip.file(normalizedTarget)
-    const mimeType = imageMimeType(normalizedTarget)
-    if (!imageFile || !mimeType) {
-      this.options.warnings.add('部分图片格式暂不支持，已跳过。')
-      return
-    }
-    const bytes = await imageFile.async('uint8array')
-    if (bytes.byteLength > MAX_SINGLE_IMAGE_BYTES) {
-      throw new DocumentImportError(
-        'DOCX_DOCUMENT_TOO_LARGE',
-        'DOCX 中单张图片不能超过 14 MB。',
-      )
-    }
-    this.extractedImageBytes += bytes.byteLength
-    if (this.extractedImageBytes > MAX_EXTRACTED_IMAGE_BYTES) {
-      throw new DocumentImportError(
-        'DOCX_DOCUMENT_TOO_LARGE',
-        'DOCX 内图片总大小不能超过 20 MB。',
-      )
+    let importedImage = this.imageFilesByTarget.get(normalizedTarget)
+    if (!importedImage) {
+      const imageFile = this.options.zip.file(normalizedTarget)
+      const mimeType = imageMimeType(normalizedTarget)
+      if (!imageFile || !mimeType) {
+        this.options.warnings.add(
+          '部分图片格式暂不支持；当前仅导入 PNG、JPEG、GIF、BMP 和 WebP。',
+        )
+        return
+      }
+      const bytes = await imageFile.async('uint8array')
+      if (bytes.byteLength > MAX_SINGLE_IMAGE_BYTES) {
+        throw new DocumentImportError(
+          'DOCX_DOCUMENT_TOO_LARGE',
+          'DOCX 中单张图片不能超过 10 MB。',
+        )
+      }
+      this.extractedImageBytes += bytes.byteLength
+      if (this.extractedImageBytes > MAX_EXTRACTED_IMAGE_BYTES) {
+        throw new DocumentImportError(
+          'DOCX_DOCUMENT_TOO_LARGE',
+          'DOCX 内图片总大小不能超过 20 MB。',
+        )
+      }
+      importedImage = {
+        body: bytes,
+        contentType: mimeType,
+        fileId: randomUUID(),
+        originalName: path.posix.basename(normalizedTarget),
+      }
+      this.imageFilesByTarget.set(normalizedTarget, importedImage)
     }
     const drawingId = `image:${randomUUID()}`
-    const source = `data:${mimeType};base64,${Buffer.from(bytes).toString('base64')}`
+    const source = createDocumentFileSource(
+      importedImage.fileId,
+      path.posix.extname(importedImage.originalName).slice(1),
+    )
     const drawing = {
       drawingId,
       title: reference.title,
       description: reference.description,
-      imageSourceType: 'BASE64',
+      imageSourceType: 'UUID',
       source,
       drawingType: 0,
       unitId: this.options.documentId,
@@ -673,43 +1383,98 @@ class DocumentComposer {
         `单个 DOCX 最多导入 ${MAX_PARAGRAPHS} 个段落。`,
       )
     }
-    for (const item of this.parseRuns(element)) {
+    const properties = child(element, 'w:pPr')
+    const resolvedStyle = this.options.styles.resolveParagraph(properties)
+    const parsedRuns = this.parseRuns(element, resolvedStyle.runStyle)
+    const textBoxContents = collectTextBoxContents(element)
+    for (const item of parsedRuns) {
       if ('relationshipId' in item) await this.appendDrawing(item)
       else this.appendText(item.text, item.style)
     }
-    const properties = child(element, 'w:pPr')
-    const startIndex = this.dataStream.length
-    this.dataStream += '\r'
-    const paragraph: IParagraph = {
-      startIndex,
-      ...(parseParagraphStyle(properties)
-        ? { paragraphStyle: parseParagraphStyle(properties) }
-        : {}),
-      ...(this.paragraphBullet(properties)
-        ? { bullet: this.paragraphBullet(properties) }
-        : {}),
+    if (parsedRuns.length > 0 || textBoxContents.length === 0) {
+      const startIndex = this.dataStream.length
+      this.dataStream += '\r'
+      const paragraph: IParagraph = {
+        startIndex,
+        ...(resolvedStyle.paragraphStyle
+          ? { paragraphStyle: resolvedStyle.paragraphStyle }
+          : {}),
+        ...(this.paragraphBullet(properties)
+          ? { bullet: this.paragraphBullet(properties) }
+          : {}),
+      }
+      this.paragraphs.push(paragraph)
     }
-    this.paragraphs.push(paragraph)
+
+    for (const textBox of textBoxContents) {
+      for (const block of collectBlockElements(textBox)) {
+        if (block.name === 'w:p') await this.appendParagraph(block)
+        else {
+          await this.appendTable(block)
+        }
+      }
+    }
   }
 
-  private parseCell(element: XmlElement): ITableCell {
+  private parseCell(
+    element: XmlElement,
+    tableStyle: ParsedTableStyle | undefined,
+    rowIndex: number,
+    rowCount: number,
+    columnIndex: number,
+    columnSpan: number,
+    columnCount: number,
+  ): ITableCell {
     const properties = child(element, 'w:tcPr')
     const width = numberAttribute(child(properties, 'w:tcW'), 'w:w')
     const span = numberAttribute(child(properties, 'w:gridSpan'), 'w:val')
-    const shading = normalizeHexColor(attribute(child(properties, 'w:shd'), 'w:fill'))
+    const shading = resolveWordColor(
+      child(properties, 'w:shd'),
+      this.options.styles.theme,
+      'w:fill',
+      'w:themeFill',
+      'w:themeFillTint',
+      'w:themeFillShade',
+    )
     const vertical = attribute(child(properties, 'w:vAlign'), 'w:val')
     const verticalMap: Record<string, VerticalAlignmentType> = {
       top: 2 as VerticalAlignmentType,
       center: 3 as VerticalAlignmentType,
       bottom: 4 as VerticalAlignmentType,
     }
-    return {
-      margin: {
+    const tableBorders = tableStyle?.borders
+    const inheritedBorders: ParsedTableBorders = {
+      top:
+        rowIndex === 0
+          ? tableBorders?.top
+          : tableBorders?.insideHorizontal,
+      bottom:
+        rowIndex === rowCount - 1
+          ? tableBorders?.bottom
+          : tableBorders?.insideHorizontal,
+      left:
+        columnIndex === 0 ? tableBorders?.left : tableBorders?.insideVertical,
+      right:
+        columnIndex + columnSpan >= columnCount
+          ? tableBorders?.right
+          : tableBorders?.insideVertical,
+    }
+    const directBorders = parseTableBorders(
+      child(properties, 'w:tcBorders'),
+      this.options.styles.theme,
+    )
+    const borders = { ...inheritedBorders, ...directBorders }
+    const margin = parseTableCellMargin(
+      child(properties, 'w:tcMar'),
+      tableStyle?.cellMargin ?? {
         start: { v: 10 },
         end: { v: 10 },
         top: { v: 5 },
         bottom: { v: 5 },
       },
+    )
+    return {
+      ...(margin ? { margin } : {}),
       ...(width !== undefined
         ? { size: { type: 1, width: { v: width / 20 } } }
         : {}),
@@ -718,6 +1483,10 @@ class DocumentComposer {
       ...(vertical && verticalMap[vertical] !== undefined
         ? { vAlign: verticalMap[vertical] }
         : {}),
+      ...(borders.top ? { borderTop: borders.top } : {}),
+      ...(borders.right ? { borderRight: borders.right } : {}),
+      ...(borders.bottom ? { borderBottom: borders.bottom } : {}),
+      ...(borders.left ? { borderLeft: borders.left } : {}),
     }
   }
 
@@ -732,18 +1501,112 @@ class DocumentComposer {
     const startIndex = this.dataStream.length
     this.dataStream += TABLE_START_TOKEN
     const rowElements = children(element, 'w:tr')
+    const gridWidths = children(child(element, 'w:tblGrid'), 'w:gridCol').map(
+      (grid) => numberAttribute(grid, 'w:w'),
+    )
+    const plannedRows = rowElements.map(planWordTableRow)
+    const maximumColumns = Math.max(
+      1,
+      gridWidths.length,
+      ...plannedRows.map((row) => row.columnCount),
+    )
     const tableRows: ITableRow[] = []
-    let maximumColumns = 1
+    const tableProperties = child(element, 'w:tblPr')
+    const tableStyle = this.options.styles.resolveTable(tableProperties)
+    const activeVerticalMerges = new Map<number, ActiveVerticalMerge>()
 
     for (const [rowIndex, rowElement] of rowElements.entries()) {
       this.dataStream += TABLE_ROW_START_TOKEN
-      const cellElements = children(rowElement, 'w:tc')
+      const previousVerticalMerges = new Map(activeVerticalMerges)
+      const continuedVerticalMerges = new Set<number>()
+      const plannedCells = plannedRows[rowIndex]?.cells ?? []
+      const logicalCells = new Array<
+        { cell: ITableCell; source?: XmlElement } | undefined
+      >(maximumColumns)
+
+      for (const plannedCell of plannedCells) {
+        const { columnSpan, element: cellElement, startColumn, verticalMerge } =
+          plannedCell
+        if (verticalMerge === 'continue') {
+          const activeMerge = activeVerticalMerges.get(startColumn)
+          if (activeMerge?.columnSpan === columnSpan) {
+            activeMerge.anchorCell.rowSpan =
+              (activeMerge.anchorCell.rowSpan ?? 1) + 1
+            continuedVerticalMerges.add(startColumn)
+            for (let offset = 0; offset < columnSpan; offset += 1) {
+              logicalCells[startColumn + offset] = { cell: coveredTableCell() }
+            }
+            continue
+          }
+          this.options.warnings.add(
+            '部分纵向合并结构不完整，已按普通单元格导入。',
+          )
+        }
+
+        for (const [activeStart, activeMerge] of activeVerticalMerges) {
+          if (
+            rangesOverlap(
+              startColumn,
+              columnSpan,
+              activeStart,
+              activeMerge.columnSpan,
+            )
+          ) {
+            activeVerticalMerges.delete(activeStart)
+          }
+        }
+
+        const cell = this.parseCell(
+          cellElement,
+          tableStyle,
+          rowIndex,
+          rowElements.length,
+          startColumn,
+          columnSpan,
+          maximumColumns,
+        )
+        logicalCells[startColumn] = { cell, source: cellElement }
+        for (let offset = 1; offset < columnSpan; offset += 1) {
+          logicalCells[startColumn + offset] = { cell: coveredTableCell() }
+        }
+        if (verticalMerge === 'restart') {
+          activeVerticalMerges.set(startColumn, { anchorCell: cell, columnSpan })
+        }
+      }
+
+      for (const [startColumn, previousMerge] of previousVerticalMerges) {
+        if (
+          !continuedVerticalMerges.has(startColumn) &&
+          activeVerticalMerges.get(startColumn) === previousMerge
+        ) {
+          activeVerticalMerges.delete(startColumn)
+        }
+      }
+
+      for (let columnIndex = 0; columnIndex < maximumColumns; columnIndex += 1) {
+        if (!logicalCells[columnIndex]) {
+          logicalCells[columnIndex] = {
+            cell: this.parseCell(
+              { name: 'w:tc', attributes: {}, children: [] },
+              tableStyle,
+              rowIndex,
+              rowElements.length,
+              columnIndex,
+              1,
+              maximumColumns,
+            ),
+          }
+        }
+      }
+
       const tableCells: ITableCell[] = []
-      maximumColumns = Math.max(maximumColumns, cellElements.length)
-      for (const cellElement of cellElements) {
+      for (const logicalCell of logicalCells) {
+        if (!logicalCell) continue
         this.dataStream += TABLE_CELL_START_TOKEN
-        tableCells.push(this.parseCell(cellElement))
-        const blocks = collectBlockElements(cellElement)
+        tableCells.push(logicalCell.cell)
+        const blocks = logicalCell.source
+          ? collectBlockElements(logicalCell.source)
+          : []
         for (const block of blocks) {
           if (block.name === 'w:p') await this.appendParagraph(block)
           else {
@@ -753,11 +1616,9 @@ class DocumentComposer {
             }
           }
         }
-        if (blocks.length === 0) await this.appendParagraph({
-          name: 'w:p',
-          attributes: {},
-          children: [],
-        })
+        if (blocks.length === 0) {
+          await this.appendParagraph(emptyParagraphElement())
+        }
         const sectionStart = this.dataStream.length
         this.dataStream += '\n'
         this.sectionBreaks.push({ startIndex: sectionStart })
@@ -766,10 +1627,17 @@ class DocumentComposer {
       this.dataStream += TABLE_ROW_END_TOKEN
       const rowProperties = child(rowElement, 'w:trPr')
       const rowHeight = numberAttribute(child(rowProperties, 'w:trHeight'), 'w:val')
+      const rowHeightRule = attribute(child(rowProperties, 'w:trHeight'), 'w:hRule')
       tableRows.push({
         tableCells,
-        trHeight: { val: { v: rowHeight ? rowHeight / 20 : 30 }, hRule: 0 },
+        trHeight: {
+          val: { v: rowHeight ? rowHeight / 20 : 30 },
+          hRule: rowHeightRule === 'exact' ? 2 : rowHeightRule === 'atLeast' ? 1 : 0,
+        },
         ...(rowIndex === 0 ? { isFirstRow: TRUE } : {}),
+        ...(toggleIsEnabled(child(rowProperties, 'w:tblHeader'))
+          ? { repeatHeaderRow: TRUE }
+          : {}),
         ...(toggleIsEnabled(child(rowProperties, 'w:cantSplit'))
           ? { cantSplit: TRUE }
           : {}),
@@ -779,9 +1647,6 @@ class DocumentComposer {
     const endIndex = this.dataStream.length
     this.tableAnchors.push({ startIndex, endIndex, tableId })
 
-    const gridWidths = children(child(element, 'w:tblGrid'), 'w:gridCol').map(
-      (grid) => numberAttribute(grid, 'w:w'),
-    )
     const tableColumns: ITableColumn[] = Array.from(
       { length: Math.max(maximumColumns, gridWidths.length) },
       (_, index) => ({
@@ -795,7 +1660,6 @@ class DocumentComposer {
       (sum, column) => sum + column.size.width.v,
       0,
     )
-    const tableProperties = child(element, 'w:tblPr')
     const alignment = attribute(child(tableProperties, 'w:jc'), 'w:val')
     this.tableSource[tableId] = {
       tableId,
@@ -810,7 +1674,7 @@ class DocumentComposer {
       },
       dist: { distT: 0, distB: 0, distL: 0, distR: 0 },
       size: { type: 0, width: { v: totalWidth } },
-      cellMargin: {
+      cellMargin: tableStyle?.cellMargin ?? {
         start: { v: 10 },
         end: { v: 10 },
         top: { v: 5 },
@@ -853,6 +1717,32 @@ class DocumentComposer {
     const marginLeft = numberAttribute(pageMargins, 'w:left')
     const marginRight = numberAttribute(pageMargins, 'w:right')
 
+    const documentStyle: IDocumentStyle = {
+      pageSize: {
+        width: pageWidth ? pageWidth / 20 : 595,
+        height: pageHeight ? pageHeight / 20 : 842,
+      },
+      pageOrient: attribute(pageSize, 'w:orient') === 'landscape' ? 1 : 0,
+      marginTop: marginTop !== undefined ? marginTop / 20 : 72,
+      marginBottom: marginBottom !== undefined ? marginBottom / 20 : 72,
+      marginLeft: marginLeft !== undefined ? marginLeft / 20 : 72,
+      marginRight: marginRight !== undefined ? marginRight / 20 : 72,
+      marginHeader:
+        numberAttribute(pageMargins, 'w:header') !== undefined
+          ? numberAttribute(pageMargins, 'w:header')! / 20
+          : 36,
+      marginFooter:
+        numberAttribute(pageMargins, 'w:footer') !== undefined
+          ? numberAttribute(pageMargins, 'w:footer')! / 20
+          : 36,
+      ...(this.options.settings.defaultTabStop !== undefined
+        ? { defaultTabStop: this.options.settings.defaultTabStop }
+        : {}),
+      ...(this.options.styles.defaultRunStyle
+        ? { textStyle: this.options.styles.defaultRunStyle }
+        : {}),
+    }
+
     return {
       id: this.options.documentId,
       title,
@@ -865,16 +1755,7 @@ class DocumentComposer {
         tables: this.tableAnchors,
         customBlocks: this.customBlocks,
       },
-      documentStyle: {
-        pageSize: {
-          width: pageWidth ? pageWidth / 20 : 595,
-          height: pageHeight ? pageHeight / 20 : 842,
-        },
-        marginTop: marginTop !== undefined ? marginTop / 20 : 72,
-        marginBottom: marginBottom !== undefined ? marginBottom / 20 : 72,
-        marginLeft: marginLeft !== undefined ? marginLeft / 20 : 72,
-        marginRight: marginRight !== undefined ? marginRight / 20 : 72,
-      },
+      documentStyle,
       lists: this.lists,
       tableSource: this.tableSource,
       drawings: this.drawings,
@@ -889,6 +1770,10 @@ class DocumentComposer {
       imageCount: this.drawingOrder.length,
       characterCount: this.dataStream.length,
     }
+  }
+
+  getImageFiles(): DocumentImportedImageFile[] {
+    return [...this.imageFilesByTarget.values()]
   }
 }
 
@@ -912,11 +1797,22 @@ export function createDocxImporter(): DocumentImporter {
         )
       }
 
-      const [documentXml, relationshipsXml, numberingXml, coreXml] =
+      const [
+        documentXml,
+        relationshipsXml,
+        numberingXml,
+        stylesXml,
+        settingsXml,
+        themeXml,
+        coreXml,
+      ] =
         await Promise.all([
           readZipText(zip, 'word/document.xml', true),
           readZipText(zip, 'word/_rels/document.xml.rels'),
           readZipText(zip, 'word/numbering.xml'),
+          readZipText(zip, 'word/styles.xml'),
+          readZipText(zip, 'word/settings.xml'),
+          readZipText(zip, 'word/theme/theme1.xml'),
           readZipText(zip, 'docProps/core.xml'),
         ])
       const roots = parseXml(documentXml ?? '')
@@ -948,25 +1844,26 @@ export function createDocxImporter(): DocumentImporter {
         warnings.add('修订记录未保留，已按当前可见正文导入。')
       }
       if (findFirst(roots, 'w:txbxContent')) {
-        warnings.add('文本框内容暂未导入。')
-      }
-      if (findFirst(roots, 'w:vMerge')) {
-        warnings.add('表格的纵向合并单元格已简化导入。')
+        warnings.add('文本框文字已按普通段落导入，浮动位置和外框暂未保留。')
       }
 
       const documentId = options.documentId ?? randomUUID()
       const title = normalizeTitle(options, parseCoreTitle(coreXml))
+      const theme = parseDocumentTheme(themeXml)
       const composer = new DocumentComposer({
         documentId,
         zip,
         relationships,
         numbering: parseNumbering(numberingXml),
+        settings: parseDocumentSettings(settingsXml),
+        styles: parseDocumentStyles(stylesXml, theme),
         warnings,
       })
       await composer.appendBody(body)
       const document = composer.createDocument(title, child(body, 'w:sectPr'))
       return {
         document,
+        imageFiles: composer.getImageFiles(),
         stats: composer.getStats(),
         warnings: [...warnings],
       }

@@ -42,6 +42,7 @@ function createSharedFilter(): {
 export interface InitializedSpreadsheetSheetAdditiveStructures {
   conditionalFormats: Y.Map<unknown>
   dataValidations: Y.Map<unknown>
+  drawings: Y.Map<unknown>
   notes: Y.Map<unknown>
   permissionRules: Y.Map<unknown>
   sharedFilter: Y.Map<unknown>
@@ -56,8 +57,9 @@ export function initializeCurrentSpreadsheetSheetAdditiveStructures(
   const permissionRules = new Y.Map<unknown>()
   const dataValidations = new Y.Map<unknown>()
   const conditionalFormats = new Y.Map<unknown>()
+  const drawings = new Y.Map<unknown>()
   const { criteria, sharedFilter } = createSharedFilter()
-  root.set(SHEET_DRAWINGS_KEY, new Y.Map<unknown>())
+  root.set(SHEET_DRAWINGS_KEY, drawings)
   root.set(SHEET_NOTES_KEY, notes)
   root.set(SHEET_PERMISSION_RULES_KEY, permissionRules)
   root.set(SHEET_DATA_VALIDATIONS_KEY, dataValidations)
@@ -66,6 +68,7 @@ export function initializeCurrentSpreadsheetSheetAdditiveStructures(
   return {
     conditionalFormats,
     dataValidations,
+    drawings,
     notes,
     permissionRules,
     sharedFilter,

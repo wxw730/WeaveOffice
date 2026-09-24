@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto'
 
 import ExcelJS from 'exceljs'
 import * as Y from 'yjs'
+import {
+  DOCUMENT_DRAWING_FIELD_PREFIX,
+  parseDocumentFileSource,
+} from '@weaveoffice/shared'
 
 import {
   createMySqlAuthenticationService,
@@ -47,6 +51,7 @@ interface UpdateRow {
 
 interface ImportedFileRow {
   content_type: string
+  id: string
   object_key: string
   original_name: string
   purpose: string
@@ -59,6 +64,15 @@ async function createXlsx(): Promise<Buffer> {
   worksheet.addRow(['项目', '单价', '数量', '金额'])
   worksheet.addRow(['设计', 9, 3, { formula: 'B2*C2', result: 27 }])
   worksheet.getCell('D2').numFmt = '¥#,##0.00'
+  const imageId = workbook.addImage({
+    base64:
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+4QZJXwAAAABJRU5ErkJggg==',
+    extension: 'png',
+  })
+  worksheet.addImage(imageId, {
+    tl: { col: 4, row: 1 },
+    ext: { width: 96, height: 64 },
+  })
 
   const data = await workbook.xlsx.writeBuffer()
   return Buffer.from(data as unknown as ArrayBuffer)
@@ -156,19 +170,32 @@ async function verify(): Promise<void> {
 
     const documentId = imported.json().document.id as string
     const importedXlsxFiles = await database.queryRows<ImportedFileRow>(
-      `select object_key, original_name, content_type, purpose, status
+      `select id, object_key, original_name, content_type, purpose, status
        from uploaded_files
        where document_id = ?`,
       [documentId],
     )
-    assert.equal(importedXlsxFiles.length, 1)
-    assert.equal(importedXlsxFiles[0]?.original_name, '测试报价.xlsx')
-    assert.equal(importedXlsxFiles[0]?.purpose, 'import')
-    assert.equal(importedXlsxFiles[0]?.status, 'ready')
-    assert.equal(importedXlsxFiles[0]?.content_type, XLSX_MIME_TYPE)
+    assert.equal(importedXlsxFiles.length, 2)
+    const importedXlsxFile = importedXlsxFiles.find(
+      (file) => file.purpose === 'import',
+    )
+    const importedImageFile = importedXlsxFiles.find(
+      (file) => file.purpose === 'image',
+    )
+    assert(importedXlsxFile)
+    assert(importedImageFile)
+    assert.equal(importedXlsxFile.original_name, '测试报价.xlsx')
+    assert.equal(importedXlsxFile.status, 'ready')
+    assert.equal(importedXlsxFile.content_type, XLSX_MIME_TYPE)
+    assert.equal(importedImageFile.status, 'ready')
+    assert.equal(importedImageFile.content_type, 'image/png')
     assert.deepEqual(
-      (await objectStorage.getObject(importedXlsxFiles[0]!.object_key)).body,
+      (await objectStorage.getObject(importedXlsxFile.object_key)).body,
       new Uint8Array(xlsx),
+    )
+    assert.ok(
+      (await objectStorage.getObject(importedImageFile.object_key)).body
+        .byteLength > 0,
     )
     const persisted = await database.queryRows<UpdateRow>(
       `select revision_no, \`update\` as \`update\`
@@ -209,6 +236,17 @@ async function verify(): Promise<void> {
     assert.equal(cells.get(b2Key)?.v, 9)
     assert.equal(cells.get(d2Key)?.f, '=B2*C2')
     assert.equal(cells.get(d2Key)?.v, undefined)
+    const drawings = sheet.get('drawings') as Y.Map<{
+      imageSourceType?: string
+      source?: string
+    }>
+    assert.equal(drawings.size, 1)
+    const importedDrawing = [...drawings.values()][0]
+    assert.equal(importedDrawing?.imageSourceType, 'UUID')
+    assert.equal(
+      parseDocumentFileSource(importedDrawing?.source ?? '')?.fileId,
+      importedImageFile.id,
+    )
     yDocument.destroy()
 
     const importedDocx = await server.inject({
@@ -223,23 +261,37 @@ async function verify(): Promise<void> {
     assert.equal(importedDocx.json().document.role, 'owner')
     assert.equal(importedDocx.json().import.tableCount, 1)
     assert.equal(importedDocx.json().import.imageCount, 1)
-    assert.equal(importedDocx.json().import.warningCount, 0)
+    assert.equal(importedDocx.json().import.warningCount, 1)
 
     const importedDocxId = importedDocx.json().document.id as string
     const importedDocxFiles = await database.queryRows<ImportedFileRow>(
-      `select object_key, original_name, content_type, purpose, status
+      `select id, object_key, original_name, content_type, purpose, status
        from uploaded_files
        where document_id = ?`,
       [importedDocxId],
     )
-    assert.equal(importedDocxFiles.length, 1)
-    assert.equal(importedDocxFiles[0]?.original_name, '项目说明.docx')
-    assert.equal(importedDocxFiles[0]?.purpose, 'import')
-    assert.equal(importedDocxFiles[0]?.status, 'ready')
-    assert.equal(importedDocxFiles[0]?.content_type, DOCX_MIME_TYPE)
+    assert.equal(importedDocxFiles.length, 2)
+    const importedDocxFile = importedDocxFiles.find(
+      (file) => file.purpose === 'import',
+    )
+    const importedDocxImageFile = importedDocxFiles.find(
+      (file) => file.purpose === 'image',
+    )
+    assert(importedDocxFile)
+    assert(importedDocxImageFile)
+    assert.equal(importedDocxFile.original_name, '项目说明.docx')
+    assert.equal(importedDocxFile.status, 'ready')
+    assert.equal(importedDocxFile.content_type, DOCX_MIME_TYPE)
+    assert.equal(importedDocxImageFile.original_name, 'image1.png')
+    assert.equal(importedDocxImageFile.status, 'ready')
+    assert.equal(importedDocxImageFile.content_type, 'image/png')
     assert.deepEqual(
-      (await objectStorage.getObject(importedDocxFiles[0]!.object_key)).body,
+      (await objectStorage.getObject(importedDocxFile.object_key)).body,
       new Uint8Array(docx),
+    )
+    assert.ok(
+      (await objectStorage.getObject(importedDocxImageFile.object_key)).body
+        .byteLength > 0,
     )
     const persistedDocx = await database.queryRows<UpdateRow>(
       `select revision_no, \`update\` as \`update\`
@@ -259,7 +311,29 @@ async function verify(): Promise<void> {
       /导入标题/u,
     )
     assert.equal(yDocxDocument.getMap('documentTables').size, 1)
-    assert.equal(yDocxDocument.getMap('documentDrawings').size, 1)
+    const docxDrawings = yDocxDocument.getMap<Y.Map<unknown>>(
+      'documentDrawings',
+    )
+    assert.equal(docxDrawings.size, 1)
+    const importedDocxDrawing = [...docxDrawings.values()][0]
+    const imageSourceType = importedDocxDrawing?.get(
+      `${DOCUMENT_DRAWING_FIELD_PREFIX}imageSourceType`,
+    )
+    const imageSource = importedDocxDrawing?.get(
+      `${DOCUMENT_DRAWING_FIELD_PREFIX}source`,
+    )
+    assert.equal(
+      typeof imageSourceType === 'string'
+        ? JSON.parse(imageSourceType)
+        : undefined,
+      'UUID',
+    )
+    assert.equal(
+      parseDocumentFileSource(
+        typeof imageSource === 'string' ? JSON.parse(imageSource) : '',
+      )?.fileId,
+      importedDocxImageFile.id,
+    )
     yDocxDocument.destroy()
 
     const unauthenticatedDocxExport = await server.inject({
@@ -323,6 +397,7 @@ async function verify(): Promise<void> {
     assert.equal(exportedWorkbook.worksheets[0]?.name, '报价')
     assert.equal(exportedWorkbook.worksheets[0]?.getCell('B2').value, 9)
     assert.equal(exportedWorkbook.worksheets[0]?.getCell('D2').formula, 'B2*C2')
+    assert.equal(exportedWorkbook.worksheets[0]?.getImages().length, 1)
     assert.equal(
       exportedWorkbook.worksheets[0]?.getCell('D2').numFmt,
       '¥#,##0.00',

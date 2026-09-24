@@ -16,6 +16,7 @@ import {
   initializeCurrentSpreadsheetSheetAdditiveStructures,
   isCollaborativeCellDataLogicallyEmpty,
   isCollaborativeStyleEqual,
+  parseDocumentFileSource,
   type CollaborativeSpreadsheetFilterColumn,
   type CollaborativeSpreadsheetFilterRange,
   type CollaborativeSpreadsheetDataValidationRule,
@@ -46,6 +47,27 @@ interface CollaborativeMergeData {
   endRowId: string
   startColumnId: string
   endColumnId: string
+}
+
+interface ImportedSheetImageData {
+  unitId: string
+  subUnitId: string
+  drawingId: string
+  drawingType: 0
+  imageSourceType: 'BASE64' | 'URL' | 'UUID'
+  source: string
+  transform: {
+    left: number
+    top: number
+    width: number
+    height: number
+    angle: number
+  }
+  sheetTransform: {
+    from: { row: number; column: number; rowOffset: number; columnOffset: number }
+    to: { row: number; column: number; rowOffset: number; columnOffset: number }
+  }
+  axisAlignSheetTransform: ImportedSheetImageData['sheetTransform']
 }
 
 function cloneValue<T>(value: T): T {
@@ -130,6 +152,66 @@ function createDimensionIds(kind: 'row' | 'column', count: number): string[] {
 
 function createCellKey(rowId: string, columnId: string): string {
   return `${rowId}:${columnId}`
+}
+
+function getImportedColumnWidth(
+  worksheet: Partial<IWorksheetData>,
+  column: number,
+): number {
+  return worksheet.columnData?.[column]?.w
+    ?? worksheet.defaultColumnWidth
+    ?? 88
+}
+
+function getImportedRowHeight(
+  worksheet: Partial<IWorksheetData>,
+  row: number,
+): number {
+  const rowData = worksheet.rowData?.[row]
+  if (
+    (rowData?.ia === undefined || rowData.ia === 1) &&
+    typeof rowData?.ah === 'number'
+  ) {
+    return rowData.ah
+  }
+
+  return rowData?.h ?? worksheet.defaultRowHeight ?? 20
+}
+
+function getImportedAnchorPosition(
+  worksheet: Partial<IWorksheetData>,
+  anchor: { row: number; column: number; rowOffset: number; columnOffset: number },
+): { left: number; top: number } {
+  let left = anchor.columnOffset
+  for (let column = 0; column < anchor.column; column += 1) {
+    left += getImportedColumnWidth(worksheet, column)
+  }
+  let top = anchor.rowOffset
+  for (let row = 0; row < anchor.row; row += 1) {
+    top += getImportedRowHeight(worksheet, row)
+  }
+  return { left, top }
+}
+
+function advanceImportedAnchor(
+  worksheet: Partial<IWorksheetData>,
+  start: { row: number; column: number; rowOffset: number; columnOffset: number },
+  width: number,
+  height: number,
+): { row: number; column: number; rowOffset: number; columnOffset: number } {
+  let column = start.column
+  let columnOffset = start.columnOffset + width
+  while (columnOffset >= getImportedColumnWidth(worksheet, column)) {
+    columnOffset -= getImportedColumnWidth(worksheet, column)
+    column += 1
+  }
+  let row = start.row
+  let rowOffset = start.rowOffset + height
+  while (rowOffset >= getImportedRowHeight(worksheet, row)) {
+    rowOffset -= getImportedRowHeight(worksheet, row)
+    row += 1
+  }
+  return { row, column, rowOffset, columnOffset }
 }
 
 function internStyle(
@@ -228,6 +310,7 @@ function setFreeze(
 }
 
 function populateWorksheetRoot(
+  workbookId: string,
   sheetId: string,
   worksheet: Partial<IWorksheetData>,
   styleCatalog: Y.Map<IStyleData>,
@@ -260,6 +343,7 @@ function populateWorksheetRoot(
   root.set(SHEET_FREEZE_KEY, freezeMap)
   const additiveStructures =
     initializeCurrentSpreadsheetSheetAdditiveStructures(root)
+  const drawings = additiveStructures.drawings as Y.Map<ImportedSheetImageData>
 
   const {
     id = sheetId,
@@ -315,6 +399,49 @@ function populateWorksheetRoot(
     if (merge) {
       merges.set(createMergeKey(merge), merge)
     }
+  }
+
+  for (const image of features?.images ?? []) {
+    const to = image.to ?? advanceImportedAnchor(
+      worksheet,
+      image.from,
+      image.width,
+      image.height,
+    )
+    if (
+      !rowIds[image.from.row] ||
+      !rowIds[to.row] ||
+      !columnIds[image.from.column] ||
+      !columnIds[to.column]
+    ) {
+      continue
+    }
+    const position = {
+      from: cloneValue(image.from),
+      to: cloneValue(to),
+    }
+    const origin = getImportedAnchorPosition(worksheet, image.from)
+    drawings.set(image.drawingId, {
+      unitId: workbookId,
+      subUnitId: sheetId,
+      drawingId: image.drawingId,
+      drawingType: 0,
+      imageSourceType: parseDocumentFileSource(image.source)
+        ? 'UUID'
+        : image.source.startsWith('data:')
+          ? 'BASE64'
+          : 'URL',
+      source: image.source,
+      transform: {
+        left: origin.left,
+        top: origin.top,
+        width: image.width,
+        height: image.height,
+        angle: image.angle ?? 0,
+      },
+      sheetTransform: position,
+      axisAlignSheetTransform: cloneValue(position),
+    })
   }
 
   const sharedFilter = additiveStructures.sharedFilter
@@ -423,6 +550,7 @@ export function encodeInitialWorkbookUpdate(
           sheets.set(
             sheetId,
             populateWorksheetRoot(
+              workbook.id,
               sheetId,
               worksheet,
               styleCatalog,

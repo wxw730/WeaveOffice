@@ -26,6 +26,7 @@ export const MAX_IMAGE_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024
 export const MAX_ATTACHMENT_UPLOAD_SIZE_BYTES = 25 * 1024 * 1024
 export const MAX_FILE_UPLOAD_SIZE_BYTES = MAX_ATTACHMENT_UPLOAD_SIZE_BYTES
 export const MAX_ARCHIVE_UPLOAD_SIZE_BYTES = 100 * 1024 * 1024
+const FILE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 
 export type FileUploadPurpose = 'image' | 'attachment'
 export type FileStoragePurpose = FileUploadPurpose | 'archive' | 'import'
@@ -53,6 +54,8 @@ export interface UploadFileInput {
   body: Uint8Array
   contentType: string
   documentId: string
+  /** Optional preallocated UUID used by atomic document import references. */
+  fileId?: string
   originalName: string
   ownerId: string
   purpose: FileStoragePurpose
@@ -310,7 +313,13 @@ export function createFileService(options: CreateFileServiceOptions): FileServic
 
     async upload(input) {
       const validated = validateUpload(input)
-      const fileId = randomUUID()
+      const fileId = input.fileId ?? randomUUID()
+      if (!FILE_ID_PATTERN.test(fileId)) {
+        throw new FileServiceError(
+          'FILE_CONTENT_INVALID',
+          '预分配文件标识格式不正确。',
+        )
+      }
       const objectKey = createObjectKey(
         input.documentId,
         input.purpose,

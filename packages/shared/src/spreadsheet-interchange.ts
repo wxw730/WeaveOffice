@@ -49,6 +49,8 @@ export interface SpreadsheetInterchangeImage {
   width: number
   height: number
   from: SpreadsheetInterchangeImageAnchor
+  /** End anchor retained by XLSX import for native Univer sheet positioning. */
+  to?: SpreadsheetInterchangeImageAnchor
   angle?: number
 }
 

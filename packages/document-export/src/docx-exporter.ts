@@ -68,6 +68,13 @@ interface CellRange {
   end: number
 }
 
+type VerticalMergeExport = 'continue' | 'restart'
+
+interface CoveredTablePosition {
+  anchorCell: ITableCell
+  kind: 'skip' | 'vertical-continuation'
+}
+
 function escapeXml(value: string): string {
   return value
     .replaceAll('&', '&amp;')
@@ -120,7 +127,7 @@ function createRunProperties(style: ITextStyle | undefined): string {
   }
   const color = colorHex(style.cl)
   if (color) colorProperties.push(`<w:color w:val="${color}"/>`)
-  if (style.va === 1) decorationProperties.push('<w:vertAlign w:val="superscript"/>')
+  if (style.va === 3) decorationProperties.push('<w:vertAlign w:val="superscript"/>')
   if (style.va === 2) decorationProperties.push('<w:vertAlign w:val="subscript"/>')
   const properties = [
     ...fontProperties,
@@ -516,7 +523,10 @@ class DocumentXmlComposer {
     return ranges
   }
 
-  private createCellProperties(cell: ITableCell): string {
+  private createCellProperties(
+    cell: ITableCell,
+    verticalMerge?: VerticalMergeExport,
+  ): string {
     const widthProperties: string[] = []
     const spanProperties: string[] = []
     const borderProperties: string[] = []
@@ -528,6 +538,11 @@ class DocumentXmlComposer {
     }
     if (cell.columnSpan && cell.columnSpan > 1) {
       spanProperties.push(`<w:gridSpan w:val="${Math.round(cell.columnSpan)}"/>`)
+    }
+    if (verticalMerge === 'restart') {
+      spanProperties.push('<w:vMerge w:val="restart"/>')
+    } else if (verticalMerge === 'continue') {
+      spanProperties.push('<w:vMerge/>')
     }
     const background = colorHex(cell.backgroundColor)
     if (background) shadingProperties.push(`<w:shd w:val="clear" w:fill="${background}"/>`)
@@ -574,25 +589,84 @@ class DocumentXmlComposer {
 
   private createTable(anchorStart: number, anchorEnd: number, table: ITable): string {
     const cellRanges = this.extractCellRanges(anchorStart, anchorEnd)
-    let cellIndex = 0
+    let rangeIndex = 0
+    const rangeRows = table.tableRows.map((row) =>
+      row.tableCells.map(() => {
+        const range = cellRanges[rangeIndex]
+        rangeIndex += 1
+        return range
+      }),
+    )
     const alignment = table.align === 1 ? 'center' : table.align === 2 ? 'right' : 'left'
     const tableWidth = table.size?.width?.v
     const tableProperties = `<w:tblPr><w:tblW w:w="${tableWidth ? pointsToTwips(tableWidth) : 0}" w:type="${tableWidth ? 'dxa' : 'auto'}"/><w:jc w:val="${alignment}"/><w:tblLayout w:type="${table.layout === 1 ? 'fixed' : 'autofit'}"/></w:tblPr>`
     const grid = `<w:tblGrid>${table.tableColumns.map((column) => `<w:gridCol w:w="${pointsToTwips(column.size.width.v, 90)}"/>`).join('')}</w:tblGrid>`
-    const rows = table.tableRows.map((row) => {
+    const hasCoveredCells = table.tableRows.some((row) =>
+      row.tableCells.some(
+        (cell) => cell.rowSpan === 0 || cell.columnSpan === 0,
+      ),
+    )
+    const coveredPositions = new Map<string, CoveredTablePosition>()
+    if (hasCoveredCells) {
+      for (const [rowIndex, row] of table.tableRows.entries()) {
+        for (const [columnIndex, cell] of row.tableCells.entries()) {
+          if (cell.rowSpan === 0 || cell.columnSpan === 0) continue
+          const rowSpan = Math.max(1, Math.floor(cell.rowSpan ?? 1))
+          const columnSpan = Math.max(1, Math.floor(cell.columnSpan ?? 1))
+          for (let rowOffset = 0; rowOffset < rowSpan; rowOffset += 1) {
+            for (
+              let columnOffset = 0;
+              columnOffset < columnSpan;
+              columnOffset += 1
+            ) {
+              if (rowOffset === 0 && columnOffset === 0) continue
+              const coveredRow = rowIndex + rowOffset
+              const coveredColumn = columnIndex + columnOffset
+              if (
+                coveredRow >= table.tableRows.length ||
+                coveredColumn >=
+                  (table.tableRows[coveredRow]?.tableCells.length ?? 0)
+              ) {
+                continue
+              }
+              coveredPositions.set(`${coveredRow}:${coveredColumn}`, {
+                anchorCell: cell,
+                kind:
+                  rowOffset > 0 && columnOffset === 0
+                    ? 'vertical-continuation'
+                    : 'skip',
+              })
+            }
+          }
+        }
+      }
+    }
+    const rows = table.tableRows.map((row, rowIndex) => {
       const rowProperties: string[] = []
       if (row.cantSplit === 1) rowProperties.push('<w:cantSplit/>')
       if (row.trHeight?.val?.v) {
         rowProperties.push(`<w:trHeight w:val="${pointsToTwips(row.trHeight.val.v)}" w:hRule="${row.trHeight.hRule === 2 ? 'exact' : row.trHeight.hRule === 1 ? 'atLeast' : 'auto'}"/>`)
       }
       if (row.repeatHeaderRow === 1) rowProperties.push('<w:tblHeader/>')
-      const cells = row.tableCells.map((cell) => {
-        const range = cellRanges[cellIndex]
-        cellIndex += 1
+      const cells = row.tableCells.map((cell, columnIndex) => {
+        const covered = coveredPositions.get(`${rowIndex}:${columnIndex}`)
+        if (covered?.kind === 'skip') return ''
+        if (covered?.kind === 'vertical-continuation') {
+          return `<w:tc>${this.createCellProperties(covered.anchorCell, 'continue')}<w:p/></w:tc>`
+        }
+        if (hasCoveredCells && (cell.rowSpan === 0 || cell.columnSpan === 0)) {
+          return ''
+        }
+        const range = rangeRows[rowIndex]?.[columnIndex]
         const content = range
           ? this.createParagraphsInRange(range.start, range.end)
           : '<w:p/>'
-        return `<w:tc>${this.createCellProperties(cell)}${content}</w:tc>`
+        return `<w:tc>${this.createCellProperties(
+          cell,
+          hasCoveredCells && (cell.rowSpan ?? 1) > 1
+            ? 'restart'
+            : undefined,
+        )}${content}</w:tc>`
       }).join('')
       return `<w:tr>${rowProperties.length > 0 ? `<w:trPr>${rowProperties.join('')}</w:trPr>` : ''}${cells}</w:tr>`
     }).join('')

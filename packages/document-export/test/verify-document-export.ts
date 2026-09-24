@@ -16,7 +16,10 @@ import {
   createDocumentExporter,
   DocumentExportError,
 } from '../src/index.js'
-import { createDocxFixture } from '../../document-import/test/docx-fixture.js'
+import {
+  createDocxFixture,
+  createVerticallyMergedDocxFixture,
+} from '../../document-import/test/docx-fixture.js'
 
 const importer = createDocxImporter()
 const imported = await importer.importDocx(await createDocxFixture(), {
@@ -29,7 +32,15 @@ const exporter = createDocumentExporter({
     return collaborationKey === 'available' ? update : null
   },
 })
-const data = await exporter.exportDocx('available')
+const importedImage = imported.imageFiles[0]
+assert(importedImage)
+const data = await exporter.exportDocx('available', {
+  async resolveImage(source) {
+    return parseDocumentFileSource(source)?.fileId === importedImage.fileId
+      ? { bytes: importedImage.body, contentType: importedImage.contentType }
+      : undefined
+  },
+})
 const zip = await JSZip.loadAsync(data, { checkCRC32: true })
 
 assert(zip.file('[Content_Types].xml'))
@@ -40,7 +51,7 @@ assert(zip.file('word/media/image1.png'))
 
 const documentXml = await zip.file('word/document.xml')!.async('string')
 assert.match(documentXml, /导入标题/u)
-assert.match(documentXml, /w:pStyle w:val="Heading1"/u)
+assert.match(documentXml, /w:pStyle w:val="Heading2"/u)
 assert.match(documentXml, /w:numPr/u)
 assert.match(documentXml, /<w:tbl>/u)
 assert.match(documentXml, /r:embed="rIdImage1"/u)
@@ -56,7 +67,7 @@ assert.equal(roundTrip.stats.tableCount, 1)
 assert.equal(roundTrip.stats.imageCount, 1)
 assert.equal(
   roundTrip.document.body?.paragraphs?.find(
-    (paragraph) => paragraph.paragraphStyle?.namedStyleType === 4,
+    (paragraph) => paragraph.paragraphStyle?.namedStyleType === 5,
   )?.paragraphStyle?.horizontalAlign,
   2,
 )
@@ -73,19 +84,53 @@ assert.equal(
   Object.values(roundTrip.document.drawings ?? {})[0]?.docTransform.size.width,
   120,
 )
-assert.equal(roundTrip.document.documentStyle.pageSize?.width, 595.3)
+assert.equal(roundTrip.document.documentStyle.pageSize?.width, 841.9)
+
+const mergedImport = await importer.importDocx(
+  await createVerticallyMergedDocxFixture(),
+  {
+    documentId: 'document-export-merged-source',
+    fileName: '纵向合并.docx',
+  },
+)
+const mergedExporter = createDocumentExporter({
+  async load() {
+    return encodeInitialDocumentUpdate(mergedImport.document)
+  },
+})
+const mergedExportData = await mergedExporter.exportDocx('merged')
+const mergedExportZip = await JSZip.loadAsync(mergedExportData, {
+  checkCRC32: true,
+})
+const mergedDocumentXml = await mergedExportZip
+  .file('word/document.xml')!
+  .async('string')
+assert.equal(
+  mergedDocumentXml.match(/<w:vMerge w:val="restart"\/>/gu)?.length,
+  2,
+)
+assert.equal(mergedDocumentXml.match(/<w:vMerge\/>/gu)?.length, 3)
+assert.match(mergedDocumentXml, /<w:gridSpan w:val="2"\/>/u)
+const mergedRoundTrip = await importer.importDocx(mergedExportData, {
+  documentId: 'document-export-merged-round-trip',
+  fileName: '纵向合并往返.docx',
+})
+const mergedRoundTripTable = Object.values(
+  mergedRoundTrip.document.tableSource ?? {},
+)[0]
+assert.equal(mergedRoundTripTable?.tableRows[0]?.tableCells[0]?.rowSpan, 3)
+assert.equal(mergedRoundTripTable?.tableRows[0]?.tableCells[1]?.rowSpan, 2)
+assert.equal(mergedRoundTripTable?.tableRows[0]?.tableCells[1]?.columnSpan, 2)
+assert.deepEqual(mergedRoundTripTable?.tableRows[1]?.tableCells[2], {
+  rowSpan: 0,
+  columnSpan: 0,
+})
 
 const objectStoredDocument = structuredClone(imported.document)
 const objectStoredDrawing = Object.values(
   objectStoredDocument.drawings ?? {},
 )[0] as unknown as { source: string }
-const embeddedImageMatch = /^data:(image\/png);base64,(.+)$/u.exec(
-  objectStoredDrawing.source,
-)
-assert(embeddedImageMatch?.[1] && embeddedImageMatch[2])
-const storedImageBytes = new Uint8Array(
-  Buffer.from(embeddedImageMatch[2], 'base64'),
-)
+const storedImageBytes = importedImage.body
 const storedFileId = '12345678-1234-4123-8123-123456789abc'
 const storedSource = createDocumentFileSource(storedFileId, 'png')
 objectStoredDrawing.source = storedSource
@@ -142,5 +187,5 @@ await assert.rejects(
 unsupportedDocument.destroy()
 
 console.log(
-  'DOCX export verification passed: Yjs decoding, text, rich styles, lists, embedded and object-stored images, page settings, OOXML generation, and import round trip.',
+  'DOCX export verification passed: Yjs decoding, text, rich styles, lists, merged tables, embedded and object-stored images, page settings, OOXML generation, and import round trip.',
 )
