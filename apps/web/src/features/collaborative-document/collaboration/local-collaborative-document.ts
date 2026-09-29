@@ -36,6 +36,8 @@ import {
 } from '@weaveoffice/shared'
 import * as Y from 'yjs'
 
+import { createUuidV4 } from '../../../lib/random-uuid.js'
+
 const DOCUMENT_SCHEMA_VERSION = COLLABORATIVE_DOCUMENT_SCHEMA_VERSION
 const MAX_ATTRIBUTE_JSON_LENGTH = 64 * 1024
 const MAX_DRAWING_FIELD_JSON_LENGTH = 20 * 1024 * 1024
@@ -279,7 +281,7 @@ function reconcileFormatting(content: Y.Text, body: IDocumentBody): void {
 }
 
 function createStableEntityId(prefix: string): string {
-  return `${prefix}:${globalThis.crypto.randomUUID()}`
+  return `${prefix}:${createUuidV4()}`
 }
 
 function getOrCreateEntityArray(

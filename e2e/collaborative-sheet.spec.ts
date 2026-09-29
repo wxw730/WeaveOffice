@@ -1044,6 +1044,23 @@ test('two clients synchronize mouse and keyboard edits, formula errors, and loca
       .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 3))
       .toContain('200')
 
+    await editDemoCellWithMouse(firstPage, 4, 1, '=SUM(B2:B4)')
+    await expect
+      .poll(() => getCellFormula(firstPage, 4, 1))
+      .toBe('=SUM(B2:B4)')
+    await expect
+      .poll(() => getCellFormula(secondPage, 4, 1))
+      .toBe('=SUM(B2:B4)')
+    await expect
+      .poll(() => getCollaborativeCellFormula(secondPage, 4, 1))
+      .toBe('=SUM(B2:B4)')
+    await expect
+      .poll(() => getCellDisplayValue(firstPage, INITIAL_SHEET_ID, 4, 1))
+      .toContain('3,025.00')
+    await expect
+      .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 4, 1))
+      .toContain('3,025.00')
+
     expect(await getActiveSheetId(firstPage)).toBe(INITIAL_SHEET_ID)
     expect(await getActiveSheetId(secondPage)).toBe(INITIAL_SHEET_ID)
     const insertedSheetId = await insertSheet(firstPage, '浏览器协同回归')
@@ -1061,6 +1078,15 @@ test('two clients synchronize mouse and keyboard edits, formula errors, and loca
     await expect
       .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 1))
       .toContain('25')
+    await expect
+      .poll(() => getCellFormula(secondPage, 4, 1))
+      .toBe('=SUM(B2:B4)')
+    await expect
+      .poll(() => getCollaborativeCellFormula(secondPage, 4, 1))
+      .toBe('=SUM(B2:B4)')
+    await expect
+      .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 4, 1))
+      .toContain('3,025.00')
     await expect.poll(() => getSheetIds(secondPage)).toContain(insertedSheetId)
     expect(await getActiveSheetId(secondPage)).toBe(INITIAL_SHEET_ID)
   } finally {

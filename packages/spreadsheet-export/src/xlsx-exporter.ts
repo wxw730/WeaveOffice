@@ -3,6 +3,7 @@ import type {
   ICellData,
   IColorStyle,
   IStyleData,
+  ITextStyle,
   IWorkbookData,
   IWorksheetData,
 } from '@univerjs/core'
@@ -15,6 +16,7 @@ import ExcelJS, {
   type DataValidation,
   type FillPattern,
   type Font,
+  type RichText,
   type Worksheet,
   type WorksheetView,
 } from 'exceljs'
@@ -36,6 +38,16 @@ const INVALID_SHEET_NAME_CHARACTERS = /[\\/*?:[\]]/gu
 const MAX_SHEET_NAME_LENGTH = 31
 const EXCEL_EPOCH_1900 = Date.UTC(1899, 11, 30)
 const MILLISECONDS_PER_DAY = 86_400_000
+const DOCUMENT_STRUCTURE_TOKENS = [
+  '\x1A',
+  '\x1B',
+  '\x1C',
+  '\x1D',
+  '\x0E',
+  '\x0F',
+  '\x10',
+  '\x11',
+] as const
 
 export type SpreadsheetExportErrorCode =
   | 'XLSX_EXPORT_CONTENT_EMPTY'
@@ -112,16 +124,30 @@ function toExcelBorder(
     : undefined
 }
 
-function applyCellStyle(cell: Cell, style: IStyleData): void {
+function toExcelFont(style: ITextStyle | IStyleData): Partial<Font> {
   const font: Partial<Font> = {}
   if (style.ff) font.name = style.ff
   if (style.fs) font.size = style.fs
-  if (style.bl) font.bold = true
-  if (style.it) font.italic = true
-  if (style.st?.s) font.strike = true
-  if (style.ul?.s) font.underline = style.ul.t === 10 ? 'double' : true
+  if (style.bl !== undefined && style.bl !== null) font.bold = style.bl === 1
+  if (style.it !== undefined && style.it !== null) font.italic = style.it === 1
+  if (style.st?.s !== undefined) font.strike = style.st.s === 1
+  if (style.ul?.s !== undefined) {
+    font.underline = style.ul.s === 1
+      ? style.ul.t === 10
+        ? 'double'
+        : true
+      : false
+  }
+  if (style.va === 2) font.vertAlign = 'subscript'
+  else if (style.va === 3) font.vertAlign = 'superscript'
   const fontColor = toExcelColor(style.cl)
   if (fontColor) font.color = fontColor
+
+  return font
+}
+
+function applyCellStyle(cell: Cell, style: IStyleData): void {
+  const font = toExcelFont(style)
   if (Object.keys(font).length > 0) cell.font = font
 
   const background = toExcelColor(style.bg)
@@ -174,6 +200,110 @@ function resolveCellStyle(
   return cell.s ?? undefined
 }
 
+function extractRichTextCellValue(cell: ICellData): string | undefined {
+  const dataStream = cell.p?.body?.dataStream
+  if (typeof dataStream !== 'string') return undefined
+
+  const content = dataStream.endsWith('\r\n')
+    ? dataStream.slice(0, -2)
+    : dataStream
+  return DOCUMENT_STRUCTURE_TOKENS.reduce(
+    (text, token) => text.replaceAll(token, ''),
+    content,
+  ).replaceAll('\r', '\n')
+}
+
+function cellTextStyle(style: IStyleData | undefined): ITextStyle {
+  if (!style) return {}
+  return {
+    ...(style.ff ? { ff: style.ff } : {}),
+    ...(style.fs ? { fs: style.fs } : {}),
+    ...(style.it !== undefined && style.it !== null ? { it: style.it } : {}),
+    ...(style.bl !== undefined && style.bl !== null ? { bl: style.bl } : {}),
+    ...(style.ul ? { ul: style.ul } : {}),
+    ...(style.st ? { st: style.st } : {}),
+    ...(style.ol ? { ol: style.ol } : {}),
+    ...(style.cl ? { cl: style.cl } : {}),
+    ...(style.va !== undefined && style.va !== null ? { va: style.va } : {}),
+  }
+}
+
+function normalizeDocumentTextFragment(value: string): string {
+  return DOCUMENT_STRUCTURE_TOKENS.reduce(
+    (text, token) => text.replaceAll(token, ''),
+    value,
+  ).replaceAll('\r', '\n')
+}
+
+function createExcelRichTextCellValue(
+  cell: ICellData,
+  style: IStyleData | undefined,
+): string | { richText: RichText[] } | undefined {
+  const body = cell.p?.body
+  const dataStream = body?.dataStream
+  if (typeof dataStream !== 'string') return undefined
+
+  const content = dataStream.endsWith('\r\n')
+    ? dataStream.slice(0, -2)
+    : dataStream
+  const plainText = normalizeDocumentTextFragment(content)
+  const sourceRuns = [...(body?.textRuns ?? [])]
+    .filter((run) => run.ed > 0 && run.st < content.length)
+    .map((run) => ({
+      ...run,
+      st: Math.max(0, run.st),
+      ed: Math.min(content.length, run.ed),
+    }))
+    .filter((run) => run.ed > run.st)
+    .sort((left, right) => left.st - right.st || left.ed - right.ed)
+
+  if (sourceRuns.length === 0) return plainText
+
+  const boundaries = [...new Set([
+    0,
+    content.length,
+    ...sourceRuns.flatMap((run) => [run.st, run.ed]),
+  ])].sort((left, right) => left - right)
+  const baseStyle = cellTextStyle(style)
+  const baseFont = toExcelFont(baseStyle)
+  const richText: RichText[] = []
+
+  for (let index = 0; index < boundaries.length - 1; index += 1) {
+    const start = boundaries[index]
+    const end = boundaries[index + 1]
+    if (start === undefined || end === undefined || end <= start) continue
+    const text = normalizeDocumentTextFragment(content.slice(start, end))
+    if (text.length === 0) continue
+    const run = sourceRuns.find(
+      (candidate) => candidate.st <= start && candidate.ed >= end,
+    )
+    const effectiveStyle: ITextStyle = {
+      ...baseStyle,
+      ...(run?.ts ?? {}),
+    }
+    const font = toExcelFont(effectiveStyle)
+    const previous = richText.at(-1)
+    if (
+      previous &&
+      JSON.stringify(previous.font ?? {}) === JSON.stringify(font)
+    ) {
+      previous.text += text
+    } else {
+      richText.push({
+        text,
+        ...(Object.keys(font).length > 0 ? { font } : {}),
+      })
+    }
+  }
+
+  if (richText.length === 0) return plainText
+  const baseFontKey = JSON.stringify(baseFont)
+  const hasRunLevelFormatting =
+    richText.length > 1 ||
+    JSON.stringify(richText[0]?.font ?? {}) !== baseFontKey
+  return hasRunLevelFormatting ? { richText } : plainText
+}
+
 function applyCellData(
   target: Cell,
   cell: ICellData,
@@ -183,6 +313,11 @@ function applyCellData(
     target.value = {
       formula: cell.f.startsWith('=') ? cell.f.slice(1) : cell.f,
     }
+  } else if (cell.p?.body?.dataStream !== undefined) {
+    target.value =
+      createExcelRichTextCellValue(cell, resolveCellStyle(cell, workbook)) ??
+      extractRichTextCellValue(cell) ??
+      ''
   } else if (
     typeof cell.v === 'string' ||
     typeof cell.v === 'number' ||

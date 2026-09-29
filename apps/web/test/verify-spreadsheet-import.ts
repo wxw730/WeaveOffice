@@ -108,6 +108,42 @@ async function createWorkbookFile(): Promise<Uint8Array> {
     type: 'list',
     formulae: ['"待处理,进行中,已完成"'],
   }
+  budget.getCell('A9').value = '第一行\n第二行'
+  budget.getCell('A9').font = {
+    name: '微软雅黑',
+    size: 10,
+    color: { argb: 'FF1F4E78' },
+  }
+  budget.getCell('A9').alignment = { wrapText: true }
+  budget.getCell('A10').value = {
+    richText: [
+      {
+        text: '普通',
+        font: { name: '微软雅黑', size: 10, color: { argb: 'FF000000' } },
+      },
+      {
+        text: '红色\n',
+        font: {
+          name: '微软雅黑',
+          size: 16,
+          bold: true,
+          color: { argb: 'FFFF0000' },
+        },
+      },
+      {
+        text: '蓝色',
+        font: {
+          name: '宋体',
+          size: 12,
+          underline: 'double',
+          color: { argb: 'FF4472C4' },
+        },
+      },
+    ],
+  }
+  budget.getCell('A10').alignment = { wrapText: true }
+  budget.getCell('A11').value = '=SUM(1,2)'
+  budget.getCell('A12').value = '＝1＋1'
 
   const imageId = source.addImage({
     buffer: Buffer.from(
@@ -426,7 +462,7 @@ async function verify(): Promise<void> {
 
   assert.equal(imported.workbook.name, '年度预算')
   assert.equal(imported.stats.sheetCount, 2)
-  assert.equal(imported.stats.populatedCellCount, 11)
+  assert.equal(imported.stats.populatedCellCount, 15)
   assert.equal(imported.stats.warningCount, 2)
   assert.equal(imported.warnings.some((warning) => /前十项/u.test(warning)), true)
   assert.equal(imported.warnings.some((warning) => /批注正文/u.test(warning)), true)
@@ -513,6 +549,54 @@ async function verify(): Promise<void> {
   assert.equal(blankStyle.bd?.l?.s, 4)
   assert.equal(blankStyle.bd?.t?.cl.rgb, '#00B050')
 
+  const multilineCell = budget.cellData?.[8]?.[0]
+  assert(multilineCell?.p?.body)
+  assert.equal(multilineCell.v, undefined)
+  assert.equal(multilineCell.t, 1)
+  assert.equal(multilineCell.p.body.dataStream, '第一行\r第二行\r\n')
+  assert.deepEqual(multilineCell.p.body.paragraphs, [
+    { startIndex: 3 },
+    { startIndex: 7 },
+  ])
+  assert.deepEqual(multilineCell.p.body.sectionBreaks, [{ startIndex: 8 }])
+  assert.equal(multilineCell.p.body.textRuns?.[0]?.ts?.ff, '微软雅黑')
+  assert.equal(multilineCell.p.body.textRuns?.[0]?.ts?.fs, 10)
+  assert.equal(multilineCell.p.body.textRuns?.[0]?.ts?.cl?.rgb, '#1F4E78')
+
+  const richTextCell = budget.cellData?.[9]?.[0]
+  assert(richTextCell?.p?.body)
+  assert.equal(richTextCell.v, undefined)
+  assert.equal(richTextCell.p.body.dataStream, '普通红色\r蓝色\r\n')
+  assert.deepEqual(richTextCell.p.body.paragraphs, [
+    { startIndex: 4 },
+    { startIndex: 7 },
+  ])
+  assert.equal(richTextCell.p.body.textRuns?.length, 3)
+  assert.deepEqual(richTextCell.p.body.textRuns?.map((run) => [run.st, run.ed]), [
+    [0, 2],
+    [2, 5],
+    [5, 7],
+  ])
+  assert.equal(richTextCell.p.body.textRuns?.[0]?.ts?.fs, 10)
+  assert.equal(richTextCell.p.body.textRuns?.[1]?.ts?.fs, 16)
+  assert.equal(richTextCell.p.body.textRuns?.[1]?.ts?.bl, 1)
+  assert.equal(richTextCell.p.body.textRuns?.[1]?.ts?.cl?.rgb, '#FF0000')
+  assert.equal(richTextCell.p.body.textRuns?.[2]?.ts?.ff, '宋体')
+  assert.equal(richTextCell.p.body.textRuns?.[2]?.ts?.ul?.t, 10)
+  assert.equal(richTextCell.p.body.textRuns?.[2]?.ts?.cl?.rgb, '#4472C4')
+
+  for (const row of [10, 11]) {
+    const formulaLikeText = budget.cellData?.[row]?.[0]
+    assert.equal(formulaLikeText?.f, undefined)
+    assert.equal(typeof formulaLikeText?.v, 'string')
+    assert.notEqual(
+      typeof formulaLikeText?.s === 'object'
+        ? formulaLikeText.s.n?.pattern
+        : undefined,
+      '@',
+    )
+  }
+
   const importedImages = imported.features.sheets[budgetId]?.images
   assert.equal(importedImages?.length, 2)
   assert.equal(imported.imageFiles.length, 1)
@@ -560,6 +644,20 @@ async function verify(): Promise<void> {
   assert.ok(collaborative.styleCatalog.size <= storedStyledCells.length)
   assert.equal(collaborativeBudget.getCell(1, 1)?.v, 25)
   assert.equal(collaborativeBudget.getCell(1, 3)?.f, '=B2*C2')
+  assert.equal(
+    collaborativeBudget.getCell(8, 0)?.p?.body?.dataStream,
+    '第一行\r第二行\r\n',
+  )
+  assert.equal(
+    collaborativeBudget.getCell(8, 0)?.p?.body?.textRuns?.[0]?.ts?.fs,
+    10,
+  )
+  assert.equal(
+    collaborativeBudget.getCell(9, 0)?.p?.body?.textRuns?.length,
+    3,
+  )
+  assert.equal(collaborativeBudget.getCell(10, 0)?.v, '=SUM(1,2)')
+  assert.equal(collaborativeBudget.getCell(11, 0)?.v, '＝1＋1')
   assert.equal(collaborativeBudget.getRow(0)?.h, 40)
   assert.equal(collaborativeBudget.getRow(19)?.h, 32)
   assert.equal(collaborativeBudget.getColumn(0)?.w, 145)
@@ -606,7 +704,7 @@ async function verify(): Promise<void> {
   )
 
   console.log(
-    'Spreadsheet import verification passed: XLSX values, formulas, populated and blank-cell styles, colors, borders, fixed and automatic row dimensions, floating images, freeze panes, validation, and Yjs schema compatibility.',
+    'Spreadsheet import verification passed: XLSX values, formulas, formula-like text on initial import, editable hard line breaks, rich text runs, populated and blank-cell styles, colors, borders, fixed and automatic row dimensions, floating images, freeze panes, validation, and Yjs schema compatibility.',
   )
 }
 

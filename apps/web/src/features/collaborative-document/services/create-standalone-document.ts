@@ -65,6 +65,7 @@ import UIZhCN from '@univerjs/ui/locale/zh-CN'
 import '@univerjs/docs-ui/facade'
 import '@univerjs/ui/facade'
 
+import { createUuidV4 } from '../../../lib/random-uuid.js'
 import { createUniverYjsDocumentAdapter } from '../adapters'
 import type { LocalCollaborativeDocument } from '../collaboration'
 import {
@@ -410,7 +411,7 @@ export async function createStandaloneDocument(
     },
     async insertImage(offset, source, width, height) {
       if (options.readOnly || !univerAPI) return ''
-      const drawingId = globalThis.crypto.randomUUID()
+      const drawingId = createUuidV4()
       const snapshot = getDocument().getSnapshot()
       const drawing = {
         drawingId,

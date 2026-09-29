@@ -16,6 +16,7 @@ import {
 import { Subject, type Observable } from 'rxjs'
 
 import { ApiError, readApiError, requestApi } from '../../lib/api-client'
+import { createUuidV4 } from '../../lib/random-uuid.js'
 
 export const DOCUMENT_IMAGE_MAX_BYTES = 10 * 1024 * 1024
 
@@ -155,7 +156,7 @@ export class DocumentImageIoService implements IImageIoServiceContract {
         if (error instanceof ApiError && error.status === 404) {
           const source = await readFileAsDataUrl(imageFile)
           return {
-            imageId: globalThis.crypto.randomUUID(),
+            imageId: createUuidV4(),
             imageSourceType: ImageSourceType.BASE64,
             source,
             base64Cache: source,

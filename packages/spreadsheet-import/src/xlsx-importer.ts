@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer'
 
 import type {
   BooleanNumber,
+  BaselineOffset,
   BorderStyleTypes,
   CellValueType,
   HorizontalAlign,
@@ -14,9 +15,11 @@ import type {
   IBorderStyleData,
   ICellData,
   IColumnData,
+  IDocumentData,
   IRange,
   IRowData,
   IStyleData,
+  ITextStyle,
   IWorkbookData,
   IWorksheetData,
 } from '@univerjs/core'
@@ -30,6 +33,7 @@ import ExcelJS, {
   type Font,
   type Image,
   type IAnchor,
+  type RichText,
   type Style,
   type Workbook,
   type Worksheet,
@@ -64,6 +68,8 @@ const MILLISECONDS_PER_DAY = 86_400_000
 // of the persisted workbook JSON contract.
 const BOOLEAN_FALSE = 0 as BooleanNumber
 const BOOLEAN_TRUE = 1 as BooleanNumber
+const BASELINE_SUBSCRIPT = 2 as BaselineOffset
+const BASELINE_SUPERSCRIPT = 3 as BaselineOffset
 const CELL_STRING = 1 as CellValueType
 const CELL_NUMBER = 2 as CellValueType
 const CELL_BOOLEAN = 3 as CellValueType
@@ -424,6 +430,10 @@ function mapFont(
       t: font.underline === 'double' ? TEXT_DOUBLE : TEXT_SINGLE,
     }
   }
+  if (font.vertAlign === 'subscript') style.va = BASELINE_SUBSCRIPT
+  else if (font.vertAlign === 'superscript') {
+    style.va = BASELINE_SUPERSCRIPT
+  }
 }
 
 function mapExcelStyle(
@@ -610,6 +620,157 @@ function mapCellValue(
   }
 
   return undefined
+}
+
+function createCellTextStyle(style: IStyleData | undefined): ITextStyle {
+  const textStyle: ITextStyle = {
+    fs: style?.fs ?? DEFAULT_EXCEL_FONT_SIZE_POINTS,
+  }
+
+  if (style?.ff) textStyle.ff = style.ff
+  if (style?.it !== undefined && style.it !== null) textStyle.it = style.it
+  if (style?.bl !== undefined && style.bl !== null) textStyle.bl = style.bl
+  if (style?.ul) textStyle.ul = style.ul
+  if (style?.st) textStyle.st = style.st
+  if (style?.ol) textStyle.ol = style.ol
+  if (style?.cl) textStyle.cl = style.cl
+  if (style?.va !== undefined && style.va !== null) textStyle.va = style.va
+
+  return textStyle
+}
+
+function createRichTextRunStyle(
+  cellStyle: IStyleData | undefined,
+  font: Partial<Font> | undefined,
+  themeColors: ReadonlyMap<number, string>,
+): ITextStyle {
+  const textStyle = createCellTextStyle(cellStyle)
+  if (!font) return textStyle
+
+  if (font.name) textStyle.ff = font.name
+  if (typeof font.size === 'number' && font.size > 0) textStyle.fs = font.size
+  if (typeof font.bold === 'boolean') {
+    textStyle.bl = font.bold ? BOOLEAN_TRUE : BOOLEAN_FALSE
+  }
+  if (typeof font.italic === 'boolean') {
+    textStyle.it = font.italic ? BOOLEAN_TRUE : BOOLEAN_FALSE
+  }
+  if (typeof font.strike === 'boolean') {
+    textStyle.st = { s: font.strike ? BOOLEAN_TRUE : BOOLEAN_FALSE }
+  }
+  if (font.underline !== undefined) {
+    const underlined = font.underline !== false && font.underline !== 'none'
+    textStyle.ul = {
+      s: underlined ? BOOLEAN_TRUE : BOOLEAN_FALSE,
+      ...(underlined
+        ? {
+            t:
+              font.underline === 'double' ||
+              font.underline === 'doubleAccounting'
+                ? TEXT_DOUBLE
+                : TEXT_SINGLE,
+          }
+        : {}),
+    }
+  }
+  if (font.vertAlign === 'subscript') textStyle.va = BASELINE_SUBSCRIPT
+  else if (font.vertAlign === 'superscript') {
+    textStyle.va = BASELINE_SUPERSCRIPT
+  }
+
+  const fontColor = colorToRgb(
+    font.color as ExcelExtendedColor,
+    themeColors,
+  )
+  if (fontColor) textStyle.cl = { rgb: fontColor }
+
+  return textStyle
+}
+
+function normalizeCellDocumentText(value: string): string {
+  return value.replace(/\r\n?/gu, '\n').replaceAll('\n', '\r')
+}
+
+function createCellDocument(
+  content: string,
+  textRuns: NonNullable<NonNullable<IDocumentData['body']>['textRuns']>,
+): IDocumentData {
+  const paragraphs = Array.from(content.matchAll(/\r/gu), (match) => ({
+    startIndex: match.index,
+  }))
+  paragraphs.push({ startIndex: content.length })
+
+  return {
+    id: 'd',
+    body: {
+      dataStream: `${content}\r\n`,
+      textRuns,
+      paragraphs,
+      sectionBreaks: [{ startIndex: content.length + 1 }],
+    },
+    documentStyle: {},
+    drawings: {},
+    drawingsOrder: [],
+  }
+}
+
+function createRichTextCellDocument(
+  richText: readonly RichText[],
+  style: IStyleData | undefined,
+  themeColors: ReadonlyMap<number, string>,
+): IDocumentData | undefined {
+  let content = ''
+  const textRuns: NonNullable<NonNullable<IDocumentData['body']>['textRuns']> = []
+
+  for (const run of richText) {
+    const text = normalizeCellDocumentText(run.text)
+    if (text.length === 0) continue
+    const start = content.length
+    content += text
+    const textStyle = createRichTextRunStyle(style, run.font, themeColors)
+    const previous = textRuns.at(-1)
+    if (
+      previous &&
+      previous.ed === start &&
+      JSON.stringify(previous.ts) === JSON.stringify(textStyle)
+    ) {
+      previous.ed = content.length
+    } else {
+      textRuns.push({ st: start, ed: content.length, ts: textStyle })
+    }
+  }
+
+  return content.length > 0 ? createCellDocument(content, textRuns) : undefined
+}
+
+/**
+ * Univer 0.25.1 removes CR/LF characters when a plain string cell enters edit
+ * mode. Represent imported hard line breaks with Univer's native rich-text
+ * document model so display and edit mode share the same paragraph structure.
+ */
+function createMultilineCellDocument(
+  value: string,
+  style: IStyleData | undefined,
+): IDocumentData | undefined {
+  if (!/[\r\n]/u.test(value)) return undefined
+
+  const content = normalizeCellDocumentText(value)
+  return createCellDocument(content, [
+    {
+      st: 0,
+      ed: content.length,
+      ts: createCellTextStyle(style),
+    },
+  ])
+}
+
+function getCellRichText(value: CellValue): readonly RichText[] | undefined {
+  return isRecord(value) && Array.isArray(value.richText)
+    ? value.richText.filter(
+        (run): run is RichText =>
+          isRecord(run) && typeof run.text === 'string',
+      )
+    : undefined
 }
 
 function columnLettersToIndex(letters: string): number {
@@ -1624,8 +1785,16 @@ function mapWorksheet(
       }
 
       const rowCells = cellData[position.row] ?? {}
+      const richText = getCellRichText(cell.value)
+      const cellDocument = richText
+        ? createRichTextCellDocument(richText, style, themeColors)
+        : typeof value?.v === 'string'
+          ? createMultilineCellDocument(value.v, style)
+          : undefined
       rowCells[position.column] = {
-        ...value,
+        ...(cellDocument
+          ? { p: cellDocument, t: CELL_STRING }
+          : value),
         ...(style ? { s: style } : {}),
       }
       cellData[position.row] = rowCells

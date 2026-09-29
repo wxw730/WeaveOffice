@@ -11,7 +11,10 @@ import {
   decodeCollaborativeWorkbookUpdateWithFeatures,
   SpreadsheetExportError,
 } from '@weaveoffice/spreadsheet-export'
-import { encodeInitialWorkbookUpdate } from '@weaveoffice/spreadsheet-import'
+import {
+  encodeInitialWorkbookUpdate,
+  importXlsxWorkbook,
+} from '@weaveoffice/spreadsheet-import'
 
 const workbook: IWorkbookData = {
   id: 'export-verification',
@@ -53,6 +56,72 @@ const workbook: IWorkbookData = {
           3: { f: '=B2*C2', s: { n: { pattern: '¥#,##0.00' } } },
         },
         2: { 0: { v: '合计', t: 1 } },
+        3: {
+          0: {
+            p: {
+              id: 'multiline-cell',
+              body: {
+                dataStream: '第一行\r第二行\r\n',
+                textRuns: [
+                  {
+                    st: 0,
+                    ed: 7,
+                    ts: { ff: '微软雅黑', fs: 10 },
+                  },
+                ],
+                paragraphs: [{ startIndex: 3 }, { startIndex: 7 }],
+                sectionBreaks: [{ startIndex: 8 }],
+              },
+              documentStyle: {},
+            },
+            s: { ff: '微软雅黑', fs: 10, tb: 3 },
+            t: 1,
+          },
+          1: {
+            p: {
+              id: 'rich-text-cell',
+              body: {
+                dataStream: '普通红色\r蓝色\r\n',
+                textRuns: [
+                  {
+                    st: 0,
+                    ed: 2,
+                    ts: {
+                      ff: '微软雅黑',
+                      fs: 10,
+                      cl: { rgb: '#000000' },
+                    },
+                  },
+                  {
+                    st: 2,
+                    ed: 5,
+                    ts: {
+                      ff: '微软雅黑',
+                      fs: 16,
+                      bl: 1,
+                      cl: { rgb: '#FF0000' },
+                    },
+                  },
+                  {
+                    st: 5,
+                    ed: 7,
+                    ts: {
+                      ff: '宋体',
+                      fs: 12,
+                      ul: { s: 1, t: 10 },
+                      cl: { rgb: '#4472C4' },
+                    },
+                  },
+                ],
+                paragraphs: [{ startIndex: 4 }, { startIndex: 7 }],
+                sectionBreaks: [{ startIndex: 8 }],
+              },
+              documentStyle: {},
+            },
+            s: { ff: '微软雅黑', fs: 10, tb: 3 },
+            t: 1,
+          },
+        },
         4: {
           0: { v: 5, t: 2 },
           1: { v: '进行中', t: 1 },
@@ -276,6 +345,28 @@ async function verify(): Promise<void> {
   assert.equal(budget.getCell('B2').value, 25)
   assert.equal(budget.getCell('D2').formula, 'B2*C2')
   assert.equal(budget.getCell('D2').numFmt, '¥#,##0.00')
+  assert.equal(budget.getCell('A4').value, '第一行\n第二行')
+  assert.equal(budget.getCell('A4').font.name, '微软雅黑')
+  assert.equal(budget.getCell('A4').font.size, 10)
+  assert.equal(budget.getCell('A4').alignment.wrapText, true)
+  const exportedRichText = budget.getCell('B4').value
+  assert(
+    exportedRichText &&
+      typeof exportedRichText === 'object' &&
+      'richText' in exportedRichText,
+  )
+  assert.equal(
+    exportedRichText.richText.map((run) => run.text).join(''),
+    '普通红色\n蓝色',
+  )
+  assert.equal(exportedRichText.richText.length, 3)
+  assert.equal(exportedRichText.richText[0]?.font?.size, 10)
+  assert.equal(exportedRichText.richText[1]?.font?.size, 16)
+  assert.equal(exportedRichText.richText[1]?.font?.bold, true)
+  assert.equal(exportedRichText.richText[1]?.font?.color?.argb, 'FFFF0000')
+  assert.equal(exportedRichText.richText[2]?.font?.name, '宋体')
+  assert.equal(exportedRichText.richText[2]?.font?.underline, 'double')
+  assert.equal(exportedRichText.richText[2]?.font?.color?.argb, 'FF4472C4')
   assert.equal(budget.getCell('A2').note, '导出批注')
   assert.equal(budget.getCell('A5').dataValidation.type, 'whole')
   assert.deepEqual(budget.getCell('A5').dataValidation.formulae, [1, 10])
@@ -320,6 +411,19 @@ async function verify(): Promise<void> {
     /<customFilter operator="greaterThan" val="10"\/>/u,
   )
 
+  const reimported = await importXlsxWorkbook(data, {
+    fileName: '富文本往返.xlsx',
+  })
+  const reimportedSheetId = reimported.workbook.sheetOrder[0]
+  assert(reimportedSheetId)
+  const reimportedRichText =
+    reimported.workbook.sheets[reimportedSheetId]?.cellData?.[3]?.[1]
+  assert.equal(reimportedRichText?.p?.body?.dataStream, '普通红色\r蓝色\r\n')
+  assert.equal(reimportedRichText?.p?.body?.textRuns?.length, 3)
+  assert.equal(reimportedRichText?.p?.body?.textRuns?.[1]?.ts?.fs, 16)
+  assert.equal(reimportedRichText?.p?.body?.textRuns?.[1]?.ts?.bl, 1)
+  assert.equal(reimportedRichText?.p?.body?.textRuns?.[2]?.ts?.ul?.t, 10)
+
   await assert.rejects(
     exporter.exportXlsx('empty'),
     (error: unknown) =>
@@ -328,7 +432,7 @@ async function verify(): Promise<void> {
   )
 
   console.log(
-    'Spreadsheet export verification passed: Yjs decoding, values, formulas, styles, merges, dimensions, freeze panes, hidden sheets, embedded and object-stored images, and XLSX generation.',
+    'Spreadsheet export verification passed: Yjs decoding, values, formulas, editable hard line breaks, rich text round-trips, styles, merges, dimensions, freeze panes, hidden sheets, embedded and object-stored images, and XLSX generation.',
   )
 }
 
