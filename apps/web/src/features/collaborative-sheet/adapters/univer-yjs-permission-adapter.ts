@@ -20,6 +20,7 @@ import type {
 import { WeaveOfficeSpreadsheetAuthzService } from './weaveoffice-spreadsheet-authz.service'
 
 interface SheetPermissionObserver {
+  disposeMoves: () => void
   handler: Parameters<Y.Map<Y.Map<unknown>>['observeDeep']>[0]
   permissionRules: Y.Map<Y.Map<unknown>>
 }
@@ -328,6 +329,7 @@ export class UniverYjsPermissionAdapter implements IDisposable {
     }
     sheet.permissionRules.observeDeep(handler)
     this.sheetObservers.set(sheetId, {
+      disposeMoves: sheet.observeDimensionMoves(() => this.scheduleReconcile()),
       handler,
       permissionRules: sheet.permissionRules,
     })
@@ -337,6 +339,7 @@ export class UniverYjsPermissionAdapter implements IDisposable {
     const observer = this.sheetObservers.get(sheetId)
     if (!observer) return
     observer.permissionRules.unobserveDeep(observer.handler)
+    observer.disposeMoves()
     this.sheetObservers.delete(sheetId)
   }
 

@@ -252,6 +252,10 @@ export class UniverYjsDocumentAdapter {
     return this.localOrigin
   }
 
+  isApplyingRemoteState(): boolean {
+    return this.applyingRemoteChanges > 0
+  }
+
   dispose(): void {
     if (this.disposed) return
     this.disposed = true

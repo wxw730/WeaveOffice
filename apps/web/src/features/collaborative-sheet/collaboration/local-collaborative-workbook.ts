@@ -19,6 +19,11 @@ import {
   isSpreadsheetConditionalFormattingRuleType,
   isSpreadsheetDataValidationType,
   isCollaborativeStyleEqual,
+  createDimensionPositionsBetween,
+  readSpreadsheetSheetHidden,
+  readSpreadsheetDimensionOrder,
+  invalidateSpreadsheetDimensionOrder,
+  initializeSpreadsheetDimensionPositions,
 } from '@weaveoffice/shared'
 
 import {
@@ -308,6 +313,8 @@ export class LocalCollaborativeSheet {
   readonly columns: Y.Map<CollaborativeColumnData>
   readonly rowOrder: Y.Array<string>
   readonly columnOrder: Y.Array<string>
+  readonly rowPositions: Y.Map<string>
+  readonly columnPositions: Y.Map<string>
   readonly merges: Y.Map<CollaborativeMergeData>
   readonly config: Y.Map<unknown>
   readonly freeze: Y.Map<unknown>
@@ -330,6 +337,10 @@ export class LocalCollaborativeSheet {
     this.columns = getRequiredMap(root, COLUMNS_KEY)
     this.rowOrder = getRequiredArray(root, ROW_ORDER_KEY)
     this.columnOrder = getRequiredArray(root, COLUMN_ORDER_KEY)
+    initializeSpreadsheetDimensionPositions(root, 'row')
+    initializeSpreadsheetDimensionPositions(root, 'column')
+    this.rowPositions = getRequiredMap(root, 'rowPositions')
+    this.columnPositions = getRequiredMap(root, 'columnPositions')
     this.merges = getRequiredMap(root, MERGES_KEY)
     this.config = getRequiredMap(root, SHEET_CONFIG_KEY)
     this.freeze = getRequiredMap(root, SHEET_FREEZE_KEY)
@@ -929,20 +940,66 @@ export class LocalCollaborativeSheet {
   }
 
   getRowId(row: number): string | undefined {
-    return this.rowOrder.get(row)
+    return this.getRowIds()[row]
+  }
+
+  getRowIds(): string[] {
+    return readSpreadsheetDimensionOrder(this.root, 'row')
+  }
+
+  getColumnIds(): string[] {
+    return readSpreadsheetDimensionOrder(this.root, 'column')
+  }
+
+  observeDimensionMoves(handler: (transaction: Y.Transaction) => void): () => void {
+    const observer = (_event: Y.YMapEvent<string>, transaction: Y.Transaction) => handler(transaction)
+    this.rowPositions.observe(observer)
+    this.columnPositions.observe(observer)
+    return () => { this.rowPositions.unobserve(observer); this.columnPositions.unobserve(observer) }
+  }
+
+  moveRows(index: number, count: number, targetIndex: number): void {
+    this.moveDimensions(index, count, targetIndex, true)
+  }
+
+  moveColumns(index: number, count: number, targetIndex: number): void {
+    this.moveDimensions(index, count, targetIndex, false)
+  }
+
+  private moveDimensions(index: number, count: number, targetIndex: number, isRow: boolean): void {
+    const order = isRow ? this.getRowIds() : this.getColumnIds()
+    assertDimensionRemoval(index, count, order.length, isRow ? 'Row' : 'Column')
+    if (!Number.isSafeInteger(targetIndex) || targetIndex < 0 || targetIndex > order.length) {
+      throw new RangeError('Dimension move target is out of bounds.')
+    }
+    if (targetIndex >= index && targetIndex <= index + count) return
+    const moved = order.slice(index, index + count)
+    const movedIds = new Set(moved)
+    const remaining = order.filter(id => !movedIds.has(id))
+    const destination = targetIndex > index ? targetIndex - count : targetIndex
+    this.assignDimensionPositions(moved, remaining, destination, isRow)
+  }
+
+  private assignDimensionPositions(ids: readonly string[], order: readonly string[], index: number, isRow: boolean): void {
+    const positions = isRow ? this.rowPositions : this.columnPositions
+    const lower = index > 0 ? positions.get(order[index - 1]!) : undefined
+    const upper = index < order.length ? positions.get(order[index]!) : undefined
+    const assigned = createDimensionPositionsBetween(lower, upper, ids)
+    ids.forEach((id, offset) => positions.set(id, assigned[offset]!))
+    invalidateSpreadsheetDimensionOrder(this.root, isRow ? 'row' : 'column')
   }
 
   getColumnId(column: number): string | undefined {
-    return this.columnOrder.get(column)
+    return this.getColumnIds()[column]
   }
 
   getRowIndex(rowId: string): number | undefined {
-    const index = this.rowOrder.toArray().indexOf(rowId)
+    const index = this.getRowIds().indexOf(rowId)
     return index < 0 ? undefined : index
   }
 
   getColumnIndex(columnId: string): number | undefined {
-    const index = this.columnOrder.toArray().indexOf(columnId)
+    const index = this.getColumnIds().indexOf(columnId)
     return index < 0 ? undefined : index
   }
 
@@ -1163,7 +1220,11 @@ export class LocalCollaborativeSheet {
     assertDimensionInsertion(index, count, this.rowOrder.length, 'Row')
     const rowIds = createDimensionIds('row', count)
 
-    this.rowOrder.insert(index, rowIds)
+    const order = this.getRowIds()
+    this.assignDimensionPositions(rowIds, order, index, true)
+    const membershipIndex = index < order.length ? this.rowOrder.toArray().indexOf(order[index]!) : this.rowOrder.length
+    this.rowOrder.insert(membershipIndex, rowIds)
+    invalidateSpreadsheetDimensionOrder(this.root, 'row')
 
     for (let offset = 0; offset < count; offset += 1) {
       const data = rowData[offset]
@@ -1181,7 +1242,7 @@ export class LocalCollaborativeSheet {
 
   removeRows(index: number, count: number): string[] {
     assertDimensionRemoval(index, count, this.rowOrder.length, 'Row')
-    const rowIds = this.rowOrder.slice(index, index + count)
+    const rowIds = this.getRowIds().slice(index, index + count)
     const removedRowIds = new Set(rowIds)
     const remainingFrozenRowIds = this.getFrozenDimensionIds(true).filter(
       (rowId) => !removedRowIds.has(rowId),
@@ -1194,8 +1255,13 @@ export class LocalCollaborativeSheet {
     this.reanchorPermissionRulesAfterDimensionRemoval(true, removedRowIds)
     for (const rowId of rowIds) {
       this.rows.delete(rowId)
+      this.rowPositions.delete(rowId)
     }
-    this.rowOrder.delete(index, count)
+    const membership = this.rowOrder.toArray()
+    for (let offset = membership.length - 1; offset >= 0; offset -= 1) {
+      if (removedRowIds.has(membership[offset]!)) this.rowOrder.delete(offset, 1)
+    }
+    invalidateSpreadsheetDimensionOrder(this.root, 'row')
     this.setFrozenDimensionIds(true, remainingFrozenRowIds)
     this.meta.set('rowCount', this.rowOrder.length)
 
@@ -1210,7 +1276,11 @@ export class LocalCollaborativeSheet {
     assertDimensionInsertion(index, count, this.columnOrder.length, 'Column')
     const columnIds = createDimensionIds('column', count)
 
-    this.columnOrder.insert(index, columnIds)
+    const order = this.getColumnIds()
+    this.assignDimensionPositions(columnIds, order, index, false)
+    const membershipIndex = index < order.length ? this.columnOrder.toArray().indexOf(order[index]!) : this.columnOrder.length
+    this.columnOrder.insert(membershipIndex, columnIds)
+    invalidateSpreadsheetDimensionOrder(this.root, 'column')
 
     for (let offset = 0; offset < count; offset += 1) {
       const data = columnData[offset]
@@ -1225,7 +1295,7 @@ export class LocalCollaborativeSheet {
 
   removeColumns(index: number, count: number): string[] {
     assertDimensionRemoval(index, count, this.columnOrder.length, 'Column')
-    const columnIds = this.columnOrder.slice(index, index + count)
+    const columnIds = this.getColumnIds().slice(index, index + count)
     const removedColumnIds = new Set(columnIds)
     const remainingFrozenColumnIds = this.getFrozenDimensionIds(false).filter(
       (columnId) => !removedColumnIds.has(columnId),
@@ -1244,8 +1314,13 @@ export class LocalCollaborativeSheet {
     )
     for (const columnId of columnIds) {
       this.columns.delete(columnId)
+      this.columnPositions.delete(columnId)
     }
-    this.columnOrder.delete(index, count)
+    const membership = this.columnOrder.toArray()
+    for (let offset = membership.length - 1; offset >= 0; offset -= 1) {
+      if (removedColumnIds.has(membership[offset]!)) this.columnOrder.delete(offset, 1)
+    }
+    invalidateSpreadsheetDimensionOrder(this.root, 'column')
     this.setFrozenDimensionIds(false, remainingFrozenColumnIds)
     this.meta.set('columnCount', this.columnOrder.length)
 
@@ -1289,7 +1364,7 @@ export class LocalCollaborativeSheet {
     )
 
     return range
-      ? (isRow ? this.rowOrder : this.columnOrder).slice(
+      ? (isRow ? this.getRowIds() : this.getColumnIds()).slice(
           range.start,
           range.end + 1,
         )
@@ -1376,7 +1451,7 @@ export class LocalCollaborativeSheet {
     isRow: boolean,
     removedIds: ReadonlySet<string>,
   ): void {
-    const order = (isRow ? this.rowOrder : this.columnOrder).toArray()
+    const order = isRow ? this.getRowIds() : this.getColumnIds()
     const startKey = isRow ? 'startRowId' : 'startColumnId'
     const endKey = isRow ? 'endRowId' : 'endColumnId'
 
@@ -1425,7 +1500,7 @@ export class LocalCollaborativeSheet {
     isRow: boolean,
     removedIds: ReadonlySet<string>,
   ): void {
-    const order = (isRow ? this.rowOrder : this.columnOrder).toArray()
+    const order = isRow ? this.getRowIds() : this.getColumnIds()
     const startKey = isRow ? 'startRowId' : 'startColumnId'
     const endKey = isRow ? 'endRowId' : 'endColumnId'
 
@@ -1456,7 +1531,7 @@ export class LocalCollaborativeSheet {
     isRow: boolean,
     removedIds: ReadonlySet<string>,
   ): void {
-    const order = (isRow ? this.rowOrder : this.columnOrder).toArray()
+    const order = isRow ? this.getRowIds() : this.getColumnIds()
     const startKey = isRow ? 'startRowId' : 'startColumnId'
     const endKey = isRow ? 'endRowId' : 'endColumnId'
 
@@ -1649,6 +1724,11 @@ export class LocalCollaborativeWorkbook {
     )
   }
 
+  /** Concurrent legal hides must still leave one deterministic visible sheet. */
+  getEffectiveSheetHidden(sheetId: string): 0 | 1 | 2 {
+    return readSpreadsheetSheetHidden(this.sheets, sheetId)
+  }
+
   toWorksheetData(
     sheetId: string,
     resolveCellStyles = false,
@@ -1663,10 +1743,10 @@ export class LocalCollaborativeWorkbook {
     const rowData: NonNullable<IWorksheetData['rowData']> = {}
     const columnData: NonNullable<IWorksheetData['columnData']> = {}
     const rowIndexes = new Map(
-      sheet.rowOrder.toArray().map((rowId, index) => [rowId, index]),
+      sheet.getRowIds().map((rowId, index) => [rowId, index]),
     )
     const columnIndexes = new Map(
-      sheet.columnOrder.toArray().map((columnId, index) => [columnId, index]),
+      sheet.getColumnIds().map((columnId, index) => [columnId, index]),
     )
 
     for (const [key, data] of sheet.cells.entries()) {
@@ -1706,6 +1786,7 @@ export class LocalCollaborativeWorkbook {
       ...(freeze ? { freeze } : {}),
       ...sheet.getMeta(),
       id: sheetId,
+      hidden: this.getEffectiveSheetHidden(sheetId),
       rowCount: sheet.rowOrder.length,
       columnCount: sheet.columnOrder.length,
       cellData,

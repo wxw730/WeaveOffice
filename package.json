@@ -48,6 +48,7 @@
     "verify:browser:headed": "playwright test --headed",
     "verify:lifecycle": "tsx apps/web/test/verify-collaborative-lifecycle.ts",
     "verify:model": "tsx apps/web/test/verify-collaborative-model.ts",
+    "verify:dimension-moves": "node --import tsx apps/web/test/verify-dimension-moves.ts",
     "verify:document-model": "tsx apps/web/test/verify-collaborative-document-model.ts",
     "verify:spreadsheet-import": "tsx apps/web/test/verify-spreadsheet-import.ts",
     "verify:document-import": "tsx packages/document-import/test/verify-document-import.ts",

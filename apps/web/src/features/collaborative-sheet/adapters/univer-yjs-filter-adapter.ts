@@ -33,6 +33,7 @@ const CUSTOM_FILTER_OPERATORS = new Set([
 ])
 
 interface SheetFilterObservers {
+  disposeMoves: () => void
   columnOrderHandler: (
     event: Y.YArrayEvent<string>,
     transaction: Y.Transaction,
@@ -431,6 +432,7 @@ export class UniverYjsFilterAdapter {
     sheet.rowOrder.observe(rowOrderHandler)
     sheet.columnOrder.observe(columnOrderHandler)
     this.sheetObservers.set(sheetId, {
+      disposeMoves: sheet.observeDimensionMoves(transaction => scheduleStructureSync(undefined, transaction)),
       sheet,
       filterHandler,
       rowOrderHandler,
@@ -447,6 +449,7 @@ export class UniverYjsFilterAdapter {
     }
 
     observers.sheet.sharedFilter.unobserveDeep(observers.filterHandler)
+    observers.disposeMoves()
     observers.sheet.rowOrder.unobserve(observers.rowOrderHandler)
     observers.sheet.columnOrder.unobserve(observers.columnOrderHandler)
     this.sheetObservers.delete(sheetId)

@@ -17,6 +17,7 @@ import type {
 } from '../collaboration'
 
 interface SheetFreezeObservers {
+  disposeMoves: () => void
   freeze: Y.Map<unknown>
   freezeHandler: (event: Y.YMapEvent<unknown>, transaction: Y.Transaction) => void
   rowOrder: Y.Array<string>
@@ -176,6 +177,7 @@ export class UniverYjsFreezeAdapter {
     sheet.rowOrder.observe(rowOrderHandler)
     sheet.columnOrder.observe(columnOrderHandler)
     this.sheetObservers.set(sheetId, {
+      disposeMoves: sheet.observeDimensionMoves(transaction => applyChange(undefined, transaction)),
       freeze: sheet.freeze,
       freezeHandler,
       rowOrder: sheet.rowOrder,
@@ -193,6 +195,7 @@ export class UniverYjsFreezeAdapter {
     }
 
     observers.freeze.unobserve(observers.freezeHandler)
+    observers.disposeMoves()
     observers.rowOrder.unobserve(observers.rowOrderHandler)
     observers.columnOrder.unobserve(observers.columnOrderHandler)
     this.sheetObservers.delete(sheetId)

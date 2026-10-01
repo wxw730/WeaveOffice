@@ -22,6 +22,7 @@ import type {
 import type { UniverYjsRemoteApplyGuard } from './univer-yjs-remote-apply-guard'
 
 interface SheetConditionalFormattingObservers {
+  disposeMoves: () => void
   columnOrderHandler: (event: Y.YArrayEvent<string>, transaction: Y.Transaction) => void
   rulesHandler: (
     event: Y.YMapEvent<CollaborativeSpreadsheetConditionalFormattingRule>,
@@ -227,6 +228,7 @@ export class UniverYjsConditionalFormattingAdapter {
     sheet.rowOrder.observe(rowOrderHandler)
     sheet.columnOrder.observe(columnOrderHandler)
     this.sheetObservers.set(sheetId, {
+      disposeMoves: sheet.observeDimensionMoves(transaction => schedule(undefined, transaction)),
       sheet,
       rulesHandler,
       rowOrderHandler,
@@ -239,6 +241,7 @@ export class UniverYjsConditionalFormattingAdapter {
     const observers = this.sheetObservers.get(sheetId)
     if (!observers) return
     observers.sheet.conditionalFormats.unobserve(observers.rulesHandler)
+    observers.disposeMoves()
     observers.sheet.rowOrder.unobserve(observers.rowOrderHandler)
     observers.sheet.columnOrder.unobserve(observers.columnOrderHandler)
     this.sheetObservers.delete(sheetId)

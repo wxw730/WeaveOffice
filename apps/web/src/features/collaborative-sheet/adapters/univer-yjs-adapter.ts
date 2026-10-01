@@ -68,6 +68,7 @@ function isObject(value: unknown): value is object {
 }
 
 export interface UniverYjsAdapterOptions {
+  beforeApplyYjsChanges?: (sheetId: string) => void
   collaborativeWorkbook: LocalCollaborativeWorkbook
   imageStorage?: DocumentImageStorageContext
   ignoredValueChangeCommandIds?: ReadonlySet<string>
@@ -391,6 +392,7 @@ export class UniverYjsAdapter {
     collaborativeSheet: LocalCollaborativeSheet,
     changedKeys: ReadonlySet<string>,
   ): void {
+    this.options.beforeApplyYjsChanges?.(sheetId)
     const workbook = this.options.univerAPI.getWorkbook(this.options.workbookId)
     const worksheet = workbook?.getSheetBySheetId(sheetId)
 
@@ -400,13 +402,11 @@ export class UniverYjsAdapter {
 
     const changedCells: ChangedCell[] = []
     const rowIndexes = new Map(
-      collaborativeSheet.rowOrder
-        .toArray()
+      collaborativeSheet.getRowIds()
         .map((rowId, index) => [rowId, index]),
     )
     const columnIndexes = new Map(
-      collaborativeSheet.columnOrder
-        .toArray()
+      collaborativeSheet.getColumnIds()
         .map((columnId, index) => [columnId, index]),
     )
 

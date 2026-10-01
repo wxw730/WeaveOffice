@@ -281,8 +281,7 @@ export class UniverYjsVisibilityAdapter {
     isRow: boolean,
   ): void {
     const indexes = new Map(
-      (isRow ? sheet.rowOrder : sheet.columnOrder)
-        .toArray()
+      (isRow ? sheet.getRowIds() : sheet.getColumnIds())
         .map((id, index) => [id, index]),
     )
     const data = isRow ? sheet.rows : sheet.columns

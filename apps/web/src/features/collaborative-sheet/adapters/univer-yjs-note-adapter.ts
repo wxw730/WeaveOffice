@@ -21,6 +21,7 @@ const DEFAULT_NOTE_WIDTH = 160
 const DEFAULT_NOTE_HEIGHT = 72
 
 interface SheetNoteObservers {
+  disposeMoves: () => void
   columnOrderHandler: (
     event: Y.YArrayEvent<string>,
     transaction: Y.Transaction,
@@ -353,6 +354,7 @@ export class UniverYjsNoteAdapter {
     sheet.rowOrder.observe(rowOrderHandler)
     sheet.columnOrder.observe(columnOrderHandler)
     this.sheetObservers.set(sheetId, {
+      disposeMoves: sheet.observeDimensionMoves(transaction => scheduleReconciliation(undefined, transaction)),
       sheet,
       notesHandler,
       rowOrderHandler,
@@ -368,6 +370,7 @@ export class UniverYjsNoteAdapter {
     }
 
     observers.sheet.notes.unobserve(observers.notesHandler)
+    observers.disposeMoves()
     observers.sheet.rowOrder.unobserve(observers.rowOrderHandler)
     observers.sheet.columnOrder.unobserve(observers.columnOrderHandler)
     this.sheetObservers.delete(sheetId)

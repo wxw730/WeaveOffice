@@ -1,6 +1,6 @@
 # WeaveOffice 开发路线图与技术栈
 
-最后更新：2026-09-29
+最后更新：2026-10-01
 
 本文档记录当前已经确定的产品方向、技术选型、实施顺序和阶段验收标准。开始新的开发阶段前，
 应先阅读本文件和 `docs/collaborative-sheet-plan.md`，并在阶段完成后更新进度。
@@ -311,9 +311,12 @@ packages/shared             跨端稳定协议与工具
 
 ### 阶段 D.1：表格高级功能协同
 
-完整的 Univer OSS 已接入/未接入能力盘点、协同边界和候选优先级见
-[`univer-oss-capability-audit.md`](./univer-oss-capability-audit.md)。本轮只记录盘点结果，不改变既定
-开发顺序。
+Univer OSS `1.0.2` 的表格/文档功能对标基线、协同与文件转换边界见
+[`univer-oss-capability-audit.md`](./univer-oss-capability-audit.md)。2026-10-01 检查结果已按稳定编号记录；
+后续由用户选择开发范围，开发进度和最终复查分别追加到该文档第 9、10 节，保留原始基线用于比较。
+建立基线时只更新检查记录。2026-10-01 用户随后选择 SH-05、SH-06、SH-09、DOC-04，已实施
+本轮协同补齐；详见[专项验收记录](./collaboration-completion-acceptance.md)。其他候选没有自动授权，
+不恢复主动关闭的功能。
 
 在保持现有单元格编辑、结构变化、公式、图片和撤销重做稳定的前提下，补齐 Univer OSS 的排序、
 筛选和批注能力。新增 Univer 包必须先确认与项目锁定版本兼容，并同步更新

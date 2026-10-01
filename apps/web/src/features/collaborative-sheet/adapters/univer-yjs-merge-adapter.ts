@@ -12,6 +12,7 @@ import type {
   LocalCollaborativeSheet,
   LocalCollaborativeWorkbook,
 } from '../collaboration'
+import type { UniverYjsRemoteApplyGuard } from './univer-yjs-remote-apply-guard'
 
 interface MergeMutationParams {
   unitId: string
@@ -20,6 +21,7 @@ interface MergeMutationParams {
 }
 
 interface SheetMergeObserver {
+  disposeMoves: () => void
   merges: Y.Map<CollaborativeMergeData>
   handler: (
     event: Y.YMapEvent<CollaborativeMergeData>,
@@ -65,22 +67,11 @@ function toMergeMutationParams(value: unknown): MergeMutationParams | undefined 
   }
 }
 
-function isCollaborativeMergeData(
-  value: unknown,
-): value is CollaborativeMergeData {
-  return (
-    isRecord(value) &&
-    typeof value.startRowId === 'string' &&
-    typeof value.endRowId === 'string' &&
-    typeof value.startColumnId === 'string' &&
-    typeof value.endColumnId === 'string'
-  )
-}
-
 export interface UniverYjsMergeAdapterOptions {
   collaborativeWorkbook: LocalCollaborativeWorkbook
   univerAPI: FUniver
   workbookId: string
+  remoteApplyGuard: UniverYjsRemoteApplyGuard
 }
 
 /** Synchronizes merged ranges while keeping their corners tied to stable IDs. */
@@ -93,6 +84,7 @@ export class UniverYjsMergeAdapter {
   private readonly commandExecutedListener: IDisposable
   private applyingYjsChanges = 0
   private disposed = false
+  private readonly pending = new Set<string>()
 
   constructor(private readonly options: UniverYjsMergeAdapterOptions) {
     this.sheetsObserver = (event) => {
@@ -131,7 +123,7 @@ export class UniverYjsMergeAdapter {
   }
 
   private handleUniverCommand(commandId: string, rawParams: unknown): void {
-    if (this.disposed || this.applyingYjsChanges > 0) {
+    if (this.disposed || this.applyingYjsChanges > 0 || this.options.remoteApplyGuard.isApplying) {
       return
     }
 
@@ -172,18 +164,20 @@ export class UniverYjsMergeAdapter {
     }
 
     const handler = (
-      event: Y.YMapEvent<CollaborativeMergeData>,
+      _event: Y.YMapEvent<CollaborativeMergeData>,
       transaction: Y.Transaction,
     ): void => {
       if (this.disposed || transaction.origin === this.localOrigin) {
         return
       }
 
-      this.applyYjsMergeChanges(sheetId, sheet, event)
+      this.scheduleReconcile(sheetId, sheet)
     }
 
     sheet.merges.observe(handler)
-    this.sheetObservers.set(sheetId, { merges: sheet.merges, handler })
+    this.sheetObservers.set(sheetId, { merges: sheet.merges, handler,
+      disposeMoves: sheet.observeDimensionMoves(() => this.scheduleReconcile(sheetId, sheet)),
+    })
   }
 
   private detachSheetObserver(sheetId: string): void {
@@ -194,13 +188,24 @@ export class UniverYjsMergeAdapter {
     }
 
     observer.merges.unobserve(observer.handler)
+    observer.disposeMoves()
     this.sheetObservers.delete(sheetId)
+  }
+
+  private scheduleReconcile(sheetId: string, sheet: LocalCollaborativeSheet): void {
+    if (this.pending.has(sheetId)) return
+    this.pending.add(sheetId)
+    queueMicrotask(() => {
+      this.pending.delete(sheetId)
+      if (!this.disposed && this.sheetObservers.get(sheetId)?.merges === sheet.merges) {
+        this.applyYjsMergeChanges(sheetId, sheet)
+      }
+    })
   }
 
   private applyYjsMergeChanges(
     sheetId: string,
     sheet: LocalCollaborativeSheet,
-    event: Y.YMapEvent<CollaborativeMergeData>,
   ): void {
     const workbook = this.options.univerAPI.getWorkbook(this.options.workbookId)
     const worksheet = workbook?.getSheetBySheetId(sheetId)
@@ -209,45 +214,26 @@ export class UniverYjsMergeAdapter {
       return
     }
 
-    const removedRanges: IRange[] = []
-    const addedRanges: IRange[] = []
-
-    for (const key of event.keysChanged) {
-      const change = event.changes.keys.get(key)
-      const oldData = change?.oldValue
-
-      if (
-        (change?.action === 'delete' || change?.action === 'update') &&
-        isCollaborativeMergeData(oldData)
-      ) {
-        const oldRange = sheet.getMergeRange(oldData)
-        if (oldRange) {
-          removedRanges.push(oldRange)
-        }
-      }
-
-      const currentData = sheet.merges.get(key)
-      if (currentData) {
-        const currentRange = sheet.getMergeRange(currentData)
-        if (currentRange) {
-          addedRanges.push(currentRange)
-        }
-      }
-    }
+    const removedRanges = worksheet.getSheet().getMergeData()
+    const addedRanges = sheet.getMergeRanges()
+    const key = (range: IRange) => `${range.startRow}:${range.endRow}:${range.startColumn}:${range.endColumn}`
+    if (removedRanges.map(key).sort().join(';') === addedRanges.map(key).sort().join(';')) return
 
     this.applyingYjsChanges += 1
 
     try {
-      this.executeMergeMutation(
-        worksheet,
-        RemoveWorksheetMergeMutation.id,
-        removedRanges,
-      )
-      this.executeMergeMutation(
-        worksheet,
-        AddWorksheetMergeMutation.id,
-        addedRanges,
-      )
+      this.options.remoteApplyGuard.run(() => {
+        this.executeMergeMutation(
+          worksheet,
+          RemoveWorksheetMergeMutation.id,
+          removedRanges,
+        )
+        this.executeMergeMutation(
+          worksheet,
+          AddWorksheetMergeMutation.id,
+          addedRanges,
+        )
+      })
     } finally {
       this.applyingYjsChanges -= 1
     }
@@ -272,7 +258,7 @@ export class UniverYjsMergeAdapter {
           subUnitId: worksheet.getSheetId(),
           ranges: ranges.map((range) => ({ ...range })),
         },
-        { onlyLocal: true },
+        { onlyLocal: true, fromCollab: true },
       )
   }
 }

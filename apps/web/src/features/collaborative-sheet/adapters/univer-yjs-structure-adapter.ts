@@ -24,6 +24,9 @@ import {
   InsertRowMutation,
   RemoveColMutation,
   RemoveRowMutation,
+  MoveRowsMutation,
+  MoveColsMutation,
+  SetRangeValuesMutation,
 } from '@univerjs/sheets'
 import type { FWorksheet } from '@univerjs/sheets/facade'
 import type * as Y from 'yjs'
@@ -45,6 +48,7 @@ interface StructureMutationParams {
 }
 
 interface SheetStructureObservers {
+  disposeMoves: () => void
   rowOrder: Y.Array<string>
   rowHandler: (
     event: Y.YArrayEvent<string>,
@@ -67,7 +71,12 @@ interface FormulaCorrection {
   staleFormulas: Set<string>
 }
 
-type ArrayDelta = Y.YArrayEvent<string>['changes']['delta']
+interface MovedFormulaChanges {
+  worksheet: FWorksheet
+  sheet: LocalCollaborativeSheet
+  changes: Map<string, ICellData>
+  nativeFormulas: Map<string, string>
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -157,7 +166,7 @@ export interface UniverYjsStructureAdapterOptions {
   workbookId: string
 }
 
-/** Synchronizes row/column insertion and removal through stable Y.Array IDs. */
+/** Stable dimension membership and positions synchronize insert/remove/move. */
 export class UniverYjsStructureAdapter {
   private readonly localOrigin = Symbol('univer-local-structure')
   private readonly remoteFormulaOrigin = Symbol('univer-remote-structure-formula')
@@ -170,6 +179,7 @@ export class UniverYjsStructureAdapter {
     event: Y.YMapEvent<Y.Map<unknown>>,
   ) => void
   private readonly commandExecutedListener: IDisposable
+  private readonly nativeOrders = new Map<string, { rows: string[]; columns: string[] }>()
   private applyingYjsChanges = 0
   private disposed = false
 
@@ -210,7 +220,24 @@ export class UniverYjsStructureAdapter {
   }
 
   private handleUniverCommand(commandId: string, rawParams: unknown): void {
-    if (this.disposed || this.applyingYjsChanges > 0) {
+    if (this.disposed || this.applyingYjsChanges > 0 || this.options.remoteApplyGuard.isApplying) {
+      return
+    }
+
+    if ((commandId === MoveRowsMutation.id || commandId === MoveColsMutation.id) &&
+      isRecord(rawParams) && rawParams.unitId === this.options.workbookId &&
+      typeof rawParams.subUnitId === 'string' && isRange(rawParams.sourceRange) && isRange(rawParams.targetRange)) {
+      const sheet = this.options.collaborativeWorkbook.getSheet(rawParams.subUnitId)
+      if (!sheet) return
+      const isRow = commandId === MoveRowsMutation.id
+      const start = isRow ? rawParams.sourceRange.startRow : rawParams.sourceRange.startColumn
+      const end = isRow ? rawParams.sourceRange.endRow : rawParams.sourceRange.endColumn
+      const target = isRow ? rawParams.targetRange.startRow : rawParams.targetRange.startColumn
+      this.options.collaborativeWorkbook.document.transact(() => {
+        if (isRow) sheet.moveRows(start, end - start + 1, target)
+        else sheet.moveColumns(start, end - start + 1, target)
+        this.rememberNativeOrder(rawParams.subUnitId as string, sheet, isRow)
+      }, this.localOrigin)
       return
     }
 
@@ -234,7 +261,6 @@ export class UniverYjsStructureAdapter {
     if (!sheet) {
       return
     }
-
     this.options.collaborativeWorkbook.document.transact(() => {
       if (isInsertRow) {
         const count = params.range.endRow - params.range.startRow + 1
@@ -261,6 +287,9 @@ export class UniverYjsStructureAdapter {
           params.range.endColumn - params.range.startColumn + 1,
         )
       }
+      // Native mutation has already run. Update the shadow order before Yjs
+      // cell observers can request structural replay in this same transaction.
+      this.rememberNativeOrder(params.subUnitId, sheet, isInsertRow || isRemoveRow)
     }, this.localOrigin)
   }
 
@@ -272,25 +301,21 @@ export class UniverYjsStructureAdapter {
       return
     }
 
+    this.nativeOrders.set(sheetId, { rows: [...sheet.getRowIds()], columns: [...sheet.getColumnIds()] })
+
     const rowHandler = (
-      event: Y.YArrayEvent<string>,
+      _event: Y.YArrayEvent<string>,
       transaction: Y.Transaction,
     ): void => {
-      if (this.shouldIgnoreYjsChange(transaction)) {
-        return
-      }
-
-      this.applyYjsStructureChanges(sheetId, sheet, event.changes.delta, true)
+      if (transaction.origin === this.localOrigin) this.rememberNativeOrder(sheetId, sheet, true)
+      else if (!this.disposed) this.reconcileDimensionOrder(sheetId, sheet, true)
     }
     const columnHandler = (
-      event: Y.YArrayEvent<string>,
+      _event: Y.YArrayEvent<string>,
       transaction: Y.Transaction,
     ): void => {
-      if (this.shouldIgnoreYjsChange(transaction)) {
-        return
-      }
-
-      this.applyYjsStructureChanges(sheetId, sheet, event.changes.delta, false)
+      if (transaction.origin === this.localOrigin) this.rememberNativeOrder(sheetId, sheet, false)
+      else if (!this.disposed) this.reconcileDimensionOrder(sheetId, sheet, false)
     }
     const cellsHandler = (
       event: Y.YMapEvent<ICellData>,
@@ -303,6 +328,12 @@ export class UniverYjsStructureAdapter {
     sheet.columnOrder.observe(columnHandler)
     sheet.cells.observe(cellsHandler)
     this.sheetObservers.set(sheetId, {
+      disposeMoves: sheet.observeDimensionMoves(transaction => {
+        if (transaction.origin === this.localOrigin) {
+          this.rememberNativeOrder(sheetId, sheet, true)
+          this.rememberNativeOrder(sheetId, sheet, false)
+        } else if (!this.disposed) this.reconcileSheetStructure(sheetId)
+      }),
       rowOrder: sheet.rowOrder,
       rowHandler,
       columnOrder: sheet.columnOrder,
@@ -322,79 +353,97 @@ export class UniverYjsStructureAdapter {
     observers.rowOrder.unobserve(observers.rowHandler)
     observers.columnOrder.unobserve(observers.columnHandler)
     observers.cells.unobserve(observers.cellsHandler)
+    observers.disposeMoves()
+    this.nativeOrders.delete(sheetId)
     this.sheetObservers.delete(sheetId)
     this.formulaCorrections.delete(sheetId)
   }
 
-  private shouldIgnoreYjsChange(transaction: Y.Transaction): boolean {
-    return this.disposed || transaction.origin === this.localOrigin
+  private rememberNativeOrder(sheetId: string, sheet: LocalCollaborativeSheet, isRow: boolean): void {
+    const orders = this.nativeOrders.get(sheetId)
+    if (orders) orders[isRow ? 'rows' : 'columns'] = [...(isRow ? sheet.getRowIds() : sheet.getColumnIds())]
   }
 
-  private applyYjsStructureChanges(
+  reconcileSheetStructure(sheetId: string): void {
+    if (this.disposed || this.applyingYjsChanges > 0) return
+    const sheet = this.options.collaborativeWorkbook.getSheet(sheetId)
+    if (!sheet) return
+    this.reconcileDimensionOrder(sheetId, sheet, true)
+    this.reconcileDimensionOrder(sheetId, sheet, false)
+  }
+
+  reconcileWorkbookStructure(): void {
+    if (this.disposed || this.applyingYjsChanges > 0) return
+    for (const sheetId of this.nativeOrders.keys()) this.reconcileSheetStructure(sheetId)
+  }
+
+  private reconcileDimensionOrder(
     sheetId: string,
     sheet: LocalCollaborativeSheet,
-    delta: ArrayDelta,
     isRow: boolean,
   ): void {
     const workbook = this.options.univerAPI.getWorkbook(this.options.workbookId)
     const worksheet = workbook?.getSheetBySheetId(sheetId)
 
-    if (!worksheet || delta.length === 0) {
+    const current = this.nativeOrders.get(sheetId)?.[isRow ? 'rows' : 'columns']
+    const desired = isRow ? sheet.getRowIds() : sheet.getColumnIds()
+    if (!worksheet || !current || this.applyingYjsChanges > 0 ||
+      (current.length === desired.length && current.every((id, index) => id === desired[index]))) {
       return
     }
 
-    let index = 0
     const transformedFormulas = new Map<string, ICellData>()
+    const movedFormulaChanges: MovedFormulaChanges[] = []
+    const desiredIds = new Set(desired)
+    const isMove = current.length === desired.length && current.every(id => desiredIds.has(id))
+    if (isMove) {
+      // A move can also change references in other worksheets. Read each native
+      // projection before replay, not the possibly concurrent shared formula.
+      for (const formulaWorksheet of workbook!.getSheets()) {
+        const formulaSheet = this.options.collaborativeWorkbook.getSheet(formulaWorksheet.getSheetId())
+        if (!formulaSheet) continue
+        const changes = new Map<string, ICellData>()
+        const nativeFormulas = new Map<string, string>()
+        this.transformMovedFormulaExpressions(
+          formulaWorksheet, formulaSheet, sheetId, current, desired, isRow,
+          changes, nativeFormulas,
+        )
+        if (changes.size) movedFormulaChanges.push({ worksheet: formulaWorksheet, sheet: formulaSheet, changes, nativeFormulas })
+      }
+    }
     this.applyingYjsChanges += 1
 
     try {
       this.options.remoteApplyGuard.run(() => {
-        for (const change of delta) {
-          if (change.retain) {
-            index += change.retain
+        for (let index = current.length - 1; index >= 0; index -= 1) {
+          if (desiredIds.has(current[index]!)) continue
+          this.transformFormulaExpressions(worksheet, sheet, index, 1, isRow, false, transformedFormulas)
+          this.executeRemoteRemoval(worksheet, index, 1, isRow)
+          current.splice(index, 1)
+        }
+        const currentIds = new Set(current)
+        for (let index = 0; index < desired.length; index += 1) {
+          if (current[index] === desired[index]) continue
+          if (!currentIds.has(desired[index]!)) {
+            const inserted: string[] = []
+            for (let offset = index; offset < desired.length && !currentIds.has(desired[offset]!); offset += 1) inserted.push(desired[offset]!)
+            this.transformFormulaExpressions(worksheet, sheet, index, inserted.length, isRow, true, transformedFormulas)
+            this.executeRemoteInsertion(worksheet, sheet, index, inserted, isRow)
+            current.splice(index, 0, ...inserted)
+            inserted.forEach(id => currentIds.add(id))
+            continue
           }
-
-          if (change.delete) {
-            this.transformFormulaExpressions(
-              worksheet,
-              sheet,
-              index,
-              change.delete,
-              isRow,
-              false,
-              transformedFormulas,
-            )
-            this.executeRemoteRemoval(worksheet, index, change.delete, isRow)
-          }
-
-          if (change.insert) {
-            if (
-              !Array.isArray(change.insert) ||
-              !change.insert.every((value): value is string =>
-                typeof value === 'string',
-              )
-            ) {
-              throw new TypeError('Collaborative row/column IDs must be strings.')
-            }
-
-            this.transformFormulaExpressions(
-              worksheet,
-              sheet,
-              index,
-              change.insert.length,
-              isRow,
-              true,
-              transformedFormulas,
-            )
-            this.executeRemoteInsertion(
-              worksheet,
-              sheet,
-              index,
-              change.insert,
-              isRow,
-            )
-            index += change.insert.length
-          }
+          const from = current.indexOf(desired[index]!, index)
+          let count = 1
+          while (from + count < current.length && current[from + count] === desired[index + count]) count += 1
+          worksheet.getInject().get(ICommandService).syncExecuteCommand(
+            isRow ? MoveRowsMutation.id : MoveColsMutation.id,
+            { unitId: this.options.workbookId, subUnitId: sheetId,
+              sourceRange: createRange(worksheet, from, count, isRow),
+              targetRange: createRange(worksheet, index, count, isRow) },
+            { fromCollab: true, onlyLocal: true },
+          )
+          current.splice(index, 0, ...current.splice(from, count))
         }
       })
       this.applyFormulaTransformations(
@@ -402,9 +451,29 @@ export class UniverYjsStructureAdapter {
         sheet,
         transformedFormulas,
       )
+      for (const change of movedFormulaChanges) {
+        this.applyFormulaTransformations(change.worksheet.getSheetId(), change.sheet, change.changes, change.nativeFormulas)
+        this.applyNativeMovedFormulas(change)
+      }
     } finally {
       this.applyingYjsChanges -= 1
     }
+  }
+
+  private applyNativeMovedFormulas({ worksheet, sheet, changes }: MovedFormulaChanges): void {
+    const cellValue: Record<number, Record<number, ICellData>> = {}
+    for (const [key, data] of changes) {
+      const [rowId, columnId] = key.split(':')
+      const row = rowId ? sheet.getRowIndex(rowId) : undefined
+      const column = columnId ? sheet.getColumnIndex(columnId) : undefined
+      if (row === undefined || column === undefined) continue
+      ;(cellValue[row] ??= {})[column] = { f: data.f }
+    }
+    this.options.remoteApplyGuard.run(() => worksheet.getInject().get(ICommandService).syncExecuteCommand(
+      SetRangeValuesMutation.id,
+      { unitId: this.options.workbookId, subUnitId: worksheet.getSheetId(), cellValue },
+      { fromCollab: true, onlyLocal: true },
+    ))
   }
 
   private executeRemoteInsertion(
@@ -476,6 +545,7 @@ export class UniverYjsStructureAdapter {
     sheetId: string,
     sheet: LocalCollaborativeSheet,
     changes: ReadonlyMap<string, ICellData>,
+    nativeFormulas?: ReadonlyMap<string, string>,
   ): void {
     if (changes.size === 0) {
       return
@@ -490,8 +560,7 @@ export class UniverYjsStructureAdapter {
         if (
           !currentData ||
           typeof currentData.f !== 'string' ||
-          typeof transformedData.f !== 'string' ||
-          currentData.f === transformedData.f
+          typeof transformedData.f !== 'string'
         ) {
           continue
         }
@@ -499,6 +568,8 @@ export class UniverYjsStructureAdapter {
         const currentCorrection = corrections.get(key)
         const staleFormulas = new Set(currentCorrection?.staleFormulas)
         staleFormulas.add(currentData.f)
+        const nativeFormula = nativeFormulas?.get(key)
+        if (nativeFormula) staleFormulas.add(nativeFormula)
         if (currentCorrection) {
           staleFormulas.add(currentCorrection.correctedFormula)
         }
@@ -506,9 +577,61 @@ export class UniverYjsStructureAdapter {
           correctedFormula: transformedData.f,
           staleFormulas,
         })
-        sheet.cells.set(key, transformedData)
+        if (currentData.f !== transformedData.f) sheet.cells.set(key, transformedData)
       }
     }, this.remoteFormulaOrigin)
+  }
+
+  /** Rebase native references through stable IDs after concurrent whole-dimension moves. */
+  private transformMovedFormulaExpressions(
+    worksheet: FWorksheet, sheet: LocalCollaborativeSheet,
+    movedSheetId: string,
+    previous: readonly string[], desired: readonly string[], isRow: boolean,
+    transformations: Map<string, ICellData>, nativeFormulas: Map<string, string>,
+  ): void {
+    const orders = this.nativeOrders.get(worksheet.getSheetId())
+    if (!orders) return
+    const indexes = new Map(desired.map((id, index) => [id, index]))
+    const lexer = worksheet.getInject().get(LexerTreeBuilder)
+    worksheet.getSheet().getCellMatrix().forValue((row, column, nativeCell) => {
+      if (typeof nativeCell?.f !== 'string') return
+      const rowId = orders.rows[row]
+      const columnId = orders.columns[column]
+      if (!rowId || !columnId) return
+      const key = `${rowId}:${columnId}`
+      const shared = sheet.cells.get(key)
+      if (!shared?.f) return
+      const sequence = lexer.sequenceNodesBuilder(nativeCell.f)
+      if (!sequence) return
+      let changed = false
+      const transformed = sequence.map(node => {
+        if (typeof node === 'string' || node.nodeType !== sequenceNodeType.REFERENCE) return node
+        const { range, sheetName, unitId } = deserializeRangeWithSheetWithCache(node.token)
+        const referencedSheetId = sheetName
+          ? worksheet.getWorkbook().getSheetBySheetName(sheetName)?.getSheetId()
+          : worksheet.getSheetId()
+        if ((unitId && unitId !== this.options.workbookId) ||
+          referencedSheetId !== movedSheetId ||
+          (isRow && range.rangeType === RANGE_TYPE.COLUMN) || (!isRow && range.rangeType === RANGE_TYPE.ROW)) return node
+        const startKey = isRow ? 'startRow' : 'startColumn'
+        const endKey = isRow ? 'endRow' : 'endColumn'
+        const startId = previous[range[startKey]]
+        const endId = previous[range[endKey]]
+        if (!startId || !endId) return node
+        const start = indexes.get(startId)!
+        const end = indexes.get(endId)!
+        if (start === range[startKey] && end === range[endKey]) return node
+        changed = true
+        const nextRange = { ...range, [startKey]: Math.min(start, end), [endKey]: Math.max(start, end) }
+        const token = unitId && sheetName ? serializeRangeWithSpreadsheet(unitId, sheetName, nextRange)
+          : sheetName ? serializeRangeWithSheet(sheetName, nextRange) : serializeRange(nextRange)
+        return { ...node, token }
+      })
+      if (changed) {
+        nativeFormulas.set(key, nativeCell.f)
+        transformations.set(key, { ...shared, f: `=${generateStringWithSequence(transformed)}` })
+      }
+    })
   }
 
   private transformFormulaExpressions(
@@ -620,7 +743,7 @@ export class UniverYjsStructureAdapter {
     const end = range[endKey]
 
     if (isInsertion) {
-      if (index < start) {
+      if (index <= start) {
         return {
           ...range,
           [startKey]: start + count,

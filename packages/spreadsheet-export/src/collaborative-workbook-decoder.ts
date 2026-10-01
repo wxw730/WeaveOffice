@@ -13,6 +13,8 @@ import * as Y from 'yjs'
 
 import {
   CURRENT_COLLABORATION_SCHEMA_VERSION,
+  readSpreadsheetDimensionOrder,
+  readSpreadsheetSheetHidden,
   type CollaborativeSpreadsheetFilterColumn,
   type CollaborativeSpreadsheetFilterRange,
   type CollaborativeSpreadsheetDataValidationRule,
@@ -112,17 +114,6 @@ function getMap<T>(root: Y.Map<unknown>, key: string): Y.Map<T> {
   return value as Y.Map<T>
 }
 
-function getArray<T>(root: Y.Map<unknown>, key: string): Y.Array<T> {
-  const value = root.get(key)
-  if (!(value instanceof Y.Array)) {
-    throw new CollaborativeWorkbookDecodeError(
-      'COLLABORATIVE_WORKBOOK_CORRUPT',
-      `协作文档缺少 ${key} 数据。`,
-    )
-  }
-  return value as Y.Array<T>
-}
-
 function parseCellIdentityKey(
   key: string,
 ): { rowId: string; columnId: string } | undefined {
@@ -192,8 +183,8 @@ function decodeWorksheet(
   const cells = getMap<ICellData>(root, CELLS_KEY)
   const rows = getMap<Partial<IRowData>>(root, ROWS_KEY)
   const columns = getMap<Partial<IColumnData>>(root, COLUMNS_KEY)
-  const rowOrder = getArray<string>(root, ROW_ORDER_KEY).toArray()
-  const columnOrder = getArray<string>(root, COLUMN_ORDER_KEY).toArray()
+  const rowOrder = readSpreadsheetDimensionOrder(root, 'row')
+  const columnOrder = readSpreadsheetDimensionOrder(root, 'column')
   const merges = getMap<CollaborativeMergeData>(root, MERGES_KEY)
   const config = getMap<unknown>(root, SHEET_CONFIG_KEY)
   const freezeMap = getMap<unknown>(root, SHEET_FREEZE_KEY)
@@ -278,8 +269,8 @@ function decodeWorksheetFeatures(
   if (!(rowOrderValue instanceof Y.Array) || !(columnOrderValue instanceof Y.Array)) {
     return {}
   }
-  const rowOrder = (rowOrderValue as Y.Array<string>).toArray()
-  const columnOrder = (columnOrderValue as Y.Array<string>).toArray()
+  const rowOrder = readSpreadsheetDimensionOrder(root, 'row')
+  const columnOrder = readSpreadsheetDimensionOrder(root, 'column')
   const rowIndexes = new Map(rowOrder.map((id, index) => [id, index]))
   const columnIndexes = new Map(columnOrder.map((id, index) => [id, index]))
   const features: SpreadsheetInterchangeSheetFeatures = {}
@@ -481,7 +472,7 @@ export function decodeCollaborativeWorkbookUpdateWithFeatures(
     for (const sheetId of sheetOrder) {
       const root = sheetRoots.get(sheetId)
       if (root) {
-        sheets[sheetId] = decodeWorksheet(sheetId, root)
+        sheets[sheetId] = { ...decodeWorksheet(sheetId, root), hidden: readSpreadsheetSheetHidden(sheetRoots, sheetId) }
         const sheetFeatures = decodeWorksheetFeatures(root)
         if (
           sheetFeatures.sharedFilter ||

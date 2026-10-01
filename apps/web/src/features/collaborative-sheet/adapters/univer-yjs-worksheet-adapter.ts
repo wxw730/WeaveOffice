@@ -13,6 +13,8 @@ import {
   RemoveSheetMutation,
   SetWorksheetNameMutation,
   SetWorksheetOrderMutation,
+  SetWorksheetHideMutation,
+  SetTabColorMutation,
   type IInsertSheetMutationParams,
   type IRemoveSheetMutationParams,
   type ISetWorksheetNameMutationParams,
@@ -32,6 +34,11 @@ interface SheetMetaObserver {
     event: Y.YMapEvent<unknown>,
     transaction: Y.Transaction,
   ) => void
+}
+
+interface SheetConfigObserver {
+  config: Y.Map<unknown>
+  handler: (event: Y.YMapEvent<unknown>, transaction: Y.Transaction) => void
 }
 
 type StyleResolver = (styleId: string) => Nullable<IStyleData>
@@ -167,6 +174,7 @@ export class UniverYjsWorksheetAdapter {
   private readonly localOrigin = Symbol('univer-local-worksheets')
   private readonly normalizeOrigin = Symbol('normalize-worksheet-order')
   private readonly sheetMetaObservers = new Map<string, SheetMetaObserver>()
+  private readonly sheetConfigObservers = new Map<string, SheetConfigObserver>()
   private readonly commandService: ICommandService
   private readonly sheetsObserver: (
     event: Y.YMapEvent<Y.Map<unknown>>,
@@ -253,6 +261,23 @@ export class UniverYjsWorksheetAdapter {
     const collaborativeWorkbook = this.options.collaborativeWorkbook
 
     if (
+      (commandId === SetWorksheetHideMutation.id || commandId === SetTabColorMutation.id) &&
+      isRecord(rawParams) && rawParams.unitId === this.options.workbookId &&
+      typeof rawParams.subUnitId === 'string'
+    ) {
+      const sheet = collaborativeWorkbook.getSheet(rawParams.subUnitId)
+      const key = commandId === SetWorksheetHideMutation.id ? 'hidden' : 'tabColor'
+      const value = key === 'hidden' ? rawParams.hidden : rawParams.color
+      if (sheet && ((key === 'hidden' && [0, 1, 2].includes(Number(value))) ||
+        (key === 'tabColor' && typeof value === 'string'))) {
+        collaborativeWorkbook.document.transact(() => {
+          sheet.config.set(key, value)
+        }, this.localOrigin)
+      }
+      return
+    }
+
+    if (
       commandId === InsertSheetMutation.id &&
       isInsertSheetMutationParams(rawParams) &&
       rawParams.unitId === this.options.workbookId
@@ -336,6 +361,17 @@ export class UniverYjsWorksheetAdapter {
 
     sheet.meta.observe(handler)
     this.sheetMetaObservers.set(sheetId, { meta: sheet.meta, handler })
+    const configHandler: SheetConfigObserver['handler'] = (event, transaction) => {
+      if (this.disposed) return
+      // A late local hide can complete after the peer hide is merged. Apply the
+      // deterministic visible-sheet fallback for both origins, without repair writes.
+      if (event.keysChanged.has('hidden')) this.reconcileSheetVisibility()
+      if (event.keysChanged.has('tabColor') && transaction.origin !== this.localOrigin) {
+        this.applyYjsSheetConfig(sheetId, 'tabColor', sheet.config.get('tabColor') ?? '')
+      }
+    }
+    sheet.config.observe(configHandler)
+    this.sheetConfigObservers.set(sheetId, { config: sheet.config, handler: configHandler })
   }
 
   private detachSheetMetaObserver(sheetId: string): void {
@@ -347,6 +383,46 @@ export class UniverYjsWorksheetAdapter {
 
     observer.meta.unobserve(observer.handler)
     this.sheetMetaObservers.delete(sheetId)
+    const configObserver = this.sheetConfigObservers.get(sheetId)
+    if (configObserver) {
+      configObserver.config.unobserve(configObserver.handler)
+      this.sheetConfigObservers.delete(sheetId)
+    }
+  }
+
+  private applyYjsSheetConfig(sheetId: string, key: 'hidden' | 'tabColor', value: unknown): void {
+    this.applyingYjsChanges += 1
+    try {
+      this.commandService.syncExecuteCommand(
+        key === 'hidden' ? SetWorksheetHideMutation.id : SetTabColorMutation.id,
+        { unitId: this.options.workbookId, subUnitId: sheetId,
+          ...(key === 'hidden' ? { hidden: value } : { color: value }) },
+        { onlyLocal: true, fromCollab: true },
+      )
+    } finally {
+      this.applyingYjsChanges -= 1
+    }
+  }
+
+  private reconcileSheetVisibility(): void {
+    const workbook = this.options.univerAPI.getWorkbook(this.options.workbookId)
+    if (!workbook) return
+    const visibility = workbook.getSheets().map(worksheet => ({ worksheet,
+      hidden: this.options.collaborativeWorkbook.getEffectiveSheetHidden(worksheet.getSheetId()) }))
+      .sort((left, right) => Number(left.hidden !== 0) - Number(right.hidden !== 0))
+    // Unhide the deterministic survivor first. Hiding the old visible sheet
+    // first briefly leaves zero visible sheets and breaks native layout listeners.
+    for (const { worksheet, hidden } of visibility) {
+      if (worksheet.getSheet().getConfig().hidden !== hidden) {
+        this.applyYjsSheetConfig(worksheet.getSheetId(), 'hidden', hidden)
+      }
+    }
+    const active = workbook.getActiveSheet()
+    if (active && this.options.collaborativeWorkbook.getEffectiveSheetHidden(active.getSheetId()) !== 0) {
+      const visible = workbook.getSheets().find(sheet =>
+        this.options.collaborativeWorkbook.getEffectiveSheetHidden(sheet.getSheetId()) === 0)
+      if (visible) workbook.setActiveSheet(visible)
+    }
   }
 
   private shouldIgnoreYjsChange(transaction: Y.Transaction): boolean {
@@ -411,6 +487,7 @@ export class UniverYjsWorksheetAdapter {
       }
 
       this.reconcileSheetOrder()
+      this.reconcileSheetVisibility()
     } finally {
       this.applyingYjsChanges -= 1
     }

@@ -343,6 +343,8 @@ function populateWorksheetRoot(
   root.set(SHEET_FREEZE_KEY, freezeMap)
   const additiveStructures =
     initializeCurrentSpreadsheetSheetAdditiveStructures(root)
+  root.set('rowPositions', new Y.Map(rowIds.map((id, index) => [id, `${index}/1`])))
+  root.set('columnPositions', new Y.Map(columnIds.map((id, index) => [id, `${index}/1`])))
   const drawings = additiveStructures.drawings as Y.Map<ImportedSheetImageData>
 
   const {

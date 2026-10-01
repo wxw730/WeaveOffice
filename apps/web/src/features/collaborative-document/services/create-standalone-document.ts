@@ -26,6 +26,7 @@ import {
 import { FUniver } from '@univerjs/core/facade'
 import {
   DocSkeletonManagerService,
+  DocSelectionManagerService,
   RichTextEditingMutation,
   UniverDocsPlugin,
 } from '@univerjs/docs'
@@ -40,6 +41,7 @@ import {
   CreateDocTableCommand,
   DocsUIMenuSchema,
   IDocClipboardService,
+  DocSelectionRenderService,
   DocTableInsertColumnRightCommand,
   DocTableInsertRowBellowCommand,
   ListOperationCommand,
@@ -78,6 +80,8 @@ import UIZhCN from '@univerjs/ui/locale/zh-CN'
 
 import { createUuidV4 } from '../../../lib/random-uuid.js'
 import { createUniverYjsDocumentAdapter } from '../adapters'
+import { UniverDocumentAwarenessAdapter, type DocumentRemoteSelection } from '../adapters/univer-document-awareness-adapter'
+import type { CollaborationAwareness } from '../../collaborative-sheet/collaboration/collaboration-awareness'
 import type { LocalCollaborativeDocument } from '../collaboration'
 import {
   createDocumentImageIoOverride,
@@ -121,6 +125,7 @@ function registerHeaderFooterInsertMenu(univer: Univer): void {
 }
 
 export interface StandaloneDocumentOptions {
+  awareness?: CollaborationAwareness
   collaborativeDocument: LocalCollaborativeDocument
   imageStorage?: DocumentImageStorageContext
   readOnly?: boolean
@@ -128,6 +133,9 @@ export interface StandaloneDocumentOptions {
 }
 
 export interface StandaloneDocumentTestDriver {
+  setSelection(startOffset: number, endOffset: number, segmentId?: string, segmentPage?: number): void
+  getLocalSelection(): Array<{ startOffset: number; endOffset: number }>
+  getRemoteSelections(): DocumentRemoteSelection[]
   appendText(text: string): Promise<boolean>
   applyBold(startOffset: number, endOffset: number): Promise<boolean>
   applyHeading(
@@ -216,6 +224,7 @@ export async function createStandaloneDocument(
   })
   let univerAPI: FUniver | null = null
   let adapter: ReturnType<typeof createUniverYjsDocumentAdapter> | null = null
+  let awarenessAdapter: UniverDocumentAwarenessAdapter | null = null
   let undoManager: Y.UndoManager | null = null
   let drawingManagerService: IDrawingManagerService | null = null
   let drawingInitializationTimer: ReturnType<typeof setTimeout> | null = null
@@ -297,6 +306,17 @@ export async function createStandaloneDocument(
       imageStorage: options.imageStorage,
       univerAPI,
     })
+    if (options.awareness) {
+      awarenessAdapter = new UniverDocumentAwarenessAdapter({
+        isApplyingRemoteState: () => adapter?.isApplyingRemoteState() ?? false,
+        awareness: options.awareness,
+        collaborativeDocument: options.collaborativeDocument,
+        documentId: documentData.id,
+        renderManager: univer.__getInjector().get(IRenderManagerService),
+        selectionManager: univer.__getInjector().get(DocSelectionManagerService),
+        univerAPI,
+      })
+    }
     // Docs Drawing UI wires its image renderer during the rendered lifecycle.
     // Re-announce initial drawings after those listeners are ready so images
     // restored from persistence are painted as well as newly inserted images.
@@ -328,6 +348,7 @@ export async function createStandaloneDocument(
       drawingInitializationTimer = null
     }
     undoManager?.destroy()
+    awarenessAdapter?.dispose()
     adapter?.dispose()
     documentImageIoService?.dispose()
     documentImageIoService = null
@@ -342,6 +363,23 @@ export async function createStandaloneDocument(
     return document
   }
   const testDriver: StandaloneDocumentTestDriver = {
+    setSelection(startOffset, endOffset, segmentId = '', segmentPage = 0) {
+      const manager = univer.__getInjector().get(DocSelectionManagerService)
+      const render = univer.__getInjector().get(IRenderManagerService).getRenderUnitById(documentData.id)
+      const selectionRender = render?.with(DocSelectionRenderService)
+      selectionRender?.setSegment(segmentId)
+      selectionRender?.setSegmentPage(segmentId ? segmentPage : -1)
+      manager.replaceDocRanges([{ startOffset, endOffset, segmentId, segmentPage,
+        collapsed: startOffset === endOffset }], { unitId: documentData.id, subUnitId: documentData.id }, false)
+    },
+    getRemoteSelections() {
+      return awarenessAdapter?.getRenderedSelections() ?? []
+    },
+    getLocalSelection() {
+      return (univer.__getInjector().get(DocSelectionManagerService).getTextRanges(
+        { unitId: documentData.id, subUnitId: documentData.id },
+      ) ?? []).map(({ startOffset, endOffset }) => ({ startOffset, endOffset }))
+    },
     appendText(text) {
       if (options.readOnly) return Promise.resolve(false)
       const document = getDocument()
@@ -634,6 +672,8 @@ export async function createStandaloneDocument(
       }
       undoManager?.destroy()
       undoManager = null
+      awarenessAdapter?.dispose()
+      awarenessAdapter = null
       adapter?.dispose()
       adapter = null
       documentImagePasteHook?.dispose()

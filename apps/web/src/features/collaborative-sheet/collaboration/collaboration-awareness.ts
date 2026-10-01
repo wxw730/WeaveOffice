@@ -49,6 +49,26 @@ export interface CollaborationPresence {
   user: CollaborationUser
   selectedSheetId: string | null
   selections: CollaborationSelection[]
+  documentSelections?: CollaborationDocumentSelection[]
+}
+
+/** Encoded Yjs relative positions, carried only by the Awareness protocol. */
+export interface CollaborationDocumentSelection {
+  anchor: number[]
+  focus: number[]
+  segmentId: string
+  segmentPage: number
+}
+
+function parseDocumentSelection(value: unknown): CollaborationDocumentSelection | null {
+  if (!isRecord(value) || typeof value.segmentId !== 'string' || value.segmentId.length > 128 ||
+    !isNonNegativeInteger(value.segmentPage) || value.segmentPage > 100_000) return null
+  const isPosition = (position: unknown): position is number[] => Array.isArray(position) &&
+    position.length > 0 && position.length <= 128 &&
+    position.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)
+  if (!isPosition(value.anchor) || !isPosition(value.focus)) return null
+  return { anchor: [...value.anchor], focus: [...value.focus],
+    segmentId: value.segmentId, segmentPage: value.segmentPage }
 }
 
 export interface CollaborationAwarenessSnapshot {
@@ -156,6 +176,10 @@ function parsePresence(
     user,
     selectedSheetId,
     selections,
+    documentSelections: Array.isArray(value.documentSelections)
+      ? value.documentSelections.slice(0, MAX_SELECTIONS).map(parseDocumentSelection)
+        .filter((selection): selection is CollaborationDocumentSelection => selection !== null)
+      : [],
   }
 }
 
@@ -353,6 +377,11 @@ export class CollaborationAwareness {
       selectedSheetId,
       selections: cloneSelections(selections),
     })
+  }
+
+  updateDocumentSelections(selections: readonly CollaborationDocumentSelection[]): void {
+    if (this.destroyed) return
+    this.awareness.setLocalStateField('documentSelections', selections.slice(0, MAX_SELECTIONS))
   }
 
   destroy(): void {

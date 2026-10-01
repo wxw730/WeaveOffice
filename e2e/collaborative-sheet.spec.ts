@@ -1769,6 +1769,11 @@ test('native conditional formatting synchronizes with stable ranges and survives
       },
     ])
 
+    // Driver mutations do not guarantee DOM/editor focus. A real shortcut must
+    // be tested from the native canvas, not from whichever page last loaded.
+    await firstPage.locator('[data-u-comp="render-canvas"]').last().click({
+      position: { x: 120, y: 80 },
+    })
     await firstPage.keyboard.press('ControlOrMeta+z')
     await expect.poll(() => getConditionalFormattingRules(secondPage)).toEqual([])
     await firstPage.keyboard.press('ControlOrMeta+y')

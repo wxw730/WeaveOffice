@@ -28,6 +28,10 @@ import {
   DeleteRangeProtectionCommand,
   RangeProtectionRuleModel,
   ReorderRangeMutation,
+  MoveRowsMutation,
+  MoveColsMutation,
+  MoveRangeCommand,
+  AUTO_FILL_APPLY_TYPE,
   SheetPermissionInitController,
   UniverSheetsPlugin,
   WorksheetProtectionRuleModel,
@@ -38,7 +42,7 @@ import {
 } from '@univerjs/sheets-drawing'
 import { UniverSheetsDrawingUIPlugin } from '@univerjs/sheets-drawing-ui'
 import {
-  AddConditionalRuleMutation,
+  AddCfCommand,
   CFNumberOperator,
   CFRuleType,
   CFSubRuleType,
@@ -78,6 +82,8 @@ import { UniverSheetsSortUIPlugin } from '@univerjs/sheets-sort-ui'
 import {
   AddRangeProtectionFromToolbarCommand,
   ISheetSelectionRenderService,
+  ISheetClipboardService,
+  COPY_TYPE,
   SheetPermissionOpenPanelOperation,
   SheetScrollManagerService,
   SheetSkeletonManagerService,
@@ -204,6 +210,19 @@ export interface SpreadsheetConditionalFormattingSnapshot {
 }
 
 export interface StandaloneSpreadsheetTestDriver {
+  undoShared(): void
+  redoShared(): void
+  stopUndoCapturing(): void
+  moveRows(sheetId: string, index: number, count: number, target: number): void
+  moveColumns(sheetId: string, index: number, count: number, target: number): void
+  hideSheet(sheetId: string): void
+  showSheet(sheetId: string): void
+  setTabColor(sheetId: string, color: string): void
+  getSheetConfig(sheetId: string): { hidden: number; tabColor: string }
+  autoFill(sheetId: string, source: SpreadsheetRangeSnapshot, target: SpreadsheetRangeSnapshot, type?: 'COPY' | 'SERIES' | 'ONLY_FORMAT' | 'NO_FORMAT'): Promise<boolean>
+  moveRange(sourceSheetId: string, source: SpreadsheetRangeSnapshot, targetSheetId: string, target: SpreadsheetRangeSnapshot): Promise<boolean>
+  copyRange(sourceSheetId: string, source: SpreadsheetRangeSnapshot, targetSheetId: string, target: SpreadsheetRangeSnapshot, pasteType?: string, cut?: boolean): Promise<boolean>
+  duplicateSheet(sheetId: string): string
   applyRangeStyle(
     sheetId: string,
     row: number,
@@ -739,9 +758,12 @@ export async function createStandaloneSpreadsheet(
         workbookId: workbookData.id,
       })
       adapter = createUniverYjsAdapter({
+        // Formula changes in an untouched sheet can arrive before the moved
+        // sheet's cells. Reconcile all pending structure before any cell replay.
+        beforeApplyYjsChanges: () => structureAdapter?.reconcileWorkbookStructure(),
         collaborativeWorkbook: options.collaborativeWorkbook,
         imageStorage: options.imageStorage,
-        ignoredValueChangeCommandIds: new Set([ReorderRangeMutation.id]),
+        ignoredValueChangeCommandIds: new Set([ReorderRangeMutation.id, MoveRowsMutation.id, MoveColsMutation.id]),
         remoteApplyGuard,
         univerAPI,
         workbookId: workbookData.id,
@@ -797,6 +819,7 @@ export async function createStandaloneSpreadsheet(
         workbookId: workbookData.id,
       })
       mergeAdapter = createUniverYjsMergeAdapter({
+        remoteApplyGuard,
         collaborativeWorkbook: options.collaborativeWorkbook,
         univerAPI,
         workbookId: workbookData.id,
@@ -916,6 +939,52 @@ export async function createStandaloneSpreadsheet(
   }
 
   const testDriver: StandaloneSpreadsheetTestDriver = {
+    undoShared() { if (!options.readOnly) collaborativeUndoManager?.undo() },
+    redoShared() { if (!options.readOnly) collaborativeUndoManager?.redo() },
+    stopUndoCapturing() { collaborativeUndoManager?.stopCapturing() },
+    moveRows(sheetId, index, count, target) {
+      const sheet = getSheet(sheetId)
+      getWorkbook().setActiveSheet(sheet)
+      sheet.moveRows(sheet.getRange(index, 0, count, sheet.getMaxColumns()), target)
+    },
+    moveColumns(sheetId, index, count, target) {
+      const sheet = getSheet(sheetId)
+      getWorkbook().setActiveSheet(sheet)
+      sheet.moveColumns(sheet.getRange(0, index, sheet.getMaxRows(), count), target)
+    },
+    hideSheet(sheetId) { getSheet(sheetId).hideSheet() },
+    showSheet(sheetId) { getSheet(sheetId).showSheet() },
+    setTabColor(sheetId, color) { getSheet(sheetId).setTabColor(color) },
+    getSheetConfig(sheetId) {
+      const config = getSheet(sheetId).getSheet().getConfig()
+      return { hidden: Number(config.hidden ?? 0), tabColor: config.tabColor ?? '' }
+    },
+    autoFill(sheetId, source, target, type = 'COPY') {
+      const sheet = getSheet(sheetId)
+      const range = (value: SpreadsheetRangeSnapshot) => sheet.getRange(value.startRow, value.startColumn,
+        value.endRow - value.startRow + 1, value.endColumn - value.startColumn + 1)
+      return range(source).autoFill(range(target), AUTO_FILL_APPLY_TYPE[type])
+    },
+    moveRange(sourceSheetId, source, targetSheetId, target) {
+      return univerAPI!.executeCommand(MoveRangeCommand.id, {
+        fromUnitId: workbookData.id, fromSubUnitId: sourceSheetId, fromRange: source,
+        toUnitId: workbookData.id, toSubUnitId: targetSheetId, toRange: target,
+      })
+    },
+    duplicateSheet(sheetId) { return getWorkbook().duplicateSheet(getSheet(sheetId)).getSheetId() },
+    async copyRange(sourceSheetId, source, targetSheetId, target, pasteType = 'default-paste', cut = false) {
+      const service = univer.__getInjector().get(ISheetClipboardService)
+      const copyType = cut ? COPY_TYPE.CUT : COPY_TYPE.COPY
+      const content = service.generateCopyContent(workbookData.id, sourceSheetId, source, { copyType })
+      if (!content) return false
+      service.copyContentCache().set(content.copyId, {
+        unitId: workbookData.id, subUnitId: sourceSheetId, range: content.discreteRange,
+        matrix: content.matrixFragment, copyType,
+      })
+      getWorkbook().setActiveSheet(getSheet(targetSheetId))
+      return service.pasteByCopyId(content.copyId, pasteType,
+        { unitId: workbookData.id, subUnitId: targetSheetId, range: target })
+    },
     applyRangeStyle(sheetId, row, column, rowCount, columnCount) {
       if (!univerAPI) {
         throw new Error('Spreadsheet API is unavailable.')
@@ -1424,10 +1493,12 @@ export async function createStandaloneSpreadsheet(
       threshold,
     ) {
       const cfId = `test-cf-${createUuidV4()}`
-      const result = getSheet(sheetId)
+      const sheet = getSheet(sheetId)
+      getWorkbook().setActiveSheet(sheet)
+      const result = sheet
         .getInject()
         .get(ICommandService)
-        .syncExecuteCommand(AddConditionalRuleMutation.id, {
+        .syncExecuteCommand(AddCfCommand.id, {
           unitId: workbookData.id,
           subUnitId: sheetId,
           rule: {

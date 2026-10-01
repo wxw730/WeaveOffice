@@ -61,7 +61,8 @@
 | `ActiveSheetChanged` | 当前工作表 | Awareness | 已支持 |
 | `SelectionChanged` | 当前选区 | Awareness | 已支持 |
 | `SheetCreated/Deleted/Moved/NameChanged` | 工作表生命周期通知 | 当前使用底层 mutation，事件仅用于业务 UI | mutation 已支持 |
-| `SheetTabColorChanged/SheetHideChanged/GridlineChanged` | 工作表配置通知 | 写入 `sheet.config` | 未支持 |
+| `SheetTabColorChanged/SheetHideChanged` | 工作表颜色与显隐通知 | 捕获底层 mutation，写入 `sheet.config` | 已支持 |
+| `GridlineChanged` | 网格线配置通知 | 共享/本地边界另行确认 | 未支持 |
 | `BeforeSheet*`、`BeforeGridline*` | 可取消的前置钩子 | 未来本地体验和权限提示 | 未支持服务端权限 |
 | `BeforeUndo/Undo/BeforeRedo/Redo` | 本地撤销生命周期 | 协作表格页面统一拦截，只允许当前客户端的 `Y.UndoManager` 执行；无本地历史时不操作 | 已支持 |
 | `WorkbookCreated/Disposed`、`LifeCycleChanged` | 实例生命周期 | 由独立生命周期服务统一初始化、取消和逆序释放，不作为文档内容 | 已支持 |
@@ -80,7 +81,7 @@
 | 公式计算结果和错误值 | formula calculation result | 不持久化 | 已支持 | 已覆盖两端公式计算；继续增加 `#VALUE!` 等回归 |
 | 字体、颜色、边框、对齐、换行 | `SetStyleCommand` 及样式命令 | `cell.s` 内联样式 | 已支持 | 增加真实浏览器视觉回归 |
 | 数字、货币、百分比格式 | `SetNumfmtMutation`、`RemoveNumfmtMutation`、数字格式命令 | `cell.s.n` | 已支持 | 已覆盖格式下拉、百分比、货币、增加/减少小数位的双客户端同步、撤销重做及刷新恢复 |
-| 自动填充、上下左右复制、移动范围 | fill/copy/move/reorder commands | 最终 `sheet.cells` | 部分支持 | 对每种命令验证最终变更范围 |
+| 自动填充、范围拖动、复杂复制 | 原生 fill/copy/move commands 与 clipboard hooks | 最终 `sheet.cells` 与附带原生规则 | 本次专项已支持 | 已验收 COPY/SERIES/ONLY_FORMAT/NO_FORMAT、重叠拖动、跨表复制/剪切、选择性粘贴及保护/只读；具体原生边界见专项验收文档 |
 | 区域和整行排序 | sheets-sort commands / `ReorderRangeMutation` | 一个事务内的最终 `sheet.cells` | 已支持 | 已覆盖升降序、标题行、公式相对引用校正、货币格式、刷新、协同安全撤销重做及离线并发收敛；首版不对 `rowOrder` 做 CRDT move |
 | 共享筛选 | sheets-filter model / filter mutations | `sheet.sharedFilter`：稳定范围锚点及按 columnId 拆分的条件 Map | 已支持 | 已覆盖同步、刷新、撤销重做、远端值重算、结构变化、离线不同列条件合并和手动隐藏隔离；派生隐藏行不持久化；XLSX 支持可表达条件并对降级返回警告 |
 | 个人筛选视图 | sheets-filter sync switch / Univer 本地 FilterModel | 不进入公共 Y.Doc | 已支持（会话级） | 原生开关默认共享；关闭后范围与条件仅在本客户端生效、支持本地撤销重做，重新共享或刷新时恢复最新共享状态；跨刷新/跨设备持久化仍预留 |
@@ -88,13 +89,13 @@
 | 数据验证（数字、整数、文本长度、日期、复选框、固定单选/多选） | data-validation model / add-update-remove mutations | `sheet.dataValidations`：rule uid 与稳定行列 ID 范围 | 已支持 | Schema v11；使用原生面板和控件，规则与值分离同步；插入删除行列后稳定重定位。XLSX 标准规则可映射，复选框与多选按保留值优先降级并警告 |
 | 条件格式（值/文本/日期/重复值/公式高亮、色阶、数据条、图标集） | conditional-formatting rule model / add-set-delete-move mutations | `sheet.conditionalFormats`：cfId、优先级、原生规则配置与稳定行列 ID 范围 | 已支持 | Schema v12；只同步规则，不逐格同步派生样式；插入删除行列后稳定重定位，规则优先级随文档协同。手动版本快照完整保留；XLSX 导入导出映射待后续专项实现 |
 | 插入、删除行列 | `InsertRowMutation`、`RemoveRowMutation`、`InsertColMutation`、`RemoveColMutation` | `rowOrder`、`columnOrder` | 已支持 | 已覆盖双客户端离线同位置行列插入、删除、重连收敛及公式引用浏览器回归 |
-| 移动行列 | `MoveRowsMutation`、`MoveColsMutation` | 稳定 ID 顺序 | 未支持 | 设计无重复的 CRDT move 语义 |
+| 移动行列 | `MoveRowsMutation`、`MoveColsMutation` | Schema v13 稳定 ID 成员及 `rowPositions/columnPositions` | 已支持 | 同 ID 并发移动不重复；已覆盖不同维度并发、插入/删除组合、同表/跨表公式、元数据、撤销和刷新 |
 | 行高、列宽 | row-height / row-auto-height / col-width mutations | `rows`、`columns` | 已支持 | `h + ia=0` 保存固定行高，`ah + ia` 保存文字换行、富文本和单元格图片产生的自动行高；已覆盖自动换行双客户端同步与刷新恢复，以及鼠标缩放列宽不改变固定行高的回归；继续增加自动列宽回归 |
 | 隐藏、取消隐藏行列 | hidden / visible mutations | `rows[rowId].hd`、`columns[columnId].hd` | 已支持 | 已覆盖隐藏、显示及结构变化后的双客户端浏览器回归 |
 | 合并、取消合并 | merge mutations | `sheet.merges` | 已支持 | 已覆盖结构变化后的合并、取消合并双客户端浏览器回归；继续增加并发交叉合并策略测试 |
 | 新增、删除、重命名、排序工作表 | sheet mutations | `sheets`、`sheetOrder`、`sheet.meta` | 已支持 | 已覆盖双客户端新增、删除、重命名、排序、独立当前表焦点及刷新恢复浏览器回归 |
-| 工作表复制 | `CopySheetCommand` | 新工作表及稀疏内容 | 部分支持 | 大工作表分块复制回归 |
-| 工作表隐藏、Tab 颜色 | hide/tab-color mutations | `sheet.config` / `sheet.meta` | 未支持 | 与冻结配置适配器一起实现 |
+| 工作表复制 | `CopySheetCommand` | 新工作表及稀疏内容/附带规则 | 本次专项已支持 | 已验证图片、合并、批注、筛选、验证、条件格式和公式；超大整工作簿复制容量另验 |
+| 工作表隐藏、Tab 颜色 | hide/tab-color mutations | `sheet.config` | 已支持 | 并发隐藏保证可见表，先显示再隐藏回放；配置撤销重做、刷新及 XLSX 映射已验证 |
 | 冻结、取消冻结行列 | `SetFrozenMutation` | `sheet.freeze` 稳定行列 ID 锚点 | 已支持 | 已覆盖结构变化、取消冻结和刷新恢复的双客户端浏览器回归 |
 | 网格线、默认样式、RTL、表头尺寸 | worksheet config mutations | `sheet.config` | 未支持 | 明确共享配置与本地视图边界 |
 | 工作簿名称 | `SetWorkbookNameMutation` | `workbookMeta` | 未支持 | 接入文档业务层后实现 |
@@ -123,7 +124,7 @@
 |---|---|
 | `UniverYjsAdapter` | 单元格值、公式、清空、批量范围和内联样式；原生替换命令产生的最终单元格结果也复用该链路，不为查找面板新增共享状态 |
 | `UniverYjsDimensionAdapter` | 固定行高、内容/图片自动撑高状态和列宽 |
-| `UniverYjsStructureAdapter` | 插入和删除行列 |
+| `UniverYjsStructureAdapter` | 插入、删除和移动行列；结构先于单元格回放，移动公式引用校正 |
 | `UniverYjsSortAdapter` | 捕获成功的范围排序、校正随行移动的相对公式，并将最终单元格状态作为一个 Yjs 事务提交 |
 | `UniverYjsFilterAdapter` | 同步共享筛选范围和列条件；个人模式阻断双向 Yjs 筛选回放；切回共享时恢复最新公共状态；触发远端值变化后的本地重算，并保持手动隐藏独立 |
 | `UniverYjsNoteAdapter` | 捕获 Univer 原生批注增删改，按稳定行列 ID 同步正文、尺寸与作者时间；结构变化后重定位，并保持弹层显示状态仅在本地 |
@@ -133,7 +134,7 @@
 | `UniverYjsVisibilityAdapter` | 隐藏和取消隐藏行列 |
 | `UniverYjsFreezeAdapter` | 冻结和取消冻结行列；结构变化后按稳定 ID 还原坐标 |
 | `UniverYjsMergeAdapter` | 合并和取消合并 |
-| `UniverYjsWorksheetAdapter` | 工作表新增、删除、重命名和顺序 |
+| `UniverYjsWorksheetAdapter` | 工作表新增、删除、重命名、顺序、显隐与标签颜色 |
 | `UniverYjsUndoRedoAdapter` | 将协同操作的撤销重做路由到当前客户端的 Yjs 历史；个人筛选模式保留 Univer 本地撤销重做，并隔离两种历史栈 |
 | `UniverAwarenessAdapter` | 当前工作表、选区和远端选区显示；结构变化后裁剪越界的过期远端选区 |
 | `WebsocketCollaborationSession` | 自动重连、可控断开与重连、离线 `Y.Doc` 修改补同步和会话销毁 |
@@ -143,8 +144,8 @@
 
 1. P0：服务端文档持久化设计与实现；本地协作 MVP 的持续批量写入、循环写入检测、工作表生命周期、合并、冻结、隐藏、尺寸、Canvas 鼠标、键盘、公式错误值及行列离线并发均已覆盖。
 2. P0：补充持久化后的服务重启、文档恢复与数据损坏保护测试。
-3. P1：排序、共享/个人筛选、单元格批注、数据验证、条件格式和原生查找替换已完成，继续补齐移动行列及工作表共享配置。
-4. P1：移动行列、工作表隐藏/Tab 颜色、网格线和其他共享配置。
+3. P1：排序、共享/个人筛选、批注、验证、条件格式、查找替换及移动行列、显隐/Tab 颜色已接入；填充/范围拖动/复制完成本次专项。
+4. P1：网格线和其他共享配置继续按用户选择开发；本次记录见 [协同补齐专项验收](./collaboration-completion-acceptance.md)。
 5. P1：定义名称、范围元数据和大工作表复制。
 6. P2：保护与权限；必须和服务端鉴权一起实施。
 7. Local/Awareness：滚动和缩放保持本地，编辑单元格状态后续进入 Awareness。

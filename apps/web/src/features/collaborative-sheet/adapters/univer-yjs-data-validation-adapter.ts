@@ -22,6 +22,7 @@ import type {
 import type { UniverYjsRemoteApplyGuard } from './univer-yjs-remote-apply-guard'
 
 interface SheetDataValidationObservers {
+  disposeMoves: () => void
   columnOrderHandler: (event: Y.YArrayEvent<string>, transaction: Y.Transaction) => void
   rulesHandler: (
     event: Y.YMapEvent<CollaborativeSpreadsheetDataValidationRule>,
@@ -170,7 +171,6 @@ export class UniverYjsDataValidationAdapter {
     if (
       this.disposed ||
       change.unitId !== this.options.workbookId ||
-      change.source === 'patched' ||
       this.options.remoteApplyGuard.isApplying
     ) {
       return
@@ -203,6 +203,7 @@ export class UniverYjsDataValidationAdapter {
     sheet.rowOrder.observe(rowOrderHandler)
     sheet.columnOrder.observe(columnOrderHandler)
     this.sheetObservers.set(sheetId, {
+      disposeMoves: sheet.observeDimensionMoves(transaction => schedule(undefined, transaction)),
       sheet,
       rulesHandler,
       rowOrderHandler,
@@ -215,6 +216,7 @@ export class UniverYjsDataValidationAdapter {
     const observers = this.sheetObservers.get(sheetId)
     if (!observers) return
     observers.sheet.dataValidations.unobserve(observers.rulesHandler)
+    observers.disposeMoves()
     observers.sheet.rowOrder.unobserve(observers.rowOrderHandler)
     observers.sheet.columnOrder.unobserve(observers.columnOrderHandler)
     this.sheetObservers.delete(sheetId)

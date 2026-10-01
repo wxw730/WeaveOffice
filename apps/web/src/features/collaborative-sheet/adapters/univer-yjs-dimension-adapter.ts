@@ -421,7 +421,7 @@ export class UniverYjsDimensionAdapter {
   ): void {
     const changes: RowDimensionChange[] = []
     const rowIndexes = new Map(
-      sheet.rowOrder.toArray().map((rowId, index) => [rowId, index]),
+      sheet.getRowIds().map((rowId, index) => [rowId, index]),
     )
 
     for (const key of event.keysChanged) {
@@ -527,8 +527,7 @@ export class UniverYjsDimensionAdapter {
   ): void {
     const changes = new Map<number, number>()
     const columnIndexes = new Map(
-      sheet.columnOrder
-        .toArray()
+      sheet.getColumnIds()
         .map((columnId, index) => [columnId, index]),
     )
 

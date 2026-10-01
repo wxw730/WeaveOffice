@@ -1,6 +1,7 @@
 import * as Y from 'yjs'
 
 import { SHARED_SPREADSHEET_FILTER_SCOPE } from './spreadsheet-filter.js'
+import { initializeSpreadsheetDimensionPositions } from './spreadsheet-dimension-order.js'
 
 const SHEET_CONFIG_KEY = 'config'
 const SHEET_FREEZE_KEY = 'freeze'
@@ -65,6 +66,8 @@ export function initializeCurrentSpreadsheetSheetAdditiveStructures(
   root.set(SHEET_DATA_VALIDATIONS_KEY, dataValidations)
   root.set(SHEET_CONDITIONAL_FORMATS_KEY, conditionalFormats)
   root.set(SHEET_SHARED_FILTER_KEY, sharedFilter)
+  root.set('rowPositions', new Y.Map<string>())
+  root.set('columnPositions', new Y.Map<string>())
   return {
     conditionalFormats,
     dataValidations,
@@ -94,6 +97,8 @@ export function ensureCurrentSpreadsheetSheetAdditiveStructures(
   ensureMap(root, SHEET_PERMISSION_RULES_KEY)
   ensureMap(root, SHEET_DATA_VALIDATIONS_KEY)
   ensureMap(root, SHEET_CONDITIONAL_FORMATS_KEY)
+  initializeSpreadsheetDimensionPositions(root, 'row')
+  initializeSpreadsheetDimensionPositions(root, 'column')
 
   const currentSharedFilter = root.get(SHEET_SHARED_FILTER_KEY)
   const sharedFilter: Y.Map<unknown> =
