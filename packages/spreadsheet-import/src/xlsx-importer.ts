@@ -697,8 +697,12 @@ function createCellDocument(
 ): IDocumentData {
   const paragraphs = Array.from(content.matchAll(/\r/gu), (match) => ({
     startIndex: match.index,
+    paragraphId: randomUUID(),
   }))
-  paragraphs.push({ startIndex: content.length })
+  paragraphs.push({
+    startIndex: content.length,
+    paragraphId: randomUUID(),
+  })
 
   return {
     id: 'd',
@@ -706,7 +710,9 @@ function createCellDocument(
       dataStream: `${content}\r\n`,
       textRuns,
       paragraphs,
-      sectionBreaks: [{ startIndex: content.length + 1 }],
+      sectionBreaks: [
+        { startIndex: content.length + 1, sectionId: randomUUID() },
+      ],
     },
     documentStyle: {},
     drawings: {},
@@ -744,9 +750,9 @@ function createRichTextCellDocument(
 }
 
 /**
- * Univer 0.25.1 removes CR/LF characters when a plain string cell enters edit
- * mode. Represent imported hard line breaks with Univer's native rich-text
- * document model so display and edit mode share the same paragraph structure.
+ * Plain string editing may normalize imported CR/LF characters. Represent hard
+ * line breaks with Univer's native rich-text document model so display and edit
+ * mode share the same paragraph structure.
  */
 function createMultilineCellDocument(
   value: string,

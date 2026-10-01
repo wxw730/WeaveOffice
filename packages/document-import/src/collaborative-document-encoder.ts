@@ -4,6 +4,8 @@ import type {
   IDocDrawingBase,
   IDocumentBody,
   IDocumentData,
+  IFooterData,
+  IHeaderData,
   ITable,
   ITableCell,
   ITableColumn,
@@ -17,6 +19,9 @@ import {
   DOCUMENT_DRAWING_FIELD_PREFIX,
   DOCUMENT_DRAWING_ORDER_KEY,
   DOCUMENT_DRAWINGS_KEY,
+  DOCUMENT_FOOTERS_KEY,
+  DOCUMENT_HEADERS_KEY,
+  DOCUMENT_HEADER_FOOTER_DRAWING_ORDER_KEY,
   DOCUMENT_INLINE_RUN_ATTRIBUTE,
   DOCUMENT_KIND_KEY,
   DOCUMENT_LISTS_KEY,
@@ -25,6 +30,8 @@ import {
   DOCUMENT_PROPERTIES_KEY,
   DOCUMENT_SCHEMA_VERSION_KEY,
   DOCUMENT_SECTION_BREAK_ATTRIBUTE,
+  DOCUMENT_SEGMENT_CONTENT_KEY,
+  DOCUMENT_SEGMENT_DATA_KEY,
   DOCUMENT_TABLE_ATTRIBUTE,
   DOCUMENT_TABLES_KEY,
 } from '@weaveoffice/shared'
@@ -37,6 +44,8 @@ interface CharacterAttributes {
   table?: string
   customBlock?: string
 }
+
+type DocumentReferenceSegment = IHeaderData | IFooterData
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -209,6 +218,27 @@ function setDrawings(
   }
 }
 
+function setReferenceSegments(
+  target: Y.Map<Y.Map<unknown>>,
+  values: Record<string, DocumentReferenceSegment>,
+): void {
+  for (const [segmentId, segment] of Object.entries(values)) {
+    const entity = new Y.Map<unknown>()
+    const content = new Y.Text()
+    insertFormattedContent(
+      content,
+      segment.body ?? { dataStream: '\r\n' },
+    )
+    entity.set(DOCUMENT_SEGMENT_CONTENT_KEY, content)
+    const { body: _body, ...segmentData } = segment
+    entity.set(
+      DOCUMENT_SEGMENT_DATA_KEY,
+      JSON.stringify(normalizeJsonValue(segmentData)),
+    )
+    target.set(segmentId, entity)
+  }
+}
+
 export function encodeInitialDocumentUpdate(
   documentData: IDocumentData,
 ): Uint8Array {
@@ -219,6 +249,8 @@ export function encodeInitialDocumentUpdate(
   const tables = document.getMap<Y.Map<unknown>>(DOCUMENT_TABLES_KEY)
   const drawings = document.getMap<Y.Map<unknown>>(DOCUMENT_DRAWINGS_KEY)
   const drawingOrder = document.getArray<string>(DOCUMENT_DRAWING_ORDER_KEY)
+  const headers = document.getMap<Y.Map<unknown>>(DOCUMENT_HEADERS_KEY)
+  const footers = document.getMap<Y.Map<unknown>>(DOCUMENT_FOOTERS_KEY)
   const body = documentData.body ?? { dataStream: '\r\n' }
 
   document.transact(() => {
@@ -236,6 +268,12 @@ export function encodeInitialDocumentUpdate(
       DOCUMENT_DOCUMENT_STYLE_KEY,
       JSON.stringify(normalizeJsonValue(documentData.documentStyle)),
     )
+    properties.set(
+      DOCUMENT_HEADER_FOOTER_DRAWING_ORDER_KEY,
+      JSON.stringify(
+        normalizeJsonValue(documentData.headerFooterDrawingsOrder ?? []),
+      ),
+    )
     for (const [tableId, table] of Object.entries(
       documentData.tableSource ?? {},
     )) {
@@ -245,6 +283,8 @@ export function encodeInitialDocumentUpdate(
     drawingOrder.push(
       (documentData.drawingsOrder ?? []).filter((id) => drawings.has(id)),
     )
+    setReferenceSegments(headers, documentData.headers ?? {})
+    setReferenceSegments(footers, documentData.footers ?? {})
   }, 'initialize-imported-collaborative-document')
 
   const update = Y.encodeStateAsUpdate(document)

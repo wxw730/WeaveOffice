@@ -1,4 +1,5 @@
 import type {
+  DocumentFlavor,
   ICustomTable,
   IDocumentData,
   IDisposable,
@@ -23,19 +24,24 @@ import {
   TextX,
 } from '@univerjs/core'
 import { FUniver } from '@univerjs/core/facade'
-import { RichTextEditingMutation, UniverDocsPlugin } from '@univerjs/docs'
+import {
+  DocSkeletonManagerService,
+  RichTextEditingMutation,
+  UniverDocsPlugin,
+} from '@univerjs/docs'
 import {
   type IDocDrawing,
   IDocDrawingService,
   UniverDocsDrawingPlugin,
 } from '@univerjs/docs-drawing'
 import { UniverDocsDrawingUIPlugin } from '@univerjs/docs-drawing-ui'
+import { UniverDocsFindReplacePlugin } from '@univerjs/docs-find-replace'
 import {
   CreateDocTableCommand,
+  DocsUIMenuSchema,
   IDocClipboardService,
   DocTableInsertColumnRightCommand,
   DocTableInsertRowBellowCommand,
-  HorizontalLineCommand,
   ListOperationCommand,
   SetInlineFormatBoldCommand,
   AlignOperationCommand,
@@ -53,17 +59,22 @@ import {
   IRenderManagerService,
   UniverRenderEnginePlugin,
 } from '@univerjs/engine-render'
-import { UniverUIPlugin } from '@univerjs/ui'
+import { UniverFindReplacePlugin } from '@univerjs/find-replace'
+import {
+  IMenuManagerService,
+  RibbonInsertGroup,
+  RibbonStartGroup,
+  type MenuSchemaType,
+  UniverUIPlugin,
+} from '@univerjs/ui'
 import * as Y from 'yjs'
 
 import DesignZhCN from '@univerjs/design/locale/zh-CN'
 import DocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN'
 import DocsDrawingUIZhCN from '@univerjs/docs-drawing-ui/locale/zh-CN'
 import DrawingUIZhCN from '@univerjs/drawing-ui/locale/zh-CN'
+import FindReplaceZhCN from '@univerjs/find-replace/locale/zh-CN'
 import UIZhCN from '@univerjs/ui/locale/zh-CN'
-
-import '@univerjs/docs-ui/facade'
-import '@univerjs/ui/facade'
 
 import { createUuidV4 } from '../../../lib/random-uuid.js'
 import { createUniverYjsDocumentAdapter } from '../adapters'
@@ -71,12 +82,43 @@ import type { LocalCollaborativeDocument } from '../collaboration'
 import {
   createDocumentImageIoOverride,
   DOCUMENT_IMAGE_MAX_BYTES,
-  materializeDocumentImageDrawings,
-  normalizeDocumentImageDrawings,
+  materializeDocumentImageDocument,
+  normalizeDocumentImageDocument,
   type DocumentImageIoService,
   type DocumentImageStorageContext,
 } from '../../documents'
 import { registerDocumentImagePasteUpload } from './register-document-image-paste'
+
+import '@univerjs/docs-ui/facade'
+import '@univerjs/ui/facade'
+
+const DOCUMENT_FLAVOR_TRADITIONAL = 1 as DocumentFlavor
+const OPEN_HEADER_FOOTER_PANEL_COMMAND_ID =
+  'doc.command.open-header-footer-panel'
+
+function registerHeaderFooterInsertMenu(univer: Univer): void {
+  const startLayoutMenu = (
+    DocsUIMenuSchema as Record<string, Record<string, MenuSchemaType>>
+  )[RibbonStartGroup.LAYOUT]
+  const headerFooterMenu =
+    startLayoutMenu?.[OPEN_HEADER_FOOTER_PANEL_COMMAND_ID]
+  if (!headerFooterMenu) return
+
+  univer.__getInjector().get(IMenuManagerService).mergeMenu({
+    [RibbonInsertGroup.MEDIA]: {
+      [OPEN_HEADER_FOOTER_PANEL_COMMAND_ID]: {
+        ...headerFooterMenu,
+        order: 3,
+        gridLayout: {
+          row: 1,
+          column: 4,
+          rowSpan: 2,
+          showLabel: true,
+        },
+      },
+    },
+  })
+}
 
 export interface StandaloneDocumentOptions {
   collaborativeDocument: LocalCollaborativeDocument
@@ -103,6 +145,11 @@ export interface StandaloneDocumentTestDriver {
   insertTableColumnRight(offset: number): Promise<boolean>
   insertTableRowBelow(offset: number): Promise<boolean>
   insertText(offset: number, text: string): Promise<boolean>
+  insertSegmentText(
+    segmentId: string,
+    offset: number,
+    text: string,
+  ): Promise<boolean>
   getDataStream(): string
   getLists(): IDocumentData['lists']
   getParagraphs(): IParagraph[]
@@ -111,6 +158,11 @@ export interface StandaloneDocumentTestDriver {
   getTableSource(): NonNullable<IDocumentData['tableSource']>
   getCustomBlocks(): NonNullable<IDocumentData['body']>['customBlocks']
   getDrawings(): NonNullable<IDocumentData['drawings']>
+  ensureHeader(): string
+  ensureFooter(): string
+  getSegmentDataStream(segmentId: string): string
+  getRenderedSegmentDataStream(segmentId: string): string
+  getLaidOutSegmentText(segmentId: string): string
   isImageRegistered(drawingId: string): boolean
   isImageRendered(drawingId: string): boolean
   insertImage(
@@ -129,10 +181,6 @@ export interface StandaloneDocumentSession {
   dispose(): void
 }
 
-const unsupportedRichTextMenu = {
-  [HorizontalLineCommand.id]: { hidden: true },
-}
-
 export async function createStandaloneDocument(
   container: HTMLElement,
   documentData: IDocumentData,
@@ -140,14 +188,17 @@ export async function createStandaloneDocument(
 ): Promise<StandaloneDocumentSession> {
   options.signal?.throwIfAborted()
 
+  const imageDocumentData: IDocumentData = options.imageStorage
+    ? materializeDocumentImageDocument(documentData, options.imageStorage)
+    : normalizeDocumentImageDocument(documentData)
   const editorDocumentData: IDocumentData = {
-    ...documentData,
-    drawings: options.imageStorage
-      ? materializeDocumentImageDrawings(
-          documentData.drawings,
-          options.imageStorage,
-        )
-      : normalizeDocumentImageDrawings(documentData.drawings),
+    ...imageDocumentData,
+    documentStyle: {
+      ...imageDocumentData.documentStyle,
+      documentFlavor:
+        imageDocumentData.documentStyle?.documentFlavor ??
+        DOCUMENT_FLAVOR_TRADITIONAL,
+    },
   }
 
   const univer = new Univer({
@@ -159,6 +210,7 @@ export async function createStandaloneDocument(
         DocsUIZhCN,
         DocsDrawingUIZhCN,
         DrawingUIZhCN,
+        FindReplaceZhCN,
       ),
     },
   })
@@ -193,15 +245,18 @@ export async function createStandaloneDocument(
     univer.registerPlugin(UniverDocsDrawingPlugin)
     univer.registerPlugin(UniverDocsUIPlugin, {
       footer: true,
-      menu: unsupportedRichTextMenu,
+      toc: true,
     })
     univer.registerPlugin(UniverDocsDrawingUIPlugin)
+    univer.registerPlugin(UniverFindReplacePlugin)
+    univer.registerPlugin(UniverDocsFindReplacePlugin)
 
     univerAPI = FUniver.newAPI(univer)
-    univerAPI.createUniverDoc({
+    univerAPI.createDocument({
       ...editorDocumentData,
       disabled: options.readOnly,
     })
+    registerHeaderFooterInsertMenu(univer)
 
     if (documentImageIoService) {
       documentImagePasteHook = registerDocumentImagePasteUpload(
@@ -217,8 +272,8 @@ export async function createStandaloneDocument(
       .__getInjector()
       .get(IDocDrawingService)
     const initialSnapshot = univerAPI
-      .getUniverDoc(documentData.id)
-      ?.getSnapshot()
+      .getDocument(documentData.id)
+      ?.save()
     const initialDrawings = structuredClone(
       initialSnapshot?.drawings ?? {},
     ) as Record<string, IDocDrawing>
@@ -258,6 +313,8 @@ export async function createStandaloneDocument(
         options.collaborativeDocument.tables,
         options.collaborativeDocument.drawings,
         options.collaborativeDocument.drawingOrder,
+        options.collaborativeDocument.headers,
+        options.collaborativeDocument.footers,
       ],
       {
         trackedOrigins: new Set([adapter.getTransactionOrigin()]),
@@ -280,14 +337,19 @@ export async function createStandaloneDocument(
   }
 
   const getDocument = () => {
-    const document = univerAPI?.getUniverDoc(documentData.id)
+    const document = univerAPI?.getDocument(documentData.id)
     if (!document) throw new Error('无法读取当前在线文档。')
     return document
   }
   const testDriver: StandaloneDocumentTestDriver = {
     appendText(text) {
       if (options.readOnly) return Promise.resolve(false)
-      return getDocument().appendText(text)
+      const document = getDocument()
+      const insertionOffset = Math.max(
+        0,
+        document.getBody().dataStream.length - 2,
+      )
+      return Promise.resolve(document.insertText(insertionOffset, text))
     },
     applyBold(startOffset, endOffset) {
       if (options.readOnly || !univerAPI) return Promise.resolve(false)
@@ -353,38 +415,98 @@ export async function createStandaloneDocument(
     },
     insertText(offset, text) {
       if (options.readOnly) return Promise.resolve(false)
-      return getDocument().insertText(text, {
-        startOffset: offset,
-        endOffset: offset,
-      })
+      return Promise.resolve(getDocument().insertText(offset, text))
+    },
+    insertSegmentText(segmentId, offset, text) {
+      if (options.readOnly) return Promise.resolve(false)
+      return Promise.resolve(
+        getDocument().insertText(offset, text, segmentId),
+      )
     },
     getDataStream() {
-      return getDocument().getSnapshot().body?.dataStream ?? ''
+      return getDocument().save().body?.dataStream ?? ''
     },
     getLists() {
-      return structuredClone(getDocument().getSnapshot().lists ?? {})
+      return structuredClone(getDocument().save().lists ?? {})
     },
     getParagraphs() {
       return structuredClone(
-        getDocument().getSnapshot().body?.paragraphs ?? [],
+        getDocument().save().body?.paragraphs ?? [],
       )
     },
     getTextRuns() {
-      return structuredClone(getDocument().getSnapshot().body?.textRuns ?? [])
+      return structuredClone(getDocument().save().body?.textRuns ?? [])
     },
     getTableAnchors() {
-      return structuredClone(getDocument().getSnapshot().body?.tables ?? [])
+      return structuredClone(getDocument().save().body?.tables ?? [])
     },
     getTableSource() {
-      return structuredClone(getDocument().getSnapshot().tableSource ?? {})
+      return structuredClone(getDocument().save().tableSource ?? {})
     },
     getCustomBlocks() {
       return structuredClone(
-        getDocument().getSnapshot().body?.customBlocks ?? [],
+        getDocument().save().body?.customBlocks ?? [],
       )
     },
     getDrawings() {
-      return structuredClone(getDocument().getSnapshot().drawings ?? {})
+      return structuredClone(getDocument().save().drawings ?? {})
+    },
+    ensureHeader() {
+      if (options.readOnly) return ''
+      return (
+        getDocument().getSection(0)?.ensureHeader() ??
+        getDocument().ensurePageHeader()
+      )
+    },
+    ensureFooter() {
+      if (options.readOnly) return ''
+      return (
+        getDocument().getSection(0)?.ensureFooter() ??
+        getDocument().ensurePageFooter()
+      )
+    },
+    getSegmentDataStream(segmentId) {
+      const snapshot = getDocument().save()
+      return (
+        snapshot.headers?.[segmentId]?.body.dataStream ??
+        snapshot.footers?.[segmentId]?.body.dataStream ??
+        ''
+      )
+    },
+    getRenderedSegmentDataStream(segmentId) {
+      const render = univer
+        .__getInjector()
+        .get(IRenderManagerService)
+        .getRenderUnitById(documentData.id)
+      return (
+        render
+          ?.with(DocSkeletonManagerService)
+          .getViewModel()
+          .getSelfOrHeaderFooterViewModel(segmentId)
+          ?.getBody()?.dataStream ?? ''
+      )
+    },
+    getLaidOutSegmentText(segmentId) {
+      const render = univer
+        .__getInjector()
+        .get(IRenderManagerService)
+        .getRenderUnitById(documentData.id)
+      const skeletonData = render
+        ?.with(DocSkeletonManagerService)
+        .getSkeleton()
+        ?.getSkeletonData()
+      const segmentPages =
+        skeletonData?.skeHeaders.get(segmentId) ??
+        skeletonData?.skeFooters.get(segmentId)
+      const page = segmentPages?.values().next().value
+      if (!page) return ''
+      return page.sections
+        .flatMap((section) => section.columns)
+        .flatMap((column) => column.lines)
+        .flatMap((line) => line.divides)
+        .flatMap((divide) => divide.glyphGroup)
+        .map((glyph) => glyph.content)
+        .join('')
     },
     isImageRegistered(drawingId) {
       return Boolean(
@@ -398,7 +520,7 @@ export async function createStandaloneDocument(
       const render = univer
         .__getInjector()
         .get(IRenderManagerService)
-        .getRenderById(documentData.id)
+        .getRenderUnitById(documentData.id)
       return Boolean(
         render?.scene.getObject(
           getDrawingShapeKeyByDrawingSearch({
@@ -412,7 +534,7 @@ export async function createStandaloneDocument(
     async insertImage(offset, source, width, height) {
       if (options.readOnly || !univerAPI) return ''
       const drawingId = createUuidV4()
-      const snapshot = getDocument().getSnapshot()
+      const snapshot = getDocument().save()
       const drawing = {
         drawingId,
         title: '',
@@ -475,7 +597,7 @@ export async function createStandaloneDocument(
     },
     async resizeImage(drawingId, width, height) {
       if (options.readOnly || !drawingManagerService) return false
-      const drawing = getDocument().getSnapshot().drawings?.[drawingId]
+      const drawing = getDocument().save().drawings?.[drawingId]
       if (!drawing) return false
       const resizedDrawing = {
         ...structuredClone(drawing),

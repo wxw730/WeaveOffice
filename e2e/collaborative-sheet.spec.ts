@@ -447,6 +447,16 @@ async function getCellStyleData(
   )
 }
 
+async function getCellNumberFormat(
+  page: Page,
+  sheetId: string,
+  row: number,
+  column: number,
+): Promise<string | undefined> {
+  const style = await getCellStyleData(page, sheetId, row, column)
+  return style?.n?.pattern
+}
+
 async function getCollaborationStorageMetrics(
   page: Page,
   sheetId: string,
@@ -1089,6 +1099,104 @@ test('two clients synchronize mouse and keyboard edits, formula errors, and loca
       .toContain('3,025.00')
     await expect.poll(() => getSheetIds(secondPage)).toContain(insertedSheetId)
     expect(await getActiveSheetId(secondPage)).toBe(INITIAL_SHEET_ID)
+  } finally {
+    await firstContext.close()
+    await secondContext.close()
+  }
+})
+
+test('native number-format toolbar actions synchronize and survive refresh', async ({
+  browser,
+}) => {
+  const roomId = `number-format-${Date.now()}-${randomUUID()}`
+  const documentPath = `/collaborative-sheet/${roomId}`
+  const firstContext = await browser.newContext()
+  const secondContext = await browser.newContext()
+  const firstPage = await firstContext.newPage()
+  const secondPage = await secondContext.newPage()
+
+  try {
+    await firstPage.goto(documentPath)
+    await waitForSpreadsheet(firstPage)
+    await secondPage.goto(documentPath)
+    await waitForSpreadsheet(secondPage)
+
+    await setCellValue(firstPage, INITIAL_SHEET_ID, 1, 1, 0.125)
+    await expect
+      .poll(() => getCellDisplayValue(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toContain('0.13')
+
+    await firstPage.mouse.click(
+      DEMO_GRID_LEFT + DEMO_COLUMN_WIDTHS[0] + DEMO_COLUMN_WIDTHS[1] / 2,
+      DEMO_GRID_TOP + DEMO_ROW_HEIGHTS[0] + DEMO_ROW_HEIGHTS[1] / 2,
+    )
+
+    await firstPage.getByRole('button', { name: '百分比' }).click()
+    await expect
+      .poll(() => getCellNumberFormat(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toBe('0%')
+
+    await firstPage.getByRole('button', { name: '增加小数位' }).click()
+    await expect
+      .poll(() => getCellNumberFormat(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toBe('0.0%')
+
+    await firstPage.getByRole('button', { name: '减少小数位' }).click()
+    await expect
+      .poll(() => getCellNumberFormat(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toBe('0%')
+
+    await firstPage.getByRole('button', { name: '货币' }).click()
+    await expect
+      .poll(() => getCellNumberFormat(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toContain('¥')
+
+    await firstPage
+      .locator('[data-u-command="sheet.operation.open.numfmt.panel"]')
+      .first()
+      .click()
+    await firstPage.getByText('数值', { exact: true }).click()
+    await expect
+      .poll(() => getCellNumberFormat(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toBe('0')
+
+    await firstPage.keyboard.press('ControlOrMeta+z')
+    await expect
+      .poll(() => getCellNumberFormat(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toContain('¥')
+
+    await firstPage.keyboard.press('ControlOrMeta+y')
+    await expect
+      .poll(() => getCellNumberFormat(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toBe('0')
+
+    await firstPage
+      .locator('[data-u-command="sheet.operation.open.numfmt.panel"]')
+      .first()
+      .click()
+    await firstPage.getByText('常规', { exact: true }).click()
+    await expect
+      .poll(() => getCellNumberFormat(firstPage, INITIAL_SHEET_ID, 1, 1))
+      .toBeUndefined()
+    await expect
+      .poll(() => getCellNumberFormat(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toBeUndefined()
+
+    await firstPage.keyboard.press('ControlOrMeta+z')
+    await expect
+      .poll(() => getCellNumberFormat(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toBe('0')
+
+    await firstPage.keyboard.press('ControlOrMeta+y')
+    await expect
+      .poll(() => getCellNumberFormat(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toBeUndefined()
+
+    await secondPage.reload()
+    await waitForSpreadsheet(secondPage)
+    await expect
+      .poll(() => getCellNumberFormat(secondPage, INITIAL_SHEET_ID, 1, 1))
+      .toBeUndefined()
   } finally {
     await firstContext.close()
     await secondContext.close()

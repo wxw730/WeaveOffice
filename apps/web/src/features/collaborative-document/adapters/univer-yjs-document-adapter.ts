@@ -3,6 +3,8 @@ import type {
   IDrawingParam,
   IDisposable,
   IDocumentData,
+  IFooterData,
+  IHeaderData,
   JSONXActions,
 } from '@univerjs/core'
 import { JSONX, TextX } from '@univerjs/core'
@@ -16,11 +18,11 @@ import type * as Y from 'yjs'
 
 import type { LocalCollaborativeDocument } from '../collaboration/local-collaborative-document'
 import {
-  materializeDocumentImageDrawings,
-  normalizeDocumentImageDrawings,
-  persistDocumentImageDrawings,
+  materializeDocumentImageDocument,
+  normalizeDocumentImageDocument,
+  persistDocumentImageDocument,
   type DocumentImageStorageContext,
-} from '../../documents'
+} from '../../documents/document-image-model'
 
 function createDocumentBodyFragment(
   body: IDocumentBody,
@@ -119,6 +121,26 @@ function valuesEqual(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
+type DocumentReferenceSegment = IHeaderData | IFooterData
+type DocumentReferenceSegmentKind = 'headers' | 'footers'
+
+const DOCUMENT_BODY_METADATA_KEYS = [
+  'renderedPageBreaks',
+  'textRuns',
+  'paragraphs',
+  'sectionBreaks',
+  'customBlocks',
+  'docxRawCustomBlocks',
+  'docxRawBlocks',
+  'docxExportExcludedRanges',
+  'tables',
+  'columnGroups',
+  'blockRanges',
+  'customRanges',
+  'customDecorations',
+  'payloads',
+] as const satisfies ReadonlyArray<Exclude<keyof IDocumentBody, 'dataStream'>>
+
 export interface UniverYjsDocumentAdapterOptions {
   collaborativeDocument: LocalCollaborativeDocument
   documentId: string
@@ -150,6 +172,14 @@ export class UniverYjsDocumentAdapter {
     event: Y.YArrayEvent<string>,
     transaction: Y.Transaction,
   ) => void
+  private readonly headersObserver: (
+    events: Y.YEvent<Y.AbstractType<unknown>>[],
+    transaction: Y.Transaction,
+  ) => void
+  private readonly footersObserver: (
+    events: Y.YEvent<Y.AbstractType<unknown>>[],
+    transaction: Y.Transaction,
+  ) => void
   private applyingRemoteChanges = 0
   private remoteSyncScheduled = false
   private localDrawingSyncScheduled = false
@@ -173,6 +203,12 @@ export class UniverYjsDocumentAdapter {
     this.drawingOrderObserver = (_event, transaction) => {
       this.scheduleRemoteSync(transaction)
     }
+    this.headersObserver = (_events, transaction) => {
+      this.scheduleRemoteSync(transaction)
+    }
+    this.footersObserver = (_events, transaction) => {
+      this.scheduleRemoteSync(transaction)
+    }
     options.collaborativeDocument.content.observe(this.contentObserver)
     options.collaborativeDocument.properties.observe(this.propertiesObserver)
     options.collaborativeDocument.tables.observeDeep(this.tablesObserver)
@@ -180,10 +216,15 @@ export class UniverYjsDocumentAdapter {
     options.collaborativeDocument.drawingOrder.observe(
       this.drawingOrderObserver,
     )
-    this.commandListener = options.univerAPI.onCommandExecuted((command) => {
-      if (command.id !== RichTextEditingMutation.id) return
-      this.captureLocalMutation(command.params)
-    })
+    options.collaborativeDocument.headers.observeDeep(this.headersObserver)
+    options.collaborativeDocument.footers.observeDeep(this.footersObserver)
+    this.commandListener = options.univerAPI.addEvent(
+      options.univerAPI.Event.CommandExecuted,
+      (command) => {
+        if (command.id !== RichTextEditingMutation.id) return
+        this.captureLocalMutation(command.params)
+      },
+    )
     if (options.drawingManagerService) {
       this.drawingSubscriptions.push(
         options.drawingManagerService.featurePluginUpdate$.subscribe(
@@ -225,6 +266,12 @@ export class UniverYjsDocumentAdapter {
     )
     this.options.collaborativeDocument.drawingOrder.unobserve(
       this.drawingOrderObserver,
+    )
+    this.options.collaborativeDocument.headers.unobserveDeep(
+      this.headersObserver,
+    )
+    this.options.collaborativeDocument.footers.unobserveDeep(
+      this.footersObserver,
     )
     this.drawingSubscriptions.splice(0).forEach((subscription) => {
       subscription.unsubscribe()
@@ -318,8 +365,8 @@ export class UniverYjsDocumentAdapter {
 
   private getSnapshot(): IDocumentData | undefined {
     return this.options.univerAPI
-      .getUniverDoc(this.options.documentId)
-      ?.getSnapshot()
+      .getDocument(this.options.documentId)
+      ?.save()
   }
 
   private prepareSnapshotForPersistence(
@@ -329,23 +376,25 @@ export class UniverYjsDocumentAdapter {
 
     const persistedSnapshot =
       this.options.collaborativeDocument.toDocumentData(snapshot)
-    return {
-      ...snapshot,
-      drawings: persistDocumentImageDrawings(
-        snapshot.drawings,
-        persistedSnapshot.drawings,
-        this.options.imageStorage,
-      ),
-    }
+    return persistDocumentImageDocument(
+      snapshot,
+      persistedSnapshot,
+      this.options.imageStorage,
+    )
   }
 
-  private executeRemoteMutation(actions: JSONXActions): void {
+  private executeRemoteMutation(
+    actions: JSONXActions,
+    segmentId = '',
+  ): void {
     const params: IRichTextEditingMutationParams = {
       unitId: this.options.documentId,
       actions,
       textRanges: null,
+      segmentId,
       noHistory: true,
       noNeedSetTextRange: true,
+      isSync: true,
     }
     this.options.univerAPI.syncExecuteCommand(
       RichTextEditingMutation.id,
@@ -359,15 +408,12 @@ export class UniverYjsDocumentAdapter {
 
     const collaborativeSnapshot =
       this.options.collaborativeDocument.toDocumentData(currentSnapshot)
-    const targetSnapshot: IDocumentData = {
-      ...collaborativeSnapshot,
-      drawings: this.options.imageStorage
-        ? materializeDocumentImageDrawings(
-            collaborativeSnapshot.drawings,
-            this.options.imageStorage,
-          )
-        : normalizeDocumentImageDrawings(collaborativeSnapshot.drawings),
-    }
+    const targetSnapshot: IDocumentData = this.options.imageStorage
+      ? materializeDocumentImageDocument(
+          collaborativeSnapshot,
+          this.options.imageStorage,
+        )
+      : normalizeDocumentImageDocument(collaborativeSnapshot)
     const targetBody = targetSnapshot.body
     if (!targetBody) return
 
@@ -441,6 +487,20 @@ export class UniverYjsDocumentAdapter {
         )
         if (drawingOrderAction) structuralActions.push(drawingOrderAction)
       }
+      this.appendReferenceSegmentStructureActions(
+        jsonX,
+        'headers',
+        currentSnapshot.headers ?? {},
+        targetSnapshot.headers ?? {},
+        structuralActions,
+      )
+      this.appendReferenceSegmentStructureActions(
+        jsonX,
+        'footers',
+        currentSnapshot.footers ?? {},
+        targetSnapshot.footers ?? {},
+        structuralActions,
+      )
       if (structuralActions.length > 0) {
         const actions = structuralActions.reduce((combined, action) =>
           combined ? JSONX.compose(combined, action) : action,
@@ -512,6 +572,11 @@ export class UniverYjsDocumentAdapter {
         updatedSnapshot.drawingsOrder ?? [],
         targetSnapshot.drawingsOrder ?? [],
       )
+      appendReplacement(
+        ['headerFooterDrawingsOrder'],
+        updatedSnapshot.headerFooterDrawingsOrder ?? [],
+        targetSnapshot.headerFooterDrawingsOrder ?? [],
+      )
 
       if (metadataActions.length > 0) {
         const actions = metadataActions.reduce((combined, action) =>
@@ -519,9 +584,133 @@ export class UniverYjsDocumentAdapter {
         )
         this.executeRemoteMutation(actions)
       }
+
+      this.applyRemoteReferenceSegments(
+        jsonX,
+        'headers',
+        targetSnapshot.headers ?? {},
+      )
+      this.applyRemoteReferenceSegments(
+        jsonX,
+        'footers',
+        targetSnapshot.footers ?? {},
+      )
     } finally {
       this.applyingRemoteChanges -= 1
     }
+  }
+
+  private appendReferenceSegmentStructureActions(
+    jsonX: JSONX,
+    kind: DocumentReferenceSegmentKind,
+    currentSegments: Record<string, DocumentReferenceSegment>,
+    targetSegments: Record<string, DocumentReferenceSegment>,
+    actions: JSONXActions[],
+  ): void {
+    for (const [segmentId, currentSegment] of Object.entries(currentSegments)) {
+      if (targetSegments[segmentId]) continue
+      const action = jsonX.removeOp([kind, segmentId], currentSegment)
+      if (action) actions.push(action)
+    }
+    for (const [segmentId, targetSegment] of Object.entries(targetSegments)) {
+      if (currentSegments[segmentId]) continue
+      const action = jsonX.insertOp([kind, segmentId], targetSegment)
+      if (action) actions.push(action)
+    }
+  }
+
+  private applyRemoteReferenceSegments(
+    jsonX: JSONX,
+    kind: DocumentReferenceSegmentKind,
+    targetSegments: Record<string, DocumentReferenceSegment>,
+  ): void {
+    for (const [segmentId, targetSegment] of Object.entries(targetSegments)) {
+      const currentSegment = this.getReferenceSegment(kind, segmentId)
+      if (!currentSegment) continue
+
+      const difference = findTextDifference(
+        currentSegment.body.dataStream,
+        targetSegment.body.dataStream,
+      )
+      if (difference) {
+        const textX = new TextX()
+        if (difference.index > 0) textX.retain(difference.index)
+        if (difference.deleteCount > 0) textX.delete(difference.deleteCount)
+        if (difference.insertText) {
+          textX.insert(
+            difference.insertText.length,
+            createDocumentBodyFragment(
+              targetSegment.body,
+              difference.index,
+              difference.insertText.length,
+            ),
+          )
+        }
+        this.executeRemoteMutation(
+          jsonX.editOp(textX.serialize(), [kind, segmentId, 'body']),
+          segmentId,
+        )
+      }
+
+      const updatedSegment = this.getReferenceSegment(kind, segmentId)
+      if (!updatedSegment) continue
+      const metadataActions: JSONXActions[] = []
+      for (const key of DOCUMENT_BODY_METADATA_KEYS) {
+        this.appendPropertyAction(
+          jsonX,
+          [kind, segmentId, 'body', key],
+          updatedSegment.body[key],
+          targetSegment.body[key],
+          metadataActions,
+        )
+      }
+      const segmentMetadataKeys = new Set([
+        ...Object.keys(updatedSegment),
+        ...Object.keys(targetSegment),
+      ])
+      segmentMetadataKeys.delete('body')
+      for (const key of segmentMetadataKeys) {
+        this.appendPropertyAction(
+          jsonX,
+          [kind, segmentId, key],
+          (updatedSegment as unknown as Record<string, unknown>)[key],
+          (targetSegment as unknown as Record<string, unknown>)[key],
+          metadataActions,
+        )
+      }
+      if (metadataActions.length === 0) continue
+      const actions = metadataActions.reduce((combined, action) =>
+        combined ? JSONX.compose(combined, action) : action,
+      )
+      this.executeRemoteMutation(actions, segmentId)
+    }
+  }
+
+  private getReferenceSegment(
+    kind: DocumentReferenceSegmentKind,
+    segmentId: string,
+  ): DocumentReferenceSegment | undefined {
+    const snapshot = this.getSnapshot()
+    return kind === 'headers'
+      ? snapshot?.headers?.[segmentId]
+      : snapshot?.footers?.[segmentId]
+  }
+
+  private appendPropertyAction(
+    jsonX: JSONX,
+    path: string[],
+    previousValue: unknown,
+    nextValue: unknown,
+    actions: JSONXActions[],
+  ): void {
+    if (valuesEqual(previousValue, nextValue)) return
+    const action =
+      previousValue === undefined
+        ? jsonX.insertOp(path, nextValue)
+        : nextValue === undefined
+          ? jsonX.removeOp(path, previousValue)
+          : jsonX.replaceOp(path, previousValue, nextValue)
+    if (action) actions.push(action)
   }
 }
 

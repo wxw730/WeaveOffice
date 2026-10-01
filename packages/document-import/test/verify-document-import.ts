@@ -29,6 +29,7 @@ const imported = await importer.importDocx(data, {
 
 assert.equal(imported.document.title, '项目说明')
 assert.equal(imported.document.id, 'docx-import-test')
+assert.equal(imported.document.documentStyle.documentFlavor, 1)
 assert.match(imported.document.body?.dataStream ?? '', /导入标题/u)
 assert.match(imported.document.body?.dataStream ?? '', /样式正文/u)
 assert.match(imported.document.body?.dataStream ?? '', /列表项目 \t一/u)
@@ -50,6 +51,17 @@ const heading = imported.document.body?.paragraphs?.find(
 )
 assert.equal(heading?.paragraphStyle?.horizontalAlign, 2)
 assert.equal(heading?.paragraphStyle?.keepNext, 1)
+assert.equal(heading?.paragraphStyle?.outlineLevel, 1)
+assert.equal(heading?.paragraphStyle?.headingId, heading?.paragraphId)
+const customOutlineHeading = imported.document.body?.paragraphs?.find(
+  (paragraph) => paragraph.paragraphStyle?.namedStyleType === 6,
+)
+assert(customOutlineHeading)
+assert.equal(customOutlineHeading.paragraphStyle?.outlineLevel, 2)
+assert.equal(
+  customOutlineHeading.paragraphStyle?.headingId,
+  customOutlineHeading.paragraphId,
+)
 const boldRun = imported.document.body?.textRuns?.find((run) => run.ts?.bl === 1)
 assert.equal(boldRun?.ts?.fs, 16)
 assert.equal(boldRun?.ts?.ff, '微软雅黑')
@@ -121,6 +133,27 @@ assert.equal(imported.document.documentStyle.marginFooter, 30)
 assert.equal(imported.document.documentStyle.defaultTabStop, 42)
 assert.equal(imported.document.documentStyle.textStyle?.ff, '微软雅黑')
 assert.equal(imported.document.documentStyle.textStyle?.fs, 11)
+const horizontalLineParagraph = imported.document.body?.paragraphs?.find(
+  (paragraph) => paragraph.paragraphStyle?.borderBottom,
+)
+assert.equal(horizontalLineParagraph?.paragraphStyle?.borderBottom?.width, 2)
+assert.equal(horizontalLineParagraph?.paragraphStyle?.borderBottom?.padding, 1.5)
+assert.deepEqual(
+  horizontalLineParagraph?.paragraphStyle?.borderBottom?.color,
+  { rgb: '#3366FF' },
+)
+const importedHeaderId = imported.document.documentStyle.defaultHeaderId
+const importedFooterId = imported.document.documentStyle.defaultFooterId
+assert(importedHeaderId)
+assert(importedFooterId)
+assert.match(
+  imported.document.headers?.[importedHeaderId]?.body.dataStream ?? '',
+  /项目页眉/u,
+)
+assert.match(
+  imported.document.footers?.[importedFooterId]?.body.dataStream ?? '',
+  /项目页脚/u,
+)
 
 const drawing = Object.values(imported.document.drawings ?? {})[0]
 assert(drawing)
@@ -147,6 +180,8 @@ assert.equal(
 assert.match(yDocument.getText(DOCUMENT_CONTENT_KEY).toString(), /导入标题/u)
 assert.equal(yDocument.getMap('documentTables').size, 1)
 assert.equal(yDocument.getMap('documentDrawings').size, 1)
+assert.equal(yDocument.getMap('documentHeaders').size, 1)
+assert.equal(yDocument.getMap('documentFooters').size, 1)
 const collaborativeDocument = createLocalCollaborativeDocument(yDocument)
 const decoded = collaborativeDocument.toDocumentData({
   id: imported.document.id,
@@ -159,11 +194,38 @@ assert.equal(decoded.body?.tables?.length, 1)
 assert.equal(Object.keys(decoded.tableSource ?? {}).length, 1)
 assert.equal(Object.keys(decoded.drawings ?? {}).length, 1)
 assert.equal(decoded.drawingsOrder?.length, 1)
+assert.match(
+  decoded.headers?.[importedHeaderId]?.body.dataStream ?? '',
+  /项目页眉/u,
+)
+assert.match(
+  decoded.footers?.[importedFooterId]?.body.dataStream ?? '',
+  /项目页脚/u,
+)
+assert.deepEqual(
+  decoded.body?.paragraphs?.find(
+    (paragraph) => paragraph.paragraphStyle?.borderBottom,
+  )?.paragraphStyle?.borderBottom,
+  horizontalLineParagraph?.paragraphStyle?.borderBottom,
+)
 assert.equal(
   decoded.body?.paragraphs?.find(
     (paragraph) => paragraph.paragraphStyle?.namedStyleType === 5,
   )?.paragraphStyle?.horizontalAlign,
   2,
+)
+const decodedHeading = decoded.body?.paragraphs?.find(
+  (paragraph) => paragraph.paragraphStyle?.namedStyleType === 5,
+)
+assert.equal(decodedHeading?.paragraphStyle?.outlineLevel, 1)
+assert.equal(decodedHeading?.paragraphStyle?.headingId, decodedHeading?.paragraphId)
+const decodedCustomOutlineHeading = decoded.body?.paragraphs?.find(
+  (paragraph) => paragraph.paragraphStyle?.namedStyleType === 6,
+)
+assert.equal(decodedCustomOutlineHeading?.paragraphStyle?.outlineLevel, 2)
+assert.equal(
+  decodedCustomOutlineHeading?.paragraphStyle?.headingId,
+  decodedCustomOutlineHeading?.paragraphId,
 )
 assert.deepEqual(
   decoded.body?.textRuns?.find((run) => run.ts?.bl === 1)?.ts?.cl,
@@ -250,5 +312,5 @@ await assert.rejects(
 )
 
 console.log(
-  'DOCX import verification passed: text, rich styles, text boxes, lists, tables, images, validation, and collaborative Yjs encoding.',
+  'DOCX import verification passed: text, rich styles, outline navigation, text boxes, lists, tables, images, headers, footers, horizontal lines, validation, and collaborative Yjs encoding.',
 )

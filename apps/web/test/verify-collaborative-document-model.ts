@@ -11,8 +11,8 @@ const initialDocument = {
   locale: 'zhCN',
   body: {
     dataStream: '\r\n',
-    paragraphs: [{ startIndex: 0 }],
-    sectionBreaks: [{ startIndex: 1 }],
+    paragraphs: [{ startIndex: 0, paragraphId: 'paragraph-initial' }],
+    sectionBreaks: [{ startIndex: 1, sectionId: 'section-initial' }],
   },
 } as IDocumentData
 const source = createLocalCollaborativeDocument()
@@ -32,6 +32,7 @@ source.applyDocumentData(
       paragraphs: [
         {
           startIndex: 5,
+          paragraphId: 'paragraph-main',
           paragraphStyle: {
             horizontalAlign: 2,
             namedStyleType: 4,
@@ -43,7 +44,7 @@ source.applyDocumentData(
           },
         },
       ],
-      sectionBreaks: [{ startIndex: 6 }],
+      sectionBreaks: [{ startIndex: 6, sectionId: 'section-main' }],
     },
   },
   'document-model-test-origin',
@@ -54,6 +55,7 @@ Y.applyUpdate(targetYDocument, Y.encodeStateAsUpdate(source.document))
 const target = createLocalCollaborativeDocument(targetYDocument)
 const snapshot = target.toDocumentData(initialDocument)
 
+assert.equal(snapshot.documentStyle.documentFlavor, 1)
 assert.equal(snapshot.body?.dataStream, 'hello\r\n')
 assert.deepEqual(snapshot.body?.textRuns, [
   { st: 0, ed: 5, ts: { bl: 1 } },
@@ -61,6 +63,7 @@ assert.deepEqual(snapshot.body?.textRuns, [
 assert.deepEqual(snapshot.body?.paragraphs, [
   {
     startIndex: 5,
+    paragraphId: 'paragraph-main',
     paragraphStyle: {
       horizontalAlign: 2,
       namedStyleType: 4,
@@ -78,8 +81,14 @@ const tableDocument = {
   ...initialDocument,
   body: {
     dataStream: tableDataStream,
-    paragraphs: [{ startIndex: 3 }, { startIndex: 9 }],
-    sectionBreaks: [{ startIndex: 4 }, { startIndex: 10 }],
+    paragraphs: [
+      { startIndex: 3, paragraphId: 'paragraph-table-cell' },
+      { startIndex: 9, paragraphId: 'paragraph-table-trailing' },
+    ],
+    sectionBreaks: [
+      { startIndex: 4, sectionId: 'section-table-cell' },
+      { startIndex: 10, sectionId: 'section-table-document' },
+    ],
     tables: [{ startIndex: 0, endIndex: 8, tableId: 'table-test' }],
   },
   tableSource: {
@@ -163,8 +172,8 @@ const imageDocument = {
   body: {
     dataStream: '\b\r\n',
     customBlocks: [{ startIndex: 0, blockId: 'image-test', blockType: 0 }],
-    paragraphs: [{ startIndex: 1 }],
-    sectionBreaks: [{ startIndex: 2 }],
+    paragraphs: [{ startIndex: 1, paragraphId: 'paragraph-image' }],
+    sectionBreaks: [{ startIndex: 2, sectionId: 'section-image' }],
   },
   drawings: {
     'image-test': {
@@ -212,6 +221,83 @@ assert.deepEqual(
   { width: 240, height: 160 },
 )
 
+const headerFooterDocument = {
+  ...imageDocument,
+  documentStyle: {
+    ...imageDocument.documentStyle,
+    defaultHeaderId: 'header-default',
+    defaultFooterId: 'footer-default',
+  },
+  body: {
+    dataStream: '正文\r\n',
+    paragraphs: [
+      {
+        startIndex: 2,
+        paragraphId: 'paragraph-horizontal-line',
+        paragraphStyle: {
+          borderBottom: {
+            color: { rgb: '#3366FF' },
+            width: 1.5,
+            dashStyle: 1,
+            padding: 2,
+          },
+        },
+      },
+    ],
+    sectionBreaks: [{ startIndex: 3, sectionId: 'section-header-footer' }],
+  },
+  headers: {
+    'header-default': {
+      headerId: 'header-default',
+      body: {
+        dataStream: '协同页眉\r\n',
+        paragraphs: [{ startIndex: 4, paragraphId: 'paragraph-header' }],
+        sectionBreaks: [{ startIndex: 5, sectionId: 'section-header' }],
+      },
+    },
+  },
+  footers: {
+    'footer-default': {
+      footerId: 'footer-default',
+      body: {
+        dataStream: '协同页脚\r\n',
+        paragraphs: [{ startIndex: 4, paragraphId: 'paragraph-footer' }],
+        sectionBreaks: [{ startIndex: 5, sectionId: 'section-footer' }],
+      },
+    },
+  },
+  headerFooterDrawingsOrder: [],
+} as IDocumentData
+source.applyDocumentData(headerFooterDocument, 'header-footer-test-origin')
+
+const headerFooterSnapshot = source.toDocumentData(initialDocument)
+assert.equal(headerFooterSnapshot.headers?.['header-default']?.body.dataStream, '协同页眉\r\n')
+assert.equal(headerFooterSnapshot.footers?.['footer-default']?.body.dataStream, '协同页脚\r\n')
+assert.equal(
+  headerFooterSnapshot.body?.paragraphs?.[0]?.paragraphStyle?.borderBottom?.width,
+  1.5,
+)
+const headerEntity = source.headers.get('header-default')
+const footerEntity = source.footers.get('footer-default')
+assert.ok(headerEntity?.get('content') instanceof Y.Text)
+assert.ok(footerEntity?.get('content') instanceof Y.Text)
+
+const remoteYDocument = new Y.Doc()
+Y.applyUpdate(remoteYDocument, Y.encodeStateAsUpdate(source.document))
+const remote = createLocalCollaborativeDocument(remoteYDocument)
+const remoteSnapshot = remote.toDocumentData(initialDocument)
+remoteSnapshot.headers!['header-default']!.body.dataStream = '远端更新页眉\r\n'
+remote.applyDocumentData(remoteSnapshot, 'remote-header-update')
+Y.applyUpdate(
+  source.document,
+  Y.encodeStateAsUpdate(remote.document, Y.encodeStateVector(source.document)),
+)
+assert.equal(
+  source.toDocumentData(initialDocument).headers?.['header-default']?.body.dataStream,
+  '远端更新页眉\r\n',
+)
+remote.destroy()
+
 const legacyYDocument = new Y.Doc()
 legacyYDocument.getMap('documentMeta').set('schemaVersion', 1)
 legacyYDocument.getMap('documentMeta').set('kind', 'document')
@@ -230,4 +316,4 @@ source.destroy()
 target.destroy()
 legacy.destroy()
 
-console.log('Collaborative document model verification passed.')
+console.log('Collaborative document model verification passed, including headers, footers, and horizontal lines.')

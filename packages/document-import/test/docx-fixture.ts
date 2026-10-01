@@ -19,6 +19,8 @@ export async function createDocxFixture(): Promise<Buffer> {
       <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
       <Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>
       <Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>
+      <Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>
+      <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
     </Types>`,
   )
   zip.file(
@@ -43,6 +45,10 @@ export async function createDocxFixture(): Promise<Buffer> {
         <w:p>
           <w:pPr><w:pStyle w:val="CustomHeading"/></w:pPr>
           <w:r><w:t>导入标题</w:t></w:r>
+        </w:p>
+        <w:p>
+          <w:pPr><w:outlineLvl w:val="2"/></w:pPr>
+          <w:r><w:t>自定义大纲标题</w:t></w:r>
         </w:p>
         <w:p>
           <w:pPr><w:pStyle w:val="BodyText"/></w:pPr>
@@ -97,7 +103,8 @@ export async function createDocxFixture(): Promise<Buffer> {
         <w:p>
           <w:r><w:drawing><wp:inline><wp:extent cx="1143000" cy="762000"/><wp:docPr id="1" name="示例图片" descr="一像素图片"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>
         </w:p>
-        <w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1080" w:bottom="1440" w:left="1080" w:header="720" w:footer="600"/></w:sectPr>
+        <w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="16" w:space="2" w:color="3366FF"/></w:pBdr></w:pPr></w:p>
+        <w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:footerReference w:type="default" r:id="rIdFooter"/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1080" w:bottom="1440" w:left="1080" w:header="720" w:footer="600"/></w:sectPr>
       </w:body>
     </w:document>`,
   )
@@ -109,7 +116,23 @@ export async function createDocxFixture(): Promise<Buffer> {
       <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
       <Relationship Id="rIdSettings" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>
       <Relationship Id="rIdTheme" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>
+      <Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
+      <Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
     </Relationships>`,
+  )
+  zip.file(
+    'word/header1.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="3366FF"/></w:rPr><w:t>项目页眉</w:t></w:r></w:p>
+    </w:hdr>`,
+  )
+  zip.file(
+    'word/footer1.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>项目页脚</w:t></w:r></w:p>
+    </w:ftr>`,
   )
   zip.file(
     'word/numbering.xml',
@@ -132,7 +155,7 @@ export async function createDocxFixture(): Promise<Buffer> {
       </w:style>
       <w:style w:type="paragraph" w:styleId="CustomHeading">
         <w:name w:val="标题 2"/><w:basedOn w:val="Normal"/>
-        <w:pPr><w:jc w:val="center"/><w:keepNext/><w:spacing w:before="240" w:after="160"/></w:pPr>
+        <w:pPr><w:jc w:val="center"/><w:keepNext/><w:outlineLvl w:val="1"/><w:spacing w:before="240" w:after="160"/></w:pPr>
         <w:rPr><w:b/><w:color w:themeColor="accent1"/><w:sz w:val="32"/></w:rPr>
       </w:style>
       <w:style w:type="paragraph" w:styleId="BodyText">

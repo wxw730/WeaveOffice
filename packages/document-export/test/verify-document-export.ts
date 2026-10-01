@@ -47,6 +47,9 @@ assert(zip.file('[Content_Types].xml'))
 assert(zip.file('word/document.xml'))
 assert(zip.file('word/styles.xml'))
 assert(zip.file('word/numbering.xml'))
+assert(zip.file('word/header1.xml'))
+assert(zip.file('word/footer1.xml'))
+assert(zip.file('word/settings.xml'))
 assert(zip.file('word/media/image1.png'))
 
 const documentXml = await zip.file('word/document.xml')!.async('string')
@@ -55,6 +58,62 @@ assert.match(documentXml, /w:pStyle w:val="Heading2"/u)
 assert.match(documentXml, /w:numPr/u)
 assert.match(documentXml, /<w:tbl>/u)
 assert.match(documentXml, /r:embed="rIdImage1"/u)
+assert.match(documentXml, /<w:headerReference w:type="default" r:id="rIdHeader1"\/>/u)
+assert.match(documentXml, /<w:footerReference w:type="default" r:id="rIdFooter1"\/>/u)
+assert.match(documentXml, /<w:pBdr><w:bottom/u)
+const headerXml = await zip.file('word/header1.xml')!.async('string')
+const footerXml = await zip.file('word/footer1.xml')!.async('string')
+assert.match(headerXml, /项目页眉/u)
+assert.match(footerXml, /项目页脚/u)
+
+const sectionReferencedDocument = structuredClone(imported.document)
+const sectionHeaderId = sectionReferencedDocument.documentStyle.defaultHeaderId
+const sectionFooterId = sectionReferencedDocument.documentStyle.defaultFooterId
+const finalSection = sectionReferencedDocument.body?.sectionBreaks?.at(-1)
+assert(sectionHeaderId)
+assert(sectionFooterId)
+assert(finalSection)
+delete sectionReferencedDocument.documentStyle.defaultHeaderId
+delete sectionReferencedDocument.documentStyle.defaultFooterId
+finalSection.defaultHeaderId = sectionHeaderId
+finalSection.defaultFooterId = sectionFooterId
+const sectionReferencedExporter = createDocumentExporter({
+  async load() {
+    return encodeInitialDocumentUpdate(sectionReferencedDocument)
+  },
+})
+const sectionReferencedData = await sectionReferencedExporter.exportDocx(
+  'section-referenced',
+  {
+    async resolveImage(source) {
+      return parseDocumentFileSource(source)?.fileId === importedImage.fileId
+        ? { bytes: importedImage.body, contentType: importedImage.contentType }
+        : undefined
+    },
+  },
+)
+const sectionReferencedZip = await JSZip.loadAsync(sectionReferencedData, {
+  checkCRC32: true,
+})
+const sectionReferencedDocumentXml = await sectionReferencedZip
+  .file('word/document.xml')!
+  .async('string')
+assert.match(
+  sectionReferencedDocumentXml,
+  /<w:headerReference w:type="default" r:id="rIdHeader1"\/>/u,
+)
+assert.match(
+  sectionReferencedDocumentXml,
+  /<w:footerReference w:type="default" r:id="rIdFooter1"\/>/u,
+)
+assert.match(
+  await sectionReferencedZip.file('word/header1.xml')!.async('string'),
+  /项目页眉/u,
+)
+assert.match(
+  await sectionReferencedZip.file('word/footer1.xml')!.async('string'),
+  /项目页脚/u,
+)
 
 const roundTrip = await importer.importDocx(data, {
   documentId: 'document-export-round-trip',
@@ -85,6 +144,23 @@ assert.equal(
   120,
 )
 assert.equal(roundTrip.document.documentStyle.pageSize?.width, 841.9)
+assert.match(
+  roundTrip.document.headers?.[
+    roundTrip.document.documentStyle.defaultHeaderId ?? ''
+  ]?.body.dataStream ?? '',
+  /项目页眉/u,
+)
+assert.match(
+  roundTrip.document.footers?.[
+    roundTrip.document.documentStyle.defaultFooterId ?? ''
+  ]?.body.dataStream ?? '',
+  /项目页脚/u,
+)
+assert(
+  roundTrip.document.body?.paragraphs?.some(
+    (paragraph) => paragraph.paragraphStyle?.borderBottom?.width === 2,
+  ),
+)
 
 const mergedImport = await importer.importDocx(
   await createVerticallyMergedDocxFixture(),
@@ -187,5 +263,5 @@ await assert.rejects(
 unsupportedDocument.destroy()
 
 console.log(
-  'DOCX export verification passed: Yjs decoding, text, rich styles, lists, merged tables, embedded and object-stored images, page settings, OOXML generation, and import round trip.',
+  'DOCX export verification passed: Yjs decoding, text, rich styles, lists, merged tables, embedded and object-stored images, headers, footers, horizontal lines, page settings, OOXML generation, and import round trip.',
 )

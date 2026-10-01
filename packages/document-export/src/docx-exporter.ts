@@ -2,8 +2,10 @@ import type {
   IDocDrawingBase,
   IDocumentBody,
   IDocumentData,
+  IDocumentStyle,
   IListData,
   IParagraph,
+  IParagraphBorder,
   ITable,
   ITableCell,
   ITableCellBorder,
@@ -187,6 +189,7 @@ function createParagraphProperties(
   const spacingProperties: string[] = []
   const indentationProperties: string[] = []
   const alignmentProperties: string[] = []
+  const borderProperties: string[] = []
   const namedStyle = namedParagraphStyle(style?.namedStyleType)
   if (namedStyle) styleProperties.push(`<w:pStyle w:val="${namedStyle}"/>`)
 
@@ -235,14 +238,45 @@ function createParagraphProperties(
       `<w:numPr><w:ilvl w:val="${Math.max(0, Math.min(8, paragraph.bullet.nestingLevel))}"/><w:numId w:val="${numbering.numberFor(paragraph.bullet.listId, paragraph.bullet.listType)}"/></w:numPr>`,
     )
   }
+  const paragraphBorders = [
+    ['top', style?.borderTop],
+    ['end', style?.borderRight],
+    ['bottom', style?.borderBottom],
+    ['start', style?.borderLeft],
+    ['between', style?.borderBetween],
+  ] as const
+  const paragraphBorderXml = paragraphBorders
+    .map(([side, border]) => createParagraphBorder(side, border))
+    .filter(Boolean)
+    .join('')
+  if (paragraphBorderXml) {
+    borderProperties.push(`<w:pBdr>${paragraphBorderXml}</w:pBdr>`)
+  }
   const properties = [
     ...styleProperties,
     ...numberingProperties,
     ...spacingProperties,
     ...indentationProperties,
     ...alignmentProperties,
+    ...borderProperties,
   ]
   return properties.length > 0 ? `<w:pPr>${properties.join('')}</w:pPr>` : ''
+}
+
+function createParagraphBorder(
+  side: string,
+  border: IParagraphBorder | undefined,
+): string {
+  if (!border) return ''
+  const dash =
+    border.dashStyle === 2
+      ? 'dotted'
+      : border.dashStyle === 3
+        ? 'dashed'
+        : 'single'
+  const width = Math.max(2, Math.round(finiteNumber(border.width, 0.5) * 8))
+  const space = Math.max(0, Math.round(finiteNumber(border.padding) / 0.75))
+  return `<w:${side} w:val="${dash}" w:sz="${width}" w:space="${space}" w:color="${colorHex(border.color) ?? '000000'}"/>`
 }
 
 class NumberingRegistry {
@@ -362,8 +396,17 @@ async function resolveDocumentImages(
   const resolved = new Map<string, ResolvedDocumentImage>()
   if (!resolver) return resolved
 
+  const drawings = [
+    ...Object.entries(document.drawings ?? {}),
+    ...Object.values(document.headers ?? {}).flatMap((header) =>
+      Object.entries(header.drawings ?? {}),
+    ),
+    ...Object.values(document.footers ?? {}).flatMap((footer) =>
+      Object.entries(footer.drawings ?? {}),
+    ),
+  ]
   await Promise.all(
-    Object.entries(document.drawings ?? {}).map(async ([drawingId, drawing]) => {
+    drawings.map(async ([drawingId, drawing]) => {
       const source = (drawing as unknown as { source?: unknown }).source
       if (typeof source !== 'string' || source.startsWith('data:')) return
       const image = await resolver(source)
@@ -371,6 +414,57 @@ async function resolveDocumentImages(
     }),
   )
   return resolved
+}
+
+type HeaderFooterKind = 'header' | 'footer'
+
+interface HeaderFooterPart {
+  data: NonNullable<IDocumentData['headers']>[string] | NonNullable<IDocumentData['footers']>[string]
+  fileName: string
+  kind: HeaderFooterKind
+  relationshipId: string
+  segmentId: string
+}
+
+class HeaderFooterRegistry {
+  private readonly parts: HeaderFooterPart[] = []
+  private readonly relationshipIds = new Map<string, string>()
+
+  constructor(document: IDocumentData) {
+    Object.entries(document.headers ?? {}).forEach(([segmentId, data], index) => {
+      this.add('header', segmentId, data, index + 1)
+    })
+    Object.entries(document.footers ?? {}).forEach(([segmentId, data], index) => {
+      this.add('footer', segmentId, data, index + 1)
+    })
+  }
+
+  private add(
+    kind: HeaderFooterKind,
+    segmentId: string,
+    data: HeaderFooterPart['data'],
+    index: number,
+  ): void {
+    const relationshipId = `rId${kind === 'header' ? 'Header' : 'Footer'}${index}`
+    this.parts.push({
+      data,
+      fileName: `${kind}${index}.xml`,
+      kind,
+      relationshipId,
+      segmentId,
+    })
+    this.relationshipIds.set(`${kind}:${segmentId}`, relationshipId)
+  }
+
+  relationshipId(kind: HeaderFooterKind, segmentId: string | undefined): string | undefined {
+    return segmentId
+      ? this.relationshipIds.get(`${kind}:${segmentId}`)
+      : undefined
+  }
+
+  values(): HeaderFooterPart[] {
+    return this.parts
+  }
 }
 
 class DocumentXmlComposer {
@@ -737,24 +831,116 @@ function createStylesXml(): string {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Microsoft YaHei"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:rPr><w:sz w:val="28"/></w:rPr></w:style>${headings}</w:styles>`
 }
 
-function createSectionProperties(document: IDocumentData): string {
-  const style = document.documentStyle
+function resolveFinalSectionStyle(document: IDocumentData): IDocumentStyle {
+  const sections = [...(document.body?.sectionBreaks ?? [])].sort(
+    (left, right) => left.startIndex - right.startIndex,
+  )
+  const finalSection = sections.at(-1)
+  if (!finalSection) return document.documentStyle
+
+  const references: Partial<IDocumentStyle> = {}
+  const referenceKeys = [
+    'defaultHeaderId',
+    'defaultFooterId',
+    'firstPageHeaderId',
+    'firstPageFooterId',
+    'evenPageHeaderId',
+    'evenPageFooterId',
+  ] as const
+  for (const key of referenceKeys) {
+    let segmentId = document.documentStyle[key]
+    for (const section of sections) {
+      if (typeof section[key] === 'string' && section[key]) {
+        segmentId = section[key]
+      }
+    }
+    if (segmentId) references[key] = segmentId
+  }
+
+  return {
+    ...document.documentStyle,
+    ...finalSection,
+    ...references,
+  }
+}
+
+function createSectionProperties(
+  document: IDocumentData,
+  headerFooters: HeaderFooterRegistry,
+): string {
+  const style = resolveFinalSectionStyle(document)
   const width = pointsToTwips(style.pageSize?.width, 595)
   const height = pointsToTwips(style.pageSize?.height, 842)
-  return `<w:sectPr><w:pgSz w:w="${width}" w:h="${height}"/><w:pgMar w:top="${pointsToTwips(style.marginTop, 72)}" w:right="${pointsToTwips(style.marginRight, 72)}" w:bottom="${pointsToTwips(style.marginBottom, 72)}" w:left="${pointsToTwips(style.marginLeft, 72)}" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`
+  const references = [
+    ['header', 'default', style.defaultHeaderId],
+    ['header', 'first', style.firstPageHeaderId],
+    ['header', 'even', style.evenPageHeaderId],
+    ['footer', 'default', style.defaultFooterId],
+    ['footer', 'first', style.firstPageFooterId],
+    ['footer', 'even', style.evenPageFooterId],
+  ] as const
+  const referenceXml = references
+    .map(([kind, variant, segmentId]) => {
+      const relationshipId = headerFooters.relationshipId(kind, segmentId)
+      return relationshipId
+        ? `<w:${kind}Reference w:type="${variant}" r:id="${relationshipId}"/>`
+        : ''
+    })
+    .join('')
+  const titlePage = style.useFirstPageHeaderFooter === 1 ? '<w:titlePg/>' : ''
+  const orientation = style.pageOrient === 1 ? ' w:orient="landscape"' : ''
+  return `<w:sectPr>${referenceXml}<w:pgSz w:w="${width}" w:h="${height}"${orientation}/><w:pgMar w:top="${pointsToTwips(style.marginTop, 72)}" w:right="${pointsToTwips(style.marginRight, 72)}" w:bottom="${pointsToTwips(style.marginBottom, 72)}" w:left="${pointsToTwips(style.marginLeft, 72)}" w:header="${pointsToTwips(style.marginHeader, 36)}" w:footer="${pointsToTwips(style.marginFooter, 36)}" w:gutter="0"/>${titlePage}</w:sectPr>`
 }
 
-function createDocumentXml(bodyXml: string, document: IDocumentData): string {
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>${bodyXml}${createSectionProperties(document)}</w:body></w:document>`
+function createDocumentXml(
+  bodyXml: string,
+  document: IDocumentData,
+  headerFooters: HeaderFooterRegistry,
+): string {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>${bodyXml}${createSectionProperties(document, headerFooters)}</w:body></w:document>`
 }
 
-function createContentTypes(images: ExportedImage[]): string {
+function createContentTypes(
+  images: ExportedImage[],
+  headerFooters: HeaderFooterPart[],
+): string {
   const imageDefaults = new Map(images.map((image) => [image.extension, image.contentType]))
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${Array.from(imageDefaults, ([extension, contentType]) => `<Default Extension="${extension}" ContentType="${contentType}"/>`).join('')}<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`
+  const headerFooterOverrides = headerFooters
+    .map((part) => `<Override PartName="/word/${part.fileName}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${part.kind}+xml"/>`)
+    .join('')
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${Array.from(imageDefaults, ([extension, contentType]) => `<Default Extension="${extension}" ContentType="${contentType}"/>`).join('')}<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>${headerFooterOverrides}<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`
 }
 
-function createDocumentRelationships(images: ExportedImage[]): string {
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdNumbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>${images.map((image) => `<Relationship Id="${image.relationshipId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${image.fileName}"/>`).join('')}</Relationships>`
+function imageRelationships(images: ExportedImage[]): string {
+  return images.map((image) => `<Relationship Id="${image.relationshipId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${image.fileName}"/>`).join('')
+}
+
+function createDocumentRelationships(
+  images: ExportedImage[],
+  headerFooters: HeaderFooterPart[],
+): string {
+  const headerFooterRelationships = headerFooters
+    .map((part) => `<Relationship Id="${part.relationshipId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${part.kind}" Target="${part.fileName}"/>`)
+    .join('')
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdNumbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/><Relationship Id="rIdSettings" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>${headerFooterRelationships}${imageRelationships(images)}</Relationships>`
+}
+
+function createHeaderFooterXml(kind: HeaderFooterKind, bodyXml: string): string {
+  const tag = kind === 'header' ? 'hdr' : 'ftr'
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:${tag} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">${bodyXml}</w:${tag}>`
+}
+
+function createRelationships(images: ExportedImage[]): string {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${imageRelationships(images)}</Relationships>`
+}
+
+function createSettingsXml(document: IDocumentData): string {
+  const style = resolveFinalSectionStyle(document)
+  const evenAndOdd =
+    style.evenAndOddHeaders === 1
+      ? '<w:evenAndOddHeaders/>'
+      : ''
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${evenAndOdd}</w:settings>`
 }
 
 export async function exportDocumentToDocx(
@@ -770,22 +956,59 @@ export async function exportDocumentToDocx(
 
   try {
     const zip = new JSZip()
-    const numbering = new NumberingRegistry(structuredClone(document.lists ?? {}))
+    const allLists = {
+      ...(document.lists ?? {}),
+      ...Object.assign({}, ...Object.values(document.headers ?? {}).map((header) => header.lists ?? {})),
+      ...Object.assign({}, ...Object.values(document.footers ?? {}).map((footer) => footer.lists ?? {})),
+    }
+    const numbering = new NumberingRegistry(structuredClone(allLists))
     const images = new ImageRegistry(
       await resolveDocumentImages(document, options.resolveImage),
     )
     const composer = new DocumentXmlComposer(document, numbering, images)
     const bodyXml = composer.createBodyXml()
+    const headerFooters = new HeaderFooterRegistry(document)
+    const headerFooterBodies = headerFooters.values().map((part) => {
+      const segmentDocument: IDocumentData = {
+        ...document,
+        body: part.data.body,
+        lists: part.data.lists ?? {},
+        tableSource: part.data.tableSource ?? {},
+        drawings: part.data.drawings ?? {},
+        drawingsOrder: part.data.drawingsOrder ?? [],
+        headers: {},
+        footers: {},
+      }
+      return {
+        bodyXml: new DocumentXmlComposer(
+          segmentDocument,
+          numbering,
+          images,
+        ).createBodyXml(),
+        part,
+      }
+    })
     const exportedImages = images.values()
     const now = new Date().toISOString()
-    zip.file('[Content_Types].xml', createContentTypes(exportedImages))
+    zip.file('[Content_Types].xml', createContentTypes(exportedImages, headerFooters.values()))
     zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>`)
     zip.file('docProps/core.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${escapeXml(document.title || 'CebOffice 文档')}</dc:title><dc:creator>CebOffice</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${now}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${now}</dcterms:modified></cp:coreProperties>`)
     zip.file('docProps/app.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>CebOffice</Application></Properties>')
-    zip.file('word/document.xml', createDocumentXml(bodyXml, document))
+    zip.file('word/document.xml', createDocumentXml(bodyXml, document, headerFooters))
     zip.file('word/styles.xml', createStylesXml())
     zip.file('word/numbering.xml', numbering.createXml())
-    zip.file('word/_rels/document.xml.rels', createDocumentRelationships(exportedImages))
+    zip.file('word/settings.xml', createSettingsXml(document))
+    zip.file('word/_rels/document.xml.rels', createDocumentRelationships(exportedImages, headerFooters.values()))
+    for (const { bodyXml: headerFooterBody, part } of headerFooterBodies) {
+      zip.file(
+        `word/${part.fileName}`,
+        createHeaderFooterXml(part.kind, headerFooterBody),
+      )
+      zip.file(
+        `word/_rels/${part.fileName}.rels`,
+        createRelationships(exportedImages),
+      )
+    }
     for (const image of exportedImages) {
       zip.file(`word/media/${image.fileName}`, image.bytes)
     }

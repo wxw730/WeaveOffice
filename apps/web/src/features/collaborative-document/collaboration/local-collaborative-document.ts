@@ -1,8 +1,11 @@
 import type {
+  DocumentFlavor,
   ICustomBlock,
   IDocDrawingBase,
   IDocumentBody,
   IDocumentData,
+  IFooterData,
+  IHeaderData,
   ITable,
   ITableCell,
   ITableColumn,
@@ -21,6 +24,9 @@ import {
   DOCUMENT_DRAWING_FIELD_PREFIX as DRAWING_FIELD_PREFIX,
   DOCUMENT_DRAWING_ORDER_KEY,
   DOCUMENT_DRAWINGS_KEY,
+  DOCUMENT_FOOTERS_KEY,
+  DOCUMENT_HEADERS_KEY,
+  DOCUMENT_HEADER_FOOTER_DRAWING_ORDER_KEY,
   DOCUMENT_INLINE_RUN_ATTRIBUTE as INLINE_RUN_ATTRIBUTE,
   DOCUMENT_KIND_KEY,
   DOCUMENT_LISTS_KEY,
@@ -29,6 +35,8 @@ import {
   DOCUMENT_PROPERTIES_KEY,
   DOCUMENT_SCHEMA_VERSION_KEY as SCHEMA_VERSION_KEY,
   DOCUMENT_SECTION_BREAK_ATTRIBUTE as SECTION_BREAK_ATTRIBUTE,
+  DOCUMENT_SEGMENT_CONTENT_KEY,
+  DOCUMENT_SEGMENT_DATA_KEY,
   DOCUMENT_TABLE_ATTRIBUTE as TABLE_ATTRIBUTE,
   DOCUMENT_TABLE_END_TOKEN as TABLE_END_TOKEN,
   DOCUMENT_TABLE_START_TOKEN as TABLE_START_TOKEN,
@@ -41,9 +49,12 @@ import { createUuidV4 } from '../../../lib/random-uuid.js'
 const DOCUMENT_SCHEMA_VERSION = COLLABORATIVE_DOCUMENT_SCHEMA_VERSION
 const MAX_ATTRIBUTE_JSON_LENGTH = 64 * 1024
 const MAX_DRAWING_FIELD_JSON_LENGTH = 20 * 1024 * 1024
+const MAX_SEGMENT_DATA_JSON_LENGTH = 20 * 1024 * 1024
 const EMPTY_DOCUMENT_DATA_STREAM = '\r\n'
+const DOCUMENT_FLAVOR_TRADITIONAL = 1 as DocumentFlavor
 
 type DocumentLists = Record<string, IListData>
+type DocumentReferenceSegment = IHeaderData | IFooterData
 type InlineRunAttribute = Omit<ITextRun, 'st' | 'ed'>
 type ParagraphAttribute = Omit<IParagraph, 'startIndex'>
 type SectionBreakAttribute = Omit<ISectionBreak, 'startIndex'>
@@ -615,6 +626,77 @@ function reconcileDrawingOrder(
   }
 }
 
+function getOrCreateSegmentContent(entity: Y.Map<unknown>): Y.Text {
+  const existing = entity.get(DOCUMENT_SEGMENT_CONTENT_KEY)
+  if (existing instanceof Y.Text) return existing
+
+  const content = new Y.Text()
+  entity.set(DOCUMENT_SEGMENT_CONTENT_KEY, content)
+  return content
+}
+
+function reconcileReferenceSegments(
+  segments: Y.Map<Y.Map<unknown>>,
+  nextSegments: Record<string, DocumentReferenceSegment>,
+): void {
+  for (const segmentId of [...segments.keys()]) {
+    if (!(segmentId in nextSegments)) segments.delete(segmentId)
+  }
+
+  for (const [segmentId, segment] of Object.entries(nextSegments)) {
+    let entity = segments.get(segmentId)
+    if (!entity) {
+      entity = new Y.Map<unknown>()
+      segments.set(segmentId, entity)
+    }
+
+    const content = getOrCreateSegmentContent(entity)
+    const body = segment.body ?? { dataStream: EMPTY_DOCUMENT_DATA_STREAM }
+    const nextDataStream = normalizeDataStream(body.dataStream)
+    const difference = findTextDifference(content.toString(), nextDataStream)
+    if (difference) {
+      if (difference.deleteCount > 0) {
+        content.delete(difference.index, difference.deleteCount)
+      }
+      if (difference.insertText) {
+        content.insert(difference.index, difference.insertText)
+      }
+    }
+    reconcileFormatting(content, { ...body, dataStream: nextDataStream })
+
+    const { body: _body, ...segmentData } = segment
+    const serialized = JSON.stringify(normalizeJsonValue(segmentData))
+    if (entity.get(DOCUMENT_SEGMENT_DATA_KEY) !== serialized) {
+      entity.set(DOCUMENT_SEGMENT_DATA_KEY, serialized)
+    }
+  }
+}
+
+function readReferenceSegments<T extends DocumentReferenceSegment>(
+  segments: Y.Map<Y.Map<unknown>>,
+): Record<string, T> {
+  const result: Record<string, T> = {}
+
+  for (const [segmentId, entity] of segments.entries()) {
+    const content = entity.get(DOCUMENT_SEGMENT_CONTENT_KEY)
+    const parsedData = parseJsonValue(
+      entity.get(DOCUMENT_SEGMENT_DATA_KEY),
+      MAX_SEGMENT_DATA_JSON_LENGTH,
+    )
+    const data = isRecord(parsedData)
+      ? (parsedData as Omit<T, 'body'>)
+      : undefined
+    if (!(content instanceof Y.Text) || !data) continue
+
+    result[segmentId] = {
+      ...data,
+      body: createBody(content),
+    } as T
+  }
+
+  return result
+}
+
 function findTableEnd(dataStream: string, startIndex: number): number | null {
   let depth = 0
   for (let index = startIndex; index < dataStream.length; index += 1) {
@@ -658,12 +740,20 @@ function createBody(content: Y.Text): IDocumentBody {
       const value = parseAttribute<ParagraphAttribute>(
         attributes[characterIndex]?.paragraph,
       )
-      paragraphs.push({ startIndex: characterIndex, ...value })
+      paragraphs.push({
+        startIndex: characterIndex,
+        ...value,
+        paragraphId: value?.paragraphId ?? `paragraph-${characterIndex}`,
+      })
     } else if (character === '\n') {
       const value = parseAttribute<SectionBreakAttribute>(
         attributes[characterIndex]?.sectionBreak,
       )
-      sectionBreaks.push({ startIndex: characterIndex, ...value })
+      sectionBreaks.push({
+        startIndex: characterIndex,
+        ...value,
+        sectionId: value?.sectionId ?? `section-${characterIndex}`,
+      })
     }
 
     if (character === TABLE_START_TOKEN) {
@@ -738,6 +828,8 @@ export interface LocalCollaborativeDocument {
   readonly tables: Y.Map<Y.Map<unknown>>
   readonly drawings: Y.Map<Y.Map<unknown>>
   readonly drawingOrder: Y.Array<string>
+  readonly headers: Y.Map<Y.Map<unknown>>
+  readonly footers: Y.Map<Y.Map<unknown>>
   isInitialized(): boolean
   initialize(initialDocument: IDocumentData): void
   applyDocumentData(documentData: IDocumentData, origin: unknown): void
@@ -754,6 +846,8 @@ export function createLocalCollaborativeDocument(
   const tables = document.getMap<Y.Map<unknown>>(DOCUMENT_TABLES_KEY)
   const drawings = document.getMap<Y.Map<unknown>>(DOCUMENT_DRAWINGS_KEY)
   const drawingOrder = document.getArray<string>(DOCUMENT_DRAWING_ORDER_KEY)
+  const headers = document.getMap<Y.Map<unknown>>(DOCUMENT_HEADERS_KEY)
+  const footers = document.getMap<Y.Map<unknown>>(DOCUMENT_FOOTERS_KEY)
   let destroyed = false
 
   const isInitialized = (): boolean =>
@@ -802,6 +896,20 @@ export function createLocalCollaborativeDocument(
           drawings.has(drawingId),
         ),
       )
+      reconcileReferenceSegments(headers, documentData.headers ?? {})
+      reconcileReferenceSegments(footers, documentData.footers ?? {})
+      const serializedHeaderFooterDrawingOrder = JSON.stringify(
+        normalizeJsonValue(documentData.headerFooterDrawingsOrder ?? []),
+      )
+      if (
+        properties.get(DOCUMENT_HEADER_FOOTER_DRAWING_ORDER_KEY) !==
+        serializedHeaderFooterDrawingOrder
+      ) {
+        properties.set(
+          DOCUMENT_HEADER_FOOTER_DRAWING_ORDER_KEY,
+          serializedHeaderFooterDrawingOrder,
+        )
+      }
     }, origin)
   }
 
@@ -812,6 +920,8 @@ export function createLocalCollaborativeDocument(
     tables,
     drawings,
     drawingOrder,
+    headers,
+    footers,
     isInitialized,
     initialize(initialDocument) {
       if (destroyed || isInitialized()) return
@@ -839,16 +949,34 @@ export function createLocalCollaborativeDocument(
       const parsedDocumentStyle = parseAttribute<IDocumentData['documentStyle']>(
         properties.get(DOCUMENT_DOCUMENT_STYLE_KEY),
       )
+      const parsedHeaderFooterDrawingOrder = parseJsonValue(
+        properties.get(DOCUMENT_HEADER_FOOTER_DRAWING_ORDER_KEY),
+      )
 
       return {
         ...structuredClone(initialDocument),
-        documentStyle:
-          parsedDocumentStyle ?? structuredClone(initialDocument.documentStyle),
+        documentStyle: {
+          ...(parsedDocumentStyle ??
+            structuredClone(initialDocument.documentStyle)),
+          documentFlavor:
+            parsedDocumentStyle?.documentFlavor ??
+            initialDocument.documentStyle?.documentFlavor ??
+            DOCUMENT_FLAVOR_TRADITIONAL,
+        },
         body: createBody(content),
         lists: parsedLists ?? {},
         tableSource: readTables(tables),
         drawings: readDrawings(drawings),
         drawingsOrder: drawingOrder.toArray(),
+        headers: readReferenceSegments<IHeaderData>(headers),
+        footers: readReferenceSegments<IFooterData>(footers),
+        headerFooterDrawingsOrder: Array.isArray(
+          parsedHeaderFooterDrawingOrder,
+        )
+          ? parsedHeaderFooterDrawingOrder.filter(
+              (value): value is string => typeof value === 'string',
+            )
+          : [],
       }
     },
     destroy() {

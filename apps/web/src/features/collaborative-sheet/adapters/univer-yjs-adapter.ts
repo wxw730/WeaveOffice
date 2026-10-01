@@ -1,6 +1,10 @@
-import type { ICellData, IDisposable } from '@univerjs/core'
+import type { ICellData, IDisposable, IRange } from '@univerjs/core'
 import type { FUniver } from '@univerjs/core/facade'
-import type { ISetRangeValuesMutationParams } from '@univerjs/sheets'
+import type {
+  IRemoveNumfmtMutationParams,
+  ISetNumfmtMutationParams,
+  ISetRangeValuesMutationParams,
+} from '@univerjs/sheets'
 import type { ISheetValueChangedEventParams } from '@univerjs/sheets/facade'
 import type * as Y from 'yjs'
 
@@ -8,13 +12,13 @@ import {
   materializeDocumentImageCellData,
   persistDocumentImageCellData,
   type DocumentImageStorageContext,
-} from '../../documents'
-import {
-  parseCellIdentityKey,
-  toCollaborativeCellData,
-  type LocalCollaborativeSheet,
-  type LocalCollaborativeWorkbook,
-} from '../collaboration'
+} from '../../documents/document-image-model'
+import { parseCellIdentityKey } from '../collaboration/cell-key'
+import { toCollaborativeCellData } from '../collaboration/collaborative-cell-data'
+import type {
+  LocalCollaborativeSheet,
+  LocalCollaborativeWorkbook,
+} from '../collaboration/local-collaborative-workbook'
 import type { UniverYjsRemoteApplyGuard } from './univer-yjs-remote-apply-guard'
 
 interface ChangedCell {
@@ -32,11 +36,13 @@ type ResettableCellData = Omit<ICellData, 'custom'> & {
   custom: ICellData['custom'] | null
 }
 
-/** Univer 0.25.1 mutation used to replay peer values without user-edit checks. */
+/** Univer mutation used to replay peer values without user-edit checks. */
 export const REMOTE_CELL_VALUE_MUTATION_ID = 'sheet.mutation.set-range-values'
 export const REMOTE_CELL_VALUE_EXECUTION_OPTIONS = {
   fromCollab: true,
 } as const
+const SET_NUMFMT_MUTATION_ID = 'sheet.mutation.set.numfmt'
+const REMOVE_NUMFMT_MUTATION_ID = 'sheet.mutation.remove.numfmt'
 
 function createOverwriteCellData(data: ICellData): ICellData {
   const resettableData: ResettableCellData = {
@@ -53,7 +59,7 @@ function createOverwriteCellData(data: ICellData): ICellData {
   }
 
   // Univer accepts null for `custom` when applying a range mutation and uses it
-  // to remove an existing property, although ICellData 0.25.1 omits that null.
+  // to remove an existing property, although ICellData omits that null.
   return resettableData as ICellData
 }
 
@@ -82,6 +88,7 @@ export class UniverYjsAdapter {
     event: Y.YMapEvent<Y.Map<unknown>>,
   ) => void
   private readonly univerBeforeCommandListener: IDisposable
+  private readonly univerCommandExecutedListener: IDisposable
   private readonly univerValueChangedListener: IDisposable
   private readonly formulaResultParams = new WeakSet<object>()
   private readonly ignoredValueChangeParams = new WeakSet<object>()
@@ -123,6 +130,26 @@ export class UniverYjsAdapter {
       options.univerAPI.Event.SheetValueChanged,
       (event) => this.handleUniverValueChanged(event),
     )
+    this.univerCommandExecutedListener = options.univerAPI.addEvent(
+      options.univerAPI.Event.CommandExecuted,
+      (event) => {
+        if (event.id === SET_NUMFMT_MUTATION_ID) {
+          const params = event.params as ISetNumfmtMutationParams
+          this.handleNumfmtMutation(
+            params.unitId,
+            params.subUnitId,
+            Object.values(params.values).flatMap(({ ranges }) => ranges),
+          )
+        } else if (event.id === REMOVE_NUMFMT_MUTATION_ID) {
+          const params = event.params as IRemoveNumfmtMutationParams
+          this.handleNumfmtMutation(
+            params.unitId,
+            params.subUnitId,
+            params.ranges,
+          )
+        }
+      },
+    )
   }
 
   getTransactionOrigin(): unknown {
@@ -136,6 +163,7 @@ export class UniverYjsAdapter {
 
     this.disposed = true
     this.univerBeforeCommandListener.dispose()
+    this.univerCommandExecutedListener.dispose()
     this.univerValueChangedListener.dispose()
     this.options.collaborativeWorkbook.sheets.unobserve(this.sheetsObserver)
 
@@ -197,7 +225,7 @@ export class UniverYjsAdapter {
             row,
             column,
             data:
-              data === null
+              data == null
                 ? null
                 : toCollaborativeCellData(
                     this.options.imageStorage
@@ -235,6 +263,82 @@ export class UniverYjsAdapter {
           } else {
             collaborativeSheet.setCell(change.row, change.column, change.data)
           }
+        }
+      }
+    }, this.localOrigin)
+  }
+
+  /**
+   * Univer 1.x applies number formats through a dedicated service and does not
+   * emit `SheetValueChanged` for SetNumfmtMutation/RemoveNumfmtMutation. Read
+   * the cells after those native mutations and persist their final resolved
+   * style through the same collaborative cell model used by normal edits.
+   */
+  private handleNumfmtMutation(
+    unitId: string,
+    sheetId: string,
+    ranges: readonly IRange[],
+  ): void {
+    if (
+      this.disposed ||
+      unitId !== this.options.workbookId ||
+      this.applyingYjsChanges > 0 ||
+      this.options.remoteApplyGuard.isApplying
+    ) {
+      return
+    }
+
+    const collaborativeSheet =
+      this.options.collaborativeWorkbook.getSheet(sheetId)
+    const facadeWorkbook = this.options.univerAPI.getWorkbook(unitId)
+    const worksheet = facadeWorkbook?.getSheetBySheetId(sheetId)?.getSheet()
+    const styles = facadeWorkbook?.getWorkbook().getStyles()
+
+    if (!collaborativeSheet || !worksheet || !styles) {
+      return
+    }
+
+    const changedCells = new Map<string, ChangedCell>()
+
+    for (const range of ranges) {
+      for (let row = range.startRow; row <= range.endRow; row += 1) {
+        for (
+          let column = range.startColumn;
+          column <= range.endColumn;
+          column += 1
+        ) {
+          const data = worksheet.getCellRaw(row, column)
+          changedCells.set(`${row}:${column}`, {
+            row,
+            column,
+            data:
+              data == null
+                ? null
+                : toCollaborativeCellData(
+                    this.options.imageStorage
+                      ? persistDocumentImageCellData(
+                          data,
+                          collaborativeSheet.getCell(row, column),
+                          this.options.imageStorage,
+                        )
+                      : data,
+                    styles.getStyleByCell(data) ?? undefined,
+                  ),
+          })
+        }
+      }
+    }
+
+    if (changedCells.size === 0) {
+      return
+    }
+
+    this.options.collaborativeWorkbook.document.transact(() => {
+      for (const { row, column, data } of changedCells.values()) {
+        if (data === null) {
+          collaborativeSheet.deleteCell(row, column)
+        } else {
+          collaborativeSheet.setCell(row, column, data)
         }
       }
     }, this.localOrigin)
@@ -354,6 +458,7 @@ export class UniverYjsAdapter {
             unitId: this.options.workbookId,
             subUnitId: sheetId,
             cellValue,
+            isOverrideStyle: true,
           },
           REMOTE_CELL_VALUE_EXECUTION_OPTIONS,
         )

@@ -16,7 +16,7 @@ import {
   normalizeDocumentImageDrawing,
   persistDocumentImageDrawing,
   type DocumentImageStorageContext,
-} from '../../documents'
+} from '../../documents/document-image-model'
 
 interface SheetDrawingObserver {
   drawings: Y.Map<CollaborativeDrawingData>

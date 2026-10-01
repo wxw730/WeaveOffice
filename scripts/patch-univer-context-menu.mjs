@@ -1,6 +1,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
+const expectedUniverUiVersion = '1.0.2'
 const univerUiBundlePaths = [
   'node_modules/@univerjs/ui/lib/es/index.js',
   'node_modules/@univerjs/ui/lib/index.js',
@@ -8,15 +9,20 @@ const univerUiBundlePaths = [
 ]
 const contextMenuStart = 'function ContextMenuMenuItem(props) {'
 const contextMenuEnd = 'function useContextGroupHiddenStates'
-const stalePositionResetPattern =
-  /^(\t+)setSubmenuPositionReady\(false\);\n\1setSubmenuVisible\(true\);/gm
-const guardedPositionResetPattern =
-  /^(\t+)if \(!submenuVisible\) setSubmenuPositionReady\(false\);\n\1setSubmenuVisible\(true\);/gm
-const submenuOpenPattern = /^(\t+)setSubmenuVisible\(true\);/gm
 const delayedSubmenuClosePattern =
-  /(\tconst scheduleSubmenuClose = [^\n]+\n)\t\tclearSubmenuCloseTimer\(\);\n\t\tsubmenuCloseTimerRef\.current = setTimeout\(\(\) => \{\n\t\t\tsubmenuCloseTimerRef\.current = null;\n\t\t\tsetSubmenuVisible\(false\);\n\t\t\}, 500\);(\n\t\}, \[clearSubmenuCloseTimer\]\);)/g
+  /(\tconst scheduleSubmenuClose = [^\n]+\n)\t\tclearSubmenuCloseTimer\(\);\n\t\tsubmenuCloseTimerRef\.current = setTimeout\(\(\) => \{\n\t\t\tsubmenuCloseTimerRef\.current = null;\n\t\t\tcloseSubmenu\(\);\n\t\t\}, 500\);(\n\t\}, \[clearSubmenuCloseTimer, closeSubmenu\]\);)/g
 const immediateSubmenuClosePattern =
-  /\tconst scheduleSubmenuClose = [^\n]+\n\t\tclearSubmenuCloseTimer\(\);\n\t\tsetSubmenuVisible\(false\);\n\t\}, \[clearSubmenuCloseTimer\]\);/g
+  /\tconst scheduleSubmenuClose = [^\n]+\n\t\tcloseSubmenu\(\);\n\t\}, \[clearSubmenuCloseTimer, closeSubmenu\]\);/g
+
+const packageJson = JSON.parse(
+  await readFile(resolve('node_modules/@univerjs/ui/package.json'), 'utf8'),
+)
+if (packageJson.version !== expectedUniverUiVersion) {
+  throw new Error(
+    `Unsupported @univerjs/ui version ${packageJson.version}; expected ${expectedUniverUiVersion}. Review the context-menu patch before upgrading Univer.`,
+  )
+}
+
 let patchedBundleCount = 0
 
 for (const bundlePath of univerUiBundlePaths) {
@@ -34,35 +40,7 @@ for (const bundlePath of univerUiBundlePaths) {
   const beforeSection = source.slice(0, sectionStart)
   const contextMenuSection = source.slice(sectionStart, sectionEnd)
   const afterSection = source.slice(sectionEnd)
-  const staleResetCount = [
-    ...contextMenuSection.matchAll(stalePositionResetPattern),
-  ].length
-  const guardedResetCount = [
-    ...contextMenuSection.matchAll(guardedPositionResetPattern),
-  ].length
-  const submenuOpenCount = [
-    ...contextMenuSection.matchAll(submenuOpenPattern),
-  ].length
-
-  const positionResetCount = staleResetCount + guardedResetCount
-  if (
-    submenuOpenCount !== 2 ||
-    (positionResetCount !== 0 && positionResetCount !== 2)
-  ) {
-    throw new Error(
-      `Unexpected Univer context-menu source in ${bundlePath}: expected two submenu position resets.`,
-    )
-  }
-
   let patchedContextMenuSection = contextMenuSection
-    .replace(
-      stalePositionResetPattern,
-      (_match, indentation) => `${indentation}setSubmenuVisible(true);`,
-    )
-    .replace(
-      guardedPositionResetPattern,
-      (_match, indentation) => `${indentation}setSubmenuVisible(true);`,
-    )
 
   const delayedCloseCount = [
     ...patchedContextMenuSection.matchAll(delayedSubmenuClosePattern),
@@ -73,7 +51,7 @@ for (const bundlePath of univerUiBundlePaths) {
   if (delayedCloseCount === 1 && immediateCloseCount === 0) {
     patchedContextMenuSection = patchedContextMenuSection.replace(
       delayedSubmenuClosePattern,
-      '$1\t\tclearSubmenuCloseTimer();\n\t\tsetSubmenuVisible(false);$2',
+      '$1\t\tcloseSubmenu();$2',
     )
   } else if (delayedCloseCount !== 0 || immediateCloseCount !== 1) {
     throw new Error(
@@ -100,6 +78,6 @@ if (patchedBundleCount > 0) {
 
 console.log(
   patchedBundleCount > 0
-    ? `Applied instant Univer context-menu submenu switching patch to ${patchedBundleCount} bundle(s) for @univerjs/ui 0.25.1.`
-    : 'Verified instant Univer context-menu submenu switching patch for @univerjs/ui 0.25.1.',
+    ? `Applied instant Univer context-menu submenu switching patch to ${patchedBundleCount} bundle(s) for @univerjs/ui ${expectedUniverUiVersion}.`
+    : `Verified instant Univer context-menu submenu switching patch for @univerjs/ui ${expectedUniverUiVersion}.`,
 )

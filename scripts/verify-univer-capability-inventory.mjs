@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const EXPECTED_UNIVER_VERSION = '0.25.1'
+const EXPECTED_UNIVER_VERSION = '1.0.2'
 const INVENTORY_START = '<!-- generated-univer-api-inventory:start -->'
 const INVENTORY_END = '<!-- generated-univer-api-inventory:end -->'
 const PACKAGE_NAMES = [

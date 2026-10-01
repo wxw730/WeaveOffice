@@ -554,11 +554,26 @@ async function verify(): Promise<void> {
   assert.equal(multilineCell.v, undefined)
   assert.equal(multilineCell.t, 1)
   assert.equal(multilineCell.p.body.dataStream, '第一行\r第二行\r\n')
-  assert.deepEqual(multilineCell.p.body.paragraphs, [
-    { startIndex: 3 },
-    { startIndex: 7 },
-  ])
-  assert.deepEqual(multilineCell.p.body.sectionBreaks, [{ startIndex: 8 }])
+  assert.deepEqual(
+    multilineCell.p.body.paragraphs?.map((paragraph) => paragraph.startIndex),
+    [3, 7],
+  )
+  assert(
+    multilineCell.p.body.paragraphs?.every(
+      (paragraph) => typeof paragraph.paragraphId === 'string',
+    ),
+  )
+  assert.deepEqual(
+    multilineCell.p.body.sectionBreaks?.map(
+      (sectionBreak) => sectionBreak.startIndex,
+    ),
+    [8],
+  )
+  assert(
+    multilineCell.p.body.sectionBreaks?.every(
+      (sectionBreak) => typeof sectionBreak.sectionId === 'string',
+    ),
+  )
   assert.equal(multilineCell.p.body.textRuns?.[0]?.ts?.ff, '微软雅黑')
   assert.equal(multilineCell.p.body.textRuns?.[0]?.ts?.fs, 10)
   assert.equal(multilineCell.p.body.textRuns?.[0]?.ts?.cl?.rgb, '#1F4E78')
@@ -567,10 +582,15 @@ async function verify(): Promise<void> {
   assert(richTextCell?.p?.body)
   assert.equal(richTextCell.v, undefined)
   assert.equal(richTextCell.p.body.dataStream, '普通红色\r蓝色\r\n')
-  assert.deepEqual(richTextCell.p.body.paragraphs, [
-    { startIndex: 4 },
-    { startIndex: 7 },
-  ])
+  assert.deepEqual(
+    richTextCell.p.body.paragraphs?.map((paragraph) => paragraph.startIndex),
+    [4, 7],
+  )
+  assert(
+    richTextCell.p.body.paragraphs?.every(
+      (paragraph) => typeof paragraph.paragraphId === 'string',
+    ),
+  )
   assert.equal(richTextCell.p.body.textRuns?.length, 3)
   assert.deepEqual(richTextCell.p.body.textRuns?.map((run) => [run.st, run.ed]), [
     [0, 2],

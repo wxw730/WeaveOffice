@@ -47,7 +47,11 @@ import {
   MoveConditionalRuleMutation,
   UniverSheetsConditionalFormattingPlugin,
 } from '@univerjs/sheets-conditional-formatting'
-import { UniverSheetsConditionalFormattingUIPlugin } from '@univerjs/sheets-conditional-formatting-ui'
+import {
+  AddDataBarConditionalRuleCommand,
+  AddIconSetConditionalRuleCommand,
+  UniverSheetsConditionalFormattingUIPlugin,
+} from '@univerjs/sheets-conditional-formatting-ui'
 import { UniverSheetsDataValidationPlugin } from '@univerjs/sheets-data-validation'
 import { UniverSheetsDataValidationUIPlugin } from '@univerjs/sheets-data-validation-ui'
 import {
@@ -534,7 +538,7 @@ export async function createStandaloneSpreadsheet(
 
   const getSelectionRenderService = (): SelectionRenderService | undefined => {
     const renderManager = univer.__getInjector().get(IRenderManagerService)
-    const render = renderManager.getRenderById(workbookData.id)
+    const render = renderManager.getRenderUnitById(workbookData.id)
 
     if (!render) {
       return undefined
@@ -559,7 +563,7 @@ export async function createStandaloneSpreadsheet(
         const skeletonManager = univer
           .__getInjector()
           .get(IRenderManagerService)
-          .getRenderById(workbookData.id)
+          .getRenderUnitById(workbookData.id)
           ?.with(SheetSkeletonManagerService)
 
         clearReadonlySelectionSubscription()
@@ -684,7 +688,12 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(UniverSheetsDataValidationPlugin)
     univer.registerPlugin(UniverSheetsDataValidationUIPlugin)
     univer.registerPlugin(UniverSheetsConditionalFormattingPlugin)
-    univer.registerPlugin(UniverSheetsConditionalFormattingUIPlugin)
+    univer.registerPlugin(UniverSheetsConditionalFormattingUIPlugin, {
+      menu: {
+        [AddDataBarConditionalRuleCommand.id]: { hidden: true },
+        [AddIconSetConditionalRuleCommand.id]: { hidden: true },
+      },
+    })
     univer.registerPlugin(UniverSheetsNotePlugin)
     univer.registerPlugin(UniverSheetsNoteUIPlugin)
     univer.registerPlugin(UniverSheetsNumfmtPlugin)
@@ -692,7 +701,11 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(UniverSheetsSortPlugin)
     univer.registerPlugin(UniverSheetsSortUIPlugin)
     univer.registerPlugin(UniverSheetsDrawingPlugin)
-    univer.registerPlugin(UniverSheetsDrawingUIPlugin)
+    univer.registerPlugin(UniverSheetsDrawingUIPlugin, {
+      menu: {
+        'sheet.menu.worksheet-background-image': { hidden: true },
+      },
+    })
 
     if (options.user) {
       univer.__getInjector().get(UserManagerService).setCurrentUser({
@@ -1115,7 +1128,7 @@ export async function createStandaloneSpreadsheet(
       const scrollState = univer
         .__getInjector()
         .get(IRenderManagerService)
-        .getRenderById(workbookData.id)
+        .getRenderUnitById(workbookData.id)
         ?.with(SheetScrollManagerService)
         .getScrollStateByParam({
           sheetId,
@@ -1159,8 +1172,6 @@ export async function createStandaloneSpreadsheet(
       const current = range.getNote()
       range.createOrUpdateNote({
         id: current?.id ?? `note-${createUuidV4()}`,
-        row,
-        col: column,
         note: content,
         width,
         height,

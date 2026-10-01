@@ -1,9 +1,12 @@
 import type {
+  DocumentFlavor,
   ICustomBlock,
   IDocDrawingBase,
   IDocumentBody,
   IDocumentData,
   IDocumentStyle,
+  IFooterData,
+  IHeaderData,
   IListData,
   IParagraph,
   ISectionBreak,
@@ -22,6 +25,9 @@ import {
   DOCUMENT_DRAWING_FIELD_PREFIX,
   DOCUMENT_DRAWING_ORDER_KEY,
   DOCUMENT_DRAWINGS_KEY,
+  DOCUMENT_FOOTERS_KEY,
+  DOCUMENT_HEADERS_KEY,
+  DOCUMENT_HEADER_FOOTER_DRAWING_ORDER_KEY,
   DOCUMENT_INLINE_RUN_ATTRIBUTE,
   DOCUMENT_KIND_KEY,
   DOCUMENT_LISTS_KEY,
@@ -30,6 +36,8 @@ import {
   DOCUMENT_PROPERTIES_KEY,
   DOCUMENT_SCHEMA_VERSION_KEY,
   DOCUMENT_SECTION_BREAK_ATTRIBUTE,
+  DOCUMENT_SEGMENT_CONTENT_KEY,
+  DOCUMENT_SEGMENT_DATA_KEY,
   DOCUMENT_TABLE_ATTRIBUTE,
   DOCUMENT_TABLE_END_TOKEN,
   DOCUMENT_TABLE_START_TOKEN,
@@ -39,7 +47,10 @@ import * as Y from 'yjs'
 
 const MAX_ATTRIBUTE_JSON_LENGTH = 64 * 1024
 const MAX_DRAWING_FIELD_JSON_LENGTH = 20 * 1024 * 1024
+const MAX_SEGMENT_DATA_JSON_LENGTH = 20 * 1024 * 1024
+const DOCUMENT_FLAVOR_TRADITIONAL = 1 as DocumentFlavor
 const DEFAULT_DOCUMENT_STYLE: IDocumentStyle = {
+  documentFlavor: DOCUMENT_FLAVOR_TRADITIONAL,
   pageSize: { width: 595, height: 842 },
   marginTop: 72,
   marginBottom: 72,
@@ -48,6 +59,7 @@ const DEFAULT_DOCUMENT_STYLE: IDocumentStyle = {
 }
 
 type DocumentLists = Record<string, IListData>
+type DocumentReferenceSegment = IHeaderData | IFooterData
 type InlineRunAttribute = Omit<ITextRun, 'st' | 'ed'>
 type ParagraphAttribute = Omit<IParagraph, 'startIndex'>
 type SectionBreakAttribute = Omit<ISectionBreak, 'startIndex'>
@@ -183,12 +195,20 @@ function createBody(content: Y.Text): IDocumentBody {
       const value = parseAttribute<ParagraphAttribute>(
         attributes[characterIndex]?.paragraph,
       )
-      paragraphs.push({ startIndex: characterIndex, ...value })
+      paragraphs.push({
+        startIndex: characterIndex,
+        ...value,
+        paragraphId: value?.paragraphId ?? `paragraph-${characterIndex}`,
+      })
     } else if (character === '\n') {
       const value = parseAttribute<SectionBreakAttribute>(
         attributes[characterIndex]?.sectionBreak,
       )
-      sectionBreaks.push({ startIndex: characterIndex, ...value })
+      sectionBreaks.push({
+        startIndex: characterIndex,
+        ...value,
+        sectionId: value?.sectionId ?? `section-${characterIndex}`,
+      })
     }
 
     if (character === DOCUMENT_TABLE_START_TOKEN) {
@@ -305,6 +325,30 @@ function readDrawings(
   return result
 }
 
+function readReferenceSegments<T extends DocumentReferenceSegment>(
+  segments: Y.Map<Y.Map<unknown>>,
+): Record<string, T> {
+  const result: Record<string, T> = {}
+
+  for (const [segmentId, entity] of segments.entries()) {
+    const content = entity.get(DOCUMENT_SEGMENT_CONTENT_KEY)
+    const parsedData = parseJsonValue(
+      entity.get(DOCUMENT_SEGMENT_DATA_KEY),
+      MAX_SEGMENT_DATA_JSON_LENGTH,
+    )
+    const data = isRecord(parsedData)
+      ? (parsedData as Omit<T, 'body'>)
+      : undefined
+    if (!(content instanceof Y.Text) || !data) continue
+    result[segmentId] = {
+      ...data,
+      body: createBody(content),
+    } as T
+  }
+
+  return result
+}
+
 export function decodeCollaborativeDocumentUpdate(
   update: Uint8Array,
 ): IDocumentData {
@@ -316,7 +360,8 @@ export function decodeCollaborativeDocumentUpdate(
     const schemaVersion = meta.get(DOCUMENT_SCHEMA_VERSION_KEY)
     const kind = meta.get(DOCUMENT_KIND_KEY)
     if (
-      schemaVersion !== COLLABORATIVE_DOCUMENT_SCHEMA_VERSION ||
+      (schemaVersion !== COLLABORATIVE_DOCUMENT_SCHEMA_VERSION &&
+        schemaVersion !== 4) ||
       kind !== 'document'
     ) {
       throw new CollaborativeDocumentDecodeError(
@@ -332,13 +377,20 @@ export function decodeCollaborativeDocumentUpdate(
     const documentStyle = parseAttribute<IDocumentStyle>(
       properties.get(DOCUMENT_DOCUMENT_STYLE_KEY),
     )
+    const headerFooterDrawingsOrder = parseJsonValue(
+      properties.get(DOCUMENT_HEADER_FOOTER_DRAWING_ORDER_KEY),
+    )
 
     return {
       id: 'exported-document',
       title: '导出的文档',
       locale: 'zhCN' as IDocumentData['locale'],
       body: createBody(document.getText(DOCUMENT_CONTENT_KEY)),
-      documentStyle: documentStyle ?? structuredClone(DEFAULT_DOCUMENT_STYLE),
+      documentStyle: {
+        ...(documentStyle ?? structuredClone(DEFAULT_DOCUMENT_STYLE)),
+        documentFlavor:
+          documentStyle?.documentFlavor ?? DOCUMENT_FLAVOR_TRADITIONAL,
+      },
       lists: lists ?? {},
       tableSource: readTables(
         document.getMap<Y.Map<unknown>>(DOCUMENT_TABLES_KEY),
@@ -349,6 +401,17 @@ export function decodeCollaborativeDocumentUpdate(
       drawingsOrder: document
         .getArray<string>(DOCUMENT_DRAWING_ORDER_KEY)
         .toArray(),
+      headers: readReferenceSegments<IHeaderData>(
+        document.getMap<Y.Map<unknown>>(DOCUMENT_HEADERS_KEY),
+      ),
+      footers: readReferenceSegments<IFooterData>(
+        document.getMap<Y.Map<unknown>>(DOCUMENT_FOOTERS_KEY),
+      ),
+      headerFooterDrawingsOrder: Array.isArray(headerFooterDrawingsOrder)
+        ? headerFooterDrawingsOrder.filter(
+            (value): value is string => typeof value === 'string',
+          )
+        : [],
     }
   } catch (error) {
     if (error instanceof CollaborativeDocumentDecodeError) throw error

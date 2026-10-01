@@ -5,12 +5,16 @@ import type {
   BaselineOffset,
   BooleanNumber,
   DashStyleType,
+  DocumentFlavor,
   HorizontalAlign,
   IDocDrawingBase,
   IDocumentData,
   IDocumentStyle,
+  IFooterData,
+  IHeaderData,
   IListData,
   IParagraph,
+  ISectionBreak,
   IParagraphBorder,
   IParagraphStyle,
   ITable,
@@ -21,6 +25,7 @@ import type {
   ITableRow,
   ITextRun,
   ITextStyle,
+  NamedStyleType,
   SpacingRule,
   TabStopAlignment,
   VerticalAlignmentType,
@@ -45,6 +50,7 @@ const MAX_SINGLE_IMAGE_BYTES = 10 * 1024 * 1024
 
 const FALSE = 0 as BooleanNumber
 const TRUE = 1 as BooleanNumber
+const DOCUMENT_FLAVOR_TRADITIONAL = 1 as DocumentFlavor
 const HORIZONTAL_LEFT = 1 as HorizontalAlign
 const HORIZONTAL_CENTER = 2 as HorizontalAlign
 const HORIZONTAL_RIGHT = 3 as HorizontalAlign
@@ -61,6 +67,11 @@ const BASELINE_SUPERSCRIPT = 3 as BaselineOffset
 const TAB_START = 1 as TabStopAlignment
 const TAB_CENTER = 2 as TabStopAlignment
 const TAB_END = 3 as TabStopAlignment
+const NAMED_STYLE_NORMAL = 1 as NamedStyleType
+const NAMED_STYLE_TITLE = 2 as NamedStyleType
+const NAMED_STYLE_SUBTITLE = 3 as NamedStyleType
+const NAMED_STYLE_HEADING_1 = 4 as NamedStyleType
+const NAMED_STYLE_HEADING_5 = 8 as NamedStyleType
 
 const TABLE_ROW_START_TOKEN = '\x1B'
 const TABLE_CELL_START_TOKEN = '\x1C'
@@ -120,6 +131,7 @@ interface ComposerOptions {
 
 interface DocumentSettings {
   defaultTabStop?: number
+  evenAndOddHeaders?: BooleanNumber
 }
 
 interface DocumentTheme {
@@ -415,6 +427,21 @@ function parseRelationships(xml: string | undefined): Map<string, ImageRelations
     if (id && target && type) result.set(id, { target, type })
   }
   return result
+}
+
+function resolveRelationshipTarget(sourcePart: string, target: string): string {
+  if (target.startsWith('/')) return path.posix.normalize(target.slice(1))
+  return path.posix.normalize(
+    path.posix.join(path.posix.dirname(sourcePart), target),
+  )
+}
+
+function relationshipsPartPath(sourcePart: string): string {
+  return path.posix.join(
+    path.posix.dirname(sourcePart),
+    '_rels',
+    `${path.posix.basename(sourcePart)}.rels`,
+  )
 }
 
 function parseNumbering(xml: string | undefined): Map<string, NumberingDefinition> {
@@ -784,6 +811,11 @@ function parseParagraphStyle(
     style.horizontalAlign = alignments[alignment]
   }
 
+  const outlineLevel = numberAttribute(child(properties, 'w:outlineLvl'), 'w:val')
+  if (outlineLevel !== undefined && outlineLevel >= 0 && outlineLevel <= 9) {
+    style.outlineLevel = outlineLevel
+  }
+
   const spacing = child(properties, 'w:spacing')
   const above = numberAttribute(spacing, 'w:before')
   const below = numberAttribute(spacing, 'w:after')
@@ -873,15 +905,46 @@ function parseParagraphStyle(
 function namedStyleType(
   styleId: string | undefined,
   styleName: string | undefined,
-): number | undefined {
+  outlineLevel: number | undefined,
+): NamedStyleType | undefined {
   const value = `${styleId ?? ''} ${styleName ?? ''}`.trim().toLowerCase()
-  if (!value) return undefined
   const heading = value.match(/(?:heading|标题)\s*([1-5])/u)
-  if (heading) return 3 + Number(heading[1])
-  if (/(?:^|\s)(?:subtitle|副标题)(?:\s|$)/u.test(value)) return 3
-  if (/(?:^|\s)(?:title|标题)(?:\s|$)/u.test(value)) return 2
-  if (/(?:^|\s)(?:normal|正文)(?:\s|$)/u.test(value)) return 1
+  if (heading) {
+    return (NAMED_STYLE_HEADING_1 + Number(heading[1]) - 1) as NamedStyleType
+  }
+  if (/(?:^|\s)(?:subtitle|副标题)(?:\s|$)/u.test(value)) {
+    return NAMED_STYLE_SUBTITLE
+  }
+  if (/(?:^|\s)(?:title|标题)(?:\s|$)/u.test(value)) {
+    return NAMED_STYLE_TITLE
+  }
+  if (/(?:^|\s)(?:normal|正文)(?:\s|$)/u.test(value)) {
+    return NAMED_STYLE_NORMAL
+  }
+  if (outlineLevel !== undefined && outlineLevel >= 0 && outlineLevel <= 4) {
+    return (NAMED_STYLE_HEADING_1 + outlineLevel) as NamedStyleType
+  }
   return undefined
+}
+
+function createOutlineNavigationParagraphStyle(
+  style: IParagraphStyle | undefined,
+  paragraphId: string,
+): IParagraphStyle | undefined {
+  const namedType = style?.namedStyleType
+  const isHeading =
+    namedType !== undefined &&
+    namedType >= NAMED_STYLE_HEADING_1 &&
+    namedType <= NAMED_STYLE_HEADING_5
+  if (!style || (namedType !== NAMED_STYLE_TITLE && !isHeading)) return style
+
+  return {
+    ...style,
+    headingId: paragraphId,
+    ...(isHeading
+      ? { outlineLevel: namedType - NAMED_STYLE_HEADING_1 }
+      : {}),
+  }
 }
 
 class DocumentStyleResolver {
@@ -923,11 +986,18 @@ class DocumentStyleResolver {
     const styleId = attribute(child(properties, 'w:pStyle'), 'w:val')
     const definition = this.resolveDefinition(styleId)
     const direct = parseParagraphStyle(properties, this.theme)
-    const namedType = namedStyleType(styleId, definition?.name)
-    const paragraphStyle = mergeParagraphStyles(
+    const inheritedParagraphStyle = mergeParagraphStyles(
       this.defaultParagraphStyle,
       definition?.paragraphStyle,
       direct,
+    )
+    const namedType = namedStyleType(
+      styleId,
+      definition?.name,
+      inheritedParagraphStyle?.outlineLevel,
+    )
+    const paragraphStyle = mergeParagraphStyles(
+      inheritedParagraphStyle,
       namedType === undefined ? undefined : { namedStyleType: namedType },
     )
     const paragraphMarkRun = parseRunStyle(child(properties, 'w:rPr'), this.theme)
@@ -1018,6 +1088,9 @@ function parseDocumentSettings(xml: string | undefined): DocumentSettings {
   const defaultTabStop = numberAttribute(child(root, 'w:defaultTabStop'), 'w:val')
   return {
     ...(defaultTabStop !== undefined ? { defaultTabStop: defaultTabStop / 20 } : {}),
+    ...(toggleIsEnabled(child(root, 'w:evenAndOddHeaders'))
+      ? { evenAndOddHeaders: TRUE }
+      : {}),
   }
 }
 
@@ -1165,7 +1238,7 @@ class DocumentComposer {
   private dataStream = ''
   private readonly textRuns: ITextRun[] = []
   private readonly paragraphs: IParagraph[] = []
-  private readonly sectionBreaks: Array<{ startIndex: number }> = []
+  private readonly sectionBreaks: ISectionBreak[] = []
   private readonly tableAnchors: Array<{
     startIndex: number
     endIndex: number
@@ -1394,10 +1467,16 @@ class DocumentComposer {
     if (parsedRuns.length > 0 || textBoxContents.length === 0) {
       const startIndex = this.dataStream.length
       this.dataStream += '\r'
+      const paragraphId = randomUUID()
+      const paragraphStyle = createOutlineNavigationParagraphStyle(
+        resolvedStyle.paragraphStyle,
+        paragraphId,
+      )
       const paragraph: IParagraph = {
         startIndex,
-        ...(resolvedStyle.paragraphStyle
-          ? { paragraphStyle: resolvedStyle.paragraphStyle }
+        paragraphId,
+        ...(paragraphStyle
+          ? { paragraphStyle }
           : {}),
         ...(this.paragraphBullet(properties)
           ? { bullet: this.paragraphBullet(properties) }
@@ -1621,7 +1700,10 @@ class DocumentComposer {
         }
         const sectionStart = this.dataStream.length
         this.dataStream += '\n'
-        this.sectionBreaks.push({ startIndex: sectionStart })
+        this.sectionBreaks.push({
+          startIndex: sectionStart,
+          sectionId: randomUUID(),
+        })
         this.dataStream += TABLE_CELL_END_TOKEN
       }
       this.dataStream += TABLE_ROW_END_TOKEN
@@ -1685,7 +1767,10 @@ class DocumentComposer {
 
     const trailingParagraph = this.dataStream.length
     this.dataStream += '\r'
-    this.paragraphs.push({ startIndex: trailingParagraph })
+    this.paragraphs.push({
+      startIndex: trailingParagraph,
+      paragraphId: randomUUID(),
+    })
   }
 
   async appendBody(body: XmlElement): Promise<void> {
@@ -1701,7 +1786,10 @@ class DocumentComposer {
     }
     const sectionStart = this.dataStream.length
     this.dataStream += '\n'
-    this.sectionBreaks.push({ startIndex: sectionStart })
+    this.sectionBreaks.push({
+      startIndex: sectionStart,
+      sectionId: randomUUID(),
+    })
   }
 
   createDocument(
@@ -1718,6 +1806,7 @@ class DocumentComposer {
     const marginRight = numberAttribute(pageMargins, 'w:right')
 
     const documentStyle: IDocumentStyle = {
+      documentFlavor: DOCUMENT_FLAVOR_TRADITIONAL,
       pageSize: {
         width: pageWidth ? pageWidth / 20 : 595,
         height: pageHeight ? pageHeight / 20 : 842,
@@ -1777,6 +1866,70 @@ class DocumentComposer {
   }
 }
 
+type HeaderFooterKind = 'header' | 'footer'
+type HeaderFooterData = IHeaderData | IFooterData
+
+async function importHeaderFooterPart(
+  kind: HeaderFooterKind,
+  relationship: ImageRelationship,
+  options: Omit<ComposerOptions, 'relationships'>,
+): Promise<{ data: HeaderFooterData; imageFiles: DocumentImportedImageFile[]; stats: DocumentImportStats } | undefined> {
+  const partPath = resolveRelationshipTarget('word/document.xml', relationship.target)
+  if (!partPath.startsWith('word/')) {
+    options.warnings.add(`部分${kind === 'header' ? '页眉' : '页脚'}路径无效，已跳过。`)
+    return undefined
+  }
+  const xml = await readZipText(options.zip, partPath)
+  if (!xml) {
+    options.warnings.add(`部分${kind === 'header' ? '页眉' : '页脚'}内容缺失，已跳过。`)
+    return undefined
+  }
+  const root = findFirst(parseXml(xml), kind === 'header' ? 'w:hdr' : 'w:ftr')
+  if (!root) {
+    options.warnings.add(`部分${kind === 'header' ? '页眉' : '页脚'}结构无效，已跳过。`)
+    return undefined
+  }
+
+  const relationships = parseRelationships(
+    await readZipText(options.zip, relationshipsPartPath(partPath)),
+  )
+  const composer = new DocumentComposer({ ...options, relationships })
+  await composer.appendBody(root)
+  const snapshot = composer.createDocument('', undefined)
+  const segmentId = `${kind}:${randomUUID()}`
+  const common = {
+    body: snapshot.body!,
+    lists: snapshot.lists,
+    tableSource: snapshot.tableSource,
+    drawings: snapshot.drawings,
+    drawingsOrder: snapshot.drawingsOrder,
+  }
+  return {
+    data:
+      kind === 'header'
+        ? { ...common, headerId: segmentId }
+        : { ...common, footerId: segmentId },
+    imageFiles: composer.getImageFiles(),
+    stats: composer.getStats(),
+  }
+}
+
+function headerFooterReferenceKey(
+  kind: HeaderFooterKind,
+  variant: string,
+): keyof IDocumentStyle | undefined {
+  if (kind === 'header') {
+    if (variant === 'first') return 'firstPageHeaderId'
+    if (variant === 'even') return 'evenPageHeaderId'
+    if (variant === 'default') return 'defaultHeaderId'
+  } else {
+    if (variant === 'first') return 'firstPageFooterId'
+    if (variant === 'even') return 'evenPageFooterId'
+    if (variant === 'default') return 'defaultFooterId'
+  }
+  return undefined
+}
+
 export function createDocxImporter(): DocumentImporter {
   return {
     async importDocx(data, options) {
@@ -1825,12 +1978,6 @@ export function createDocxImporter(): DocumentImporter {
       }
       const warnings = new Set<string>()
       const relationships = parseRelationships(relationshipsXml)
-      if ([...relationships.values()].some((item) => item.type.endsWith('/header'))) {
-        warnings.add('页眉内容暂未导入。')
-      }
-      if ([...relationships.values()].some((item) => item.type.endsWith('/footer'))) {
-        warnings.add('页脚内容暂未导入。')
-      }
       if ([...relationships.values()].some((item) => item.type.endsWith('/footnotes'))) {
         warnings.add('脚注内容暂未导入。')
       }
@@ -1850,21 +1997,108 @@ export function createDocxImporter(): DocumentImporter {
       const documentId = options.documentId ?? randomUUID()
       const title = normalizeTitle(options, parseCoreTitle(coreXml))
       const theme = parseDocumentTheme(themeXml)
-      const composer = new DocumentComposer({
+      const numbering = parseNumbering(numberingXml)
+      const settings = parseDocumentSettings(settingsXml)
+      const styles = parseDocumentStyles(stylesXml, theme)
+      const composerOptions = {
         documentId,
         zip,
-        relationships,
-        numbering: parseNumbering(numberingXml),
-        settings: parseDocumentSettings(settingsXml),
-        styles: parseDocumentStyles(stylesXml, theme),
+        numbering,
+        settings,
+        styles,
         warnings,
+      }
+      const composer = new DocumentComposer({
+        ...composerOptions,
+        relationships,
       })
       await composer.appendBody(body)
-      const document = composer.createDocument(title, child(body, 'w:sectPr'))
+      const sectionProperties = child(body, 'w:sectPr')
+      const document = composer.createDocument(title, sectionProperties)
+      const headers: Record<string, IHeaderData> = {}
+      const footers: Record<string, IFooterData> = {}
+      const imageFiles = [...composer.getImageFiles()]
+      const headerFooterDrawingOrder: string[] = []
+      const stats = composer.getStats()
+      const importedParts = new Map<string, HeaderFooterData>()
+
+      for (const kind of ['header', 'footer'] as const) {
+        for (const reference of children(
+          sectionProperties,
+          kind === 'header' ? 'w:headerReference' : 'w:footerReference',
+        )) {
+          const relationshipId = attribute(reference, 'r:id')
+          const variant = attribute(reference, 'w:type') ?? 'default'
+          const relationship = relationshipId
+            ? relationships.get(relationshipId)
+            : undefined
+          if (!relationship || !relationship.type.endsWith(`/${kind}`)) {
+            warnings.add(`部分${kind === 'header' ? '页眉' : '页脚'}引用无效，已跳过。`)
+            continue
+          }
+          const partKey = `${kind}:${relationship.target}`
+          let segment = importedParts.get(partKey)
+          if (!segment) {
+            const imported = await importHeaderFooterPart(
+              kind,
+              relationship,
+              composerOptions,
+            )
+            if (!imported) continue
+            segment = imported.data
+            importedParts.set(partKey, segment)
+            imageFiles.push(...imported.imageFiles)
+            stats.paragraphCount += imported.stats.paragraphCount
+            stats.tableCount += imported.stats.tableCount
+            stats.imageCount += imported.stats.imageCount
+            stats.characterCount += imported.stats.characterCount
+            headerFooterDrawingOrder.push(...(segment.drawingsOrder ?? []))
+            if (kind === 'header') {
+              headers[(segment as IHeaderData).headerId] = segment as IHeaderData
+            } else {
+              footers[(segment as IFooterData).footerId] = segment as IFooterData
+            }
+          }
+          const key = headerFooterReferenceKey(kind, variant)
+          const segmentId =
+            kind === 'header'
+              ? (segment as IHeaderData).headerId
+              : (segment as IFooterData).footerId
+          if (key) {
+            ;(document.documentStyle as unknown as Record<string, unknown>)[key] =
+              segmentId
+          }
+        }
+      }
+      document.documentStyle.useFirstPageHeaderFooter = toggleIsEnabled(
+        child(sectionProperties, 'w:titlePg'),
+      )
+        ? TRUE
+        : FALSE
+      document.documentStyle.evenAndOddHeaders =
+        settings.evenAndOddHeaders ?? FALSE
+      document.headers = headers
+      document.footers = footers
+      document.headerFooterDrawingsOrder = headerFooterDrawingOrder
+      if (stats.imageCount > MAX_IMAGES) {
+        throw new DocumentImportError(
+          'DOCX_DOCUMENT_TOO_LARGE',
+          `单个 DOCX 最多导入 ${MAX_IMAGES} 张图片。`,
+        )
+      }
+      if (
+        imageFiles.reduce((total, image) => total + image.body.byteLength, 0) >
+        MAX_EXTRACTED_IMAGE_BYTES
+      ) {
+        throw new DocumentImportError(
+          'DOCX_DOCUMENT_TOO_LARGE',
+          'DOCX 内图片总大小不能超过 20 MB。',
+        )
+      }
       return {
         document,
-        imageFiles: composer.getImageFiles(),
-        stats: composer.getStats(),
+        imageFiles,
+        stats,
         warnings: [...warnings],
       }
     },

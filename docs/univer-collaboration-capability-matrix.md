@@ -2,7 +2,7 @@
 
 ## 1. 范围与维护规则
 
-本文档对应项目锁定的 Univer OSS `0.25.1`，覆盖当前实际安装的表格相关包：
+本文档对应项目锁定的 Univer OSS `1.0.2`，覆盖当前实际安装的表格相关包：
 
 - `@univerjs/core`
 - `@univerjs/sheets`
@@ -36,7 +36,7 @@
 ## 2. 事件和命令的接入原则
 
 1. UI Command 不是协同协议。工具栏、快捷键、右键菜单和 Facade API 最终可能落到同一个底层 mutation，适配器优先监听 mutation 或归一化后的 Facade 事件。
-2. `SheetValueChanged` 负责捕获最终单元格数据，避免分别适配字体、边框、数字格式、粘贴等大量上层命令。
+2. `SheetValueChanged` 负责捕获值、公式、粘贴和大部分单元格样式的最终数据；Univer 1.x 的数字格式不会触发该事件，因此额外监听 `SetNumfmtMutation` / `RemoveNumfmtMutation`，并仍将最终结果归一化到完整单元格数据。
 3. `CommandExecuted` 负责捕获行列、合并、尺寸、工作表和配置等非单元格 mutation。
 4. 远端落地使用 Univer mutation，并带 `onlyLocal`；适配器同时使用 Yjs transaction origin 和应用计数阻断事件回环。
 5. 公式只同步表达式，计算结果、错误值和结果类型由各客户端本地派生。
@@ -52,7 +52,7 @@
 |---|---|---|---|
 | `BeforeCommandExecute` | 识别命令来源、公式计算结果和未来权限拦截 | 不直接写 Yjs | 已用于过滤公式派生结果 |
 | `CommandExecuted` | 捕获底层 mutation | 按 mutation 路由到对应适配器 | 已支持部分持久化操作 |
-| `SheetValueChanged` | 值、公式、清空、粘贴及单元格样式最终结果 | 写入稀疏 `cells` | 已支持 |
+| `SheetValueChanged` | 值、公式、清空、粘贴及大部分单元格样式最终结果 | 写入稀疏 `cells`；数字格式由专用 mutation 补充捕获 | 已支持 |
 | `SheetBeforeRangeSort`、`SheetRangeSorted` | 排序生命周期通知 | UI/业务监听；协同源使用底层 `ReorderRangeMutation` | 已支持 |
 | `SheetBeforeRangeFilter*`、`SheetRangeFilter*` | 筛选生命周期通知 | UI/业务监听；协同源使用底层 filter mutations | 已支持 |
 | `BeforeSheetNote*`、`SheetNote*` | 批注增删改及弹层显示通知 | 内容变更写入 `sheet.notes`；弹层显示状态保持本地 | 已支持 |
@@ -79,7 +79,7 @@
 | 查找与替换 | find-replace 原生面板、快捷键、`SheetReplaceCommand` / `SetRangeValuesCommand` | 查找条件、匹配高亮和面板状态保持本地；替换后的最终单元格进入 `sheet.cells` | 已支持 | `Ctrl/Command+F` 查找、`Ctrl+H` 替换，支持当前工作表/工作簿、按值/公式、大小写和整格匹配；替换复用原生权限校验、撤销批处理及现有单元格协同链路 |
 | 公式计算结果和错误值 | formula calculation result | 不持久化 | 已支持 | 已覆盖两端公式计算；继续增加 `#VALUE!` 等回归 |
 | 字体、颜色、边框、对齐、换行 | `SetStyleCommand` 及样式命令 | `cell.s` 内联样式 | 已支持 | 增加真实浏览器视觉回归 |
-| 数字、货币、百分比格式 | `SetNumfmtMutation`、数字格式命令 | `cell.s.n` | 已支持 | 增加真实浏览器视觉回归 |
+| 数字、货币、百分比格式 | `SetNumfmtMutation`、`RemoveNumfmtMutation`、数字格式命令 | `cell.s.n` | 已支持 | 已覆盖格式下拉、百分比、货币、增加/减少小数位的双客户端同步、撤销重做及刷新恢复 |
 | 自动填充、上下左右复制、移动范围 | fill/copy/move/reorder commands | 最终 `sheet.cells` | 部分支持 | 对每种命令验证最终变更范围 |
 | 区域和整行排序 | sheets-sort commands / `ReorderRangeMutation` | 一个事务内的最终 `sheet.cells` | 已支持 | 已覆盖升降序、标题行、公式相对引用校正、货币格式、刷新、协同安全撤销重做及离线并发收敛；首版不对 `rowOrder` 做 CRDT move |
 | 共享筛选 | sheets-filter model / filter mutations | `sheet.sharedFilter`：稳定范围锚点及按 columnId 拆分的条件 Map | 已支持 | 已覆盖同步、刷新、撤销重做、远端值重算、结构变化、离线不同列条件合并和手动隐藏隔离；派生隐藏行不持久化；XLSX 支持可表达条件并对降级返回警告 |
@@ -154,7 +154,7 @@
 下面的区块是机器校验区，不要手工调整排序。
 
 <!-- generated-univer-api-inventory:start -->
-Inventory version: Univer OSS 0.25.1; 327 public command-like exports; 85 facade events.
+Inventory version: Univer OSS 1.0.2; 327 public command-like exports; 85 facade events.
 
 ### @univerjs/core
 
@@ -198,9 +198,10 @@ Facade events (0):
 
 ### @univerjs/find-replace
 
-Commands / mutations / operations (6):
+Commands / mutations / operations (7):
 
 ```text
+CloseFindDialogOperation
 GoToNextMatchOperation
 GoToPreviousMatchOperation
 OpenFindDialogOperation
@@ -217,7 +218,7 @@ Facade events (0):
 
 ### @univerjs/sheets
 
-Commands / mutations / operations (169):
+Commands / mutations / operations (170):
 
 ```text
 AddRangeProtectionCommand
@@ -339,6 +340,7 @@ SetRowVisibleMutation
 SetSelectedColsVisibleCommand
 SetSelectedRowsVisibleCommand
 SetSelectionsOperation
+SetShrinkToFitCommand
 SetSpecificColsVisibleCommand
 SetSpecificRowsVisibleCommand
 SetStrikeThroughCommand
@@ -482,13 +484,14 @@ Facade events (0):
 
 ### @univerjs/sheets-conditional-formatting-ui
 
-Commands / mutations / operations (9):
+Commands / mutations / operations (10):
 
 ```text
 AddAverageCfCommand
 AddColorScaleConditionalRuleCommand
 AddDataBarConditionalRuleCommand
 AddDuplicateValuesCfCommand
+AddIconSetConditionalRuleCommand
 AddNumberCfCommand
 AddRankCfCommand
 AddTextCfCommand
@@ -504,7 +507,7 @@ Facade events (0):
 
 ### @univerjs/sheets-ui
 
-Commands / mutations / operations (74):
+Commands / mutations / operations (72):
 
 ```text
 AddRangeProtectionFromContextMenuCommand
@@ -566,8 +569,6 @@ SetWorksheetColAutoWidthCommand
 SetZoomRatioCommand
 SetZoomRatioOperation
 SheetCopyCommand
-SheetCopyDownCommand
-SheetCopyRightCommand
 SheetCutCommand
 SheetPasteBesidesBorderCommand
 SheetPasteColWidthCommand
@@ -678,11 +679,10 @@ Facade events (0):
 
 ### @univerjs/sheets-formula
 
-Commands / mutations / operations (2):
+Commands / mutations / operations (1):
 
 ```text
 InsertFunctionCommand
-QuickSumCommand
 ```
 
 Facade events (0):
