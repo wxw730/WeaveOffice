@@ -37,7 +37,7 @@ declare global {
   }
 }
 
-test('traditional Word documents expose the native header and footer entry', async ({
+test('Word Insert keeps header/footer and standard entries, without breaks or emoji', async ({
   page,
 }) => {
   await page.goto('/login')
@@ -107,6 +107,12 @@ test('traditional Word documents expose the native header and footer entry', asy
     page.getByRole('button', { name: '页眉页脚' }),
   ).toBeVisible()
   await expect(page.getByRole('button', { name: '分割线' })).toBeVisible()
+  await expect(page.locator('[data-u-command="doc.menu.breaks"]')).toHaveCount(0)
+  await expect(page.locator('[data-u-command="doc.menu.insert-emoji"]')).toHaveCount(0)
+  const insertToolbar = page.getByRole('toolbar', { name: '插入', exact: true })
+  await expect(insertToolbar.getByRole('button', { name: '图片', exact: true })).toBeVisible()
+  await expect(insertToolbar.locator('[data-u-command="doc.menu.table"]')).toBeVisible()
+  await expect(insertToolbar.locator('[data-u-command="doc.menu.insert-symbol"]')).toBeVisible()
   await page.getByRole('button', { name: '页眉页脚' }).click()
   await expect(page.getByText('页眉页脚设置', { exact: true })).toBeVisible()
 

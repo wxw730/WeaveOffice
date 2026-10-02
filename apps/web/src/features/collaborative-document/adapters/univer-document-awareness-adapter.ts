@@ -39,6 +39,7 @@ export class UniverDocumentAwarenessAdapter {
   private disposed = false
   private lastPublished = ''
   private lastLogicalSelection = ''
+  private selectionRevision = 0
   private restoringNativeSelection = false
   private renderedSelections: DocumentRemoteSelection[] = []
 
@@ -46,31 +47,37 @@ export class UniverDocumentAwarenessAdapter {
     const render = options.renderManager.getRenderUnitById(options.documentId)
     this.subscriptions.push(options.selectionManager.textSelection$.subscribe(selection => {
       if (selection.unitId !== options.documentId || options.isApplyingRemoteState() || this.restoringNativeSelection) return
-      const logicalSelection = JSON.stringify(selection.textRanges.map(range => ({
-        start: range.startOffset, end: range.endOffset,
-        segment: range.segmentId ?? selection.segmentId ?? '',
-        page: Math.max(0, range.segmentPage ?? selection.segmentPage ?? 0),
-      })))
-      // Layout refreshes can emit the unchanged absolute range after a peer edit.
-      // Keep its existing relative anchor instead of silently moving it backwards.
-      if (logicalSelection === this.lastLogicalSelection) return
-      this.lastLogicalSelection = logicalSelection
-      const positions = selection.textRanges.slice(0, 20).flatMap(range => {
-        const segmentId = range.segmentId ?? selection.segmentId ?? ''
-        const content = this.getContent(segmentId)
-        if (!content || range.startOffset < 0 || range.endOffset < range.startOffset ||
-          range.endOffset > content.length) return []
-        return [{
-          anchor: [...Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(content, range.startOffset, -1))],
-          focus: [...Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(content, range.endOffset, -1))],
-          segmentId, segmentPage: Math.max(0, range.segmentPage ?? selection.segmentPage ?? 0),
-        }]
+      const revision = ++this.selectionRevision
+      // Native editing can announce the new caret before CommandExecuted copies
+      // its text into Yjs. Anchor it only after that synchronous mutation finishes.
+      queueMicrotask(() => {
+        if (this.disposed || revision !== this.selectionRevision || options.isApplyingRemoteState()) return
+        const logicalSelection = JSON.stringify(selection.textRanges.map(range => ({
+          start: range.startOffset, end: range.endOffset,
+          segment: range.segmentId ?? selection.segmentId ?? '',
+          page: Math.max(0, range.segmentPage ?? selection.segmentPage ?? 0),
+        })))
+        // Layout refreshes can emit the unchanged absolute range after a peer edit.
+        // Keep its existing relative anchor instead of silently moving it backwards.
+        if (logicalSelection === this.lastLogicalSelection) return
+        this.lastLogicalSelection = logicalSelection
+        const positions = selection.textRanges.slice(0, 20).flatMap(range => {
+          const segmentId = range.segmentId ?? selection.segmentId ?? ''
+          const content = this.getContent(segmentId)
+          if (!content || range.startOffset < 0 || range.endOffset < range.startOffset ||
+            range.endOffset > content.length) return []
+          return [{
+            anchor: [...Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(content, range.startOffset, -1))],
+            focus: [...Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(content, range.endOffset, -1))],
+            segmentId, segmentPage: Math.max(0, range.segmentPage ?? selection.segmentPage ?? 0),
+          }]
+        })
+        const serialized = JSON.stringify(positions)
+        if (serialized !== this.lastPublished) {
+          this.lastPublished = serialized
+          options.awareness.updateDocumentSelections(positions)
+        }
       })
-      const serialized = JSON.stringify(positions)
-      if (serialized !== this.lastPublished) {
-        this.lastPublished = serialized
-        options.awareness.updateDocumentSelections(positions)
-      }
     }))
     if (render) this.subscriptions.push(render.with(DocSkeletonManagerService).currentSkeleton$.subscribe(() => this.schedule()))
     this.commandListener = options.univerAPI.addEvent(options.univerAPI.Event.CommandExecuted, () => this.schedule())

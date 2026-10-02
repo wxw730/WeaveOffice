@@ -144,3 +144,40 @@ npm run build
 本轮仅有 Web 生产代码、测试和文档变化。更新内网时只需重新构建并部署 Web 镜像，
 API 与 Collaboration 镜像、数据库 DDL、对象存储配置和外挂运行配置无需修改。
 没有新增依赖，没有新增 Univer 补丁。实机/内网镜像测试结果应追加到本文或功能对标记录。
+
+## 7. 2026-10-02：图标 ref 兼容警告修复
+
+后续收到移动 Word 重开时的 `UniverIcon: ref is not a prop` 和
+`Function components cannot be given refs` 日志。它们是 React 图标引用警告，不是文档正文、
+图片或协同快照加载失败。项目使用 React/ReactDOM 18.3.1，而锁定的 `@univerjs/icons` 1.43.1
+内部 `IconBase({ ref, ...props })` 使用了 React 19 的属性读取方式；外层图标传入非空 ref 时，
+React 18 不会转发，因而警告并丢失 SVG DOM 引用。React 的开发环境警告有去重行为，
+不能因为另一次打开没有打印就认为该次图标引用一定正确。
+
+修复使用 [React 官方的 forwardRef](https://react.dev/reference/react/forwardRef) 接收第二参数 ref，
+保留原有 SVG 渲染、样式、`useImperativeHandle`、stroke 处理和销毁逻辑；不升级 React、
+不替换原生移动插件、不修改文档/表格数据，不拦截 `console.warn/error`。
+
+- `scripts/patch-univer-icon-ref.mjs` 仅支持 icons 1.43.1，并校验源码结构；ESM/CJS 两个入口都
+  验证后再写入，支持重复安装。升级依赖版本或源码不匹配时明确失败，不能静默应用。
+- 根 `postinstall` 自动执行；Docker 在 `npm ci` 前复制补丁脚本，所以新 Web 镜像也会应用。
+- 首次应用只清理生成的 Vite 依赖缓存，不删除任何账号/文档数据。本地已启动的开发服务需
+  重启并刷新页面；更新内网只需重建 Web 镜像，API/Collaboration 与 DDL 不变。
+
+验证命令：
+
+```bash
+npm run postinstall
+npm run verify:icon-ref
+node scripts/patch-univer-icon-ref.mjs # 第二次应为 0 changed entry points
+node_modules/.bin/playwright test e2e/univer-icon-ref.spec.ts \
+  e2e/mobile-editors.spec.ts e2e/document-image-storage.spec.ts \
+  e2e/editor-facade-isolation.spec.ts --workers=1
+npm run build
+```
+
+修复前浏览器专项已复现对象/回调 ref 都拿不到 SVG（图标仍显示）；修复后已验证对象/回调 ref
+确实指向 SVG、更新保持引用、无 ref 时正常显示、卸载释放引用和无对应警告，以及移动 Word
+从表格切入、已有正文重开/刷新/再次进入、选区和文字协同、图片与桌面编辑器切换。
+2026-10-02：上述 14 项浏览器回归全部通过；ESM/CJS 入口检查、补丁幂等检查、Word/表格模型、
+DOCX 导入/导出四个脚本、公开能力清单及正式类型检查/构建均通过。未执行本轮内网镜像或实机验证。

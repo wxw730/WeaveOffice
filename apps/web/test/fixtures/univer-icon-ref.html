@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="UTF-8"><title>Univer icon ref browser test</title></head>
+  <body>
+    <div id="icon-host"></div>
+    <output id="icon-ref-result"></output>
+    <script type="module">
+      import { verifyIconRefs } from './univer-icon-ref.js'
+      document.getElementById('icon-ref-result').textContent = JSON.stringify(
+        verifyIconRefs(document.getElementById('icon-host')),
+      )
+    </script>
+  </body>
+</html>

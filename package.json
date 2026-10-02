@@ -13,7 +13,7 @@
   },
   "type": "module",
   "scripts": {
-    "postinstall": "node scripts/patch-univer-context-menu.mjs && node scripts/patch-univer-document-segment-models.mjs",
+    "postinstall": "node scripts/patch-univer-context-menu.mjs && node scripts/patch-univer-document-segment-models.mjs && node scripts/patch-univer-icon-ref.mjs",
     "dev": "vite --config apps/web/vite.config.ts",
     "dev:web": "vite --config apps/web/vite.config.ts",
     "dev:api": "node --env-file=.env --import tsx apps/api/src/main.ts",
@@ -31,6 +31,7 @@
     "typecheck:server": "tsc --noEmit -p tsconfig.node.json",
     "inventory:univer:verify": "node scripts/verify-univer-capability-inventory.mjs",
     "inventory:univer:print": "node scripts/verify-univer-capability-inventory.mjs --print",
+    "verify:icon-ref": "node scripts/verify-univer-icon-ref.mjs",
     "verify:collaboration": "tsx apps/collaboration/test/verify-collaboration.ts",
     "verify:collaboration-metrics": "tsx packages/collaboration-core/test/verify-collaboration-document-metrics.ts",
     "verify:snapshot-migration": "node --import tsx packages/collaboration-core/test/verify-collaboration-snapshot-migration.ts",

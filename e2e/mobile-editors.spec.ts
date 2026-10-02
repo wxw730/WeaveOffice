@@ -20,6 +20,88 @@ async function openWord(page: Page, room: string, role: 'owner' | 'viewer' = 'ow
   await expect(page.getByTestId('collaboration-connection')).toHaveAttribute('data-status', 'connected')
 }
 
+test('mobile Word Insert hides breaks and emoji while keeping standard entries', async ({ browser }) => {
+  const context = await browser.newContext(phone)
+  try {
+    const page = await context.newPage()
+    await openWord(page, `mobile-word-insert-menu-${randomUUID()}`)
+    await page.getByRole('button', { name: '编辑', exact: true }).tap()
+    await page.locator('.standalone-document canvas').first().tap({ position: { x: 60, y: 80 } })
+    // Desktop Chrome emulation has no OS keyboard. Reproduce the viewport
+    // shrink that exposes Univer's native mobile Insert toolbar on phones.
+    await page.evaluate(() => {
+      const viewport = window.visualViewport
+      if (!viewport) throw new Error('Mobile test requires visualViewport')
+      Object.defineProperty(viewport, 'height', { configurable: true, value: viewport.height - 300 })
+      viewport.dispatchEvent(new Event('resize'))
+    })
+    await expect(page.getByRole('button', { name: '插入', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '插入', exact: true }).tap()
+    await expect(page.getByRole('button', { name: '图片', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '表格', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '符号', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '水平分割线', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '分隔符', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '表情', exact: true })).toHaveCount(0)
+  } finally { await context.close() }
+})
+
+test('mobile Word opens, refreshes and reopens populated content without icon ref warnings', async ({ browser }) => {
+  const context = await browser.newContext(phone)
+  const mobile = await context.newPage()
+  const desktop = await browser.newPage()
+  const errors: string[] = []
+  const refWarnings: string[] = []
+  for (const page of [mobile, desktop]) {
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => {
+      if (/ref.*not a prop|Function components cannot be given refs/.test(message.text())) refWarnings.push(message.text())
+    })
+  }
+  try {
+    const room = `mobile-word-icon-ref-${randomUUID()}`
+    await openWord(desktop, room)
+    await desktop.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.appendText('已有文档的标题与正文22222222'))
+    await mobile.goto(`/collaborative-sheet/before-word-icon-${randomUUID()}`)
+    await mobile.waitForFunction(() => !!window.__COLLABORATIVE_SHEET_E2E__)
+    await mockWordAccess(mobile, room)
+    await mobile.evaluate(room => {
+      history.pushState({}, '', `/collaborative-document/${room}`)
+      dispatchEvent(new PopStateEvent('popstate', { state: history.state }))
+    }, room)
+    await mobile.waitForFunction(() => !!window.__COLLABORATIVE_DOCUMENT_E2E__)
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (attempt === 1) {
+        await mobile.reload()
+        await mobile.waitForFunction(() => !!window.__COLLABORATIVE_DOCUMENT_E2E__)
+      } else if (attempt === 2) {
+        await openWord(mobile, room)
+      }
+      await expect(mobile.locator('[data-editor-ui-mode="mobile"]')).toBeVisible()
+      await expect.poll(() => mobile.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.getDataStream())).toContain('已有文档的标题与正文22222222')
+      await mobile.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.setSelection(0, 4))
+      const cancel = mobile.getByRole('button', { name: '取消', exact: true }).last()
+      await expect(cancel).toBeVisible()
+      await cancel.tap()
+      await mobile.evaluate(attempt => window.__COLLABORATIVE_DOCUMENT_E2E__!.appendText(`第${attempt}次编辑`), attempt)
+      await expect.poll(() => desktop.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.getDataStream())).toContain(`第${attempt}次编辑`)
+      if (attempt === 1) {
+        // Dispose the real Word component without resetting the loaded modules.
+        await mobile.getByRole('link', { name: '← 首页', exact: true }).tap()
+        await expect(mobile.locator('.standalone-document')).toHaveCount(0)
+        await mobile.evaluate(room => {
+          history.pushState({}, '', `/collaborative-document/${room}`)
+          dispatchEvent(new PopStateEvent('popstate', { state: history.state }))
+        }, room)
+        await mobile.waitForFunction(() => !!window.__COLLABORATIVE_DOCUMENT_E2E__)
+        await expect.poll(() => mobile.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.getDataStream())).toContain('第1次编辑')
+      }
+    }
+    expect(refWarnings).toEqual([])
+    expect(errors).toEqual([])
+  } finally { await context.close(); await desktop.close() }
+})
+
 test('native mobile Sheets and desktop share values, formulas, formats, images and reconnect without reinitializing on rotation', async ({ browser }) => {
   const context = await browser.newContext(phone)
   const mobile = await context.newPage()

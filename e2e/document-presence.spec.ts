@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
+import type { IDocumentData } from '@univerjs/core'
+import { createDocxImporter } from '../packages/document-import/src/index.js'
 import type { StandaloneDocumentSession } from '../apps/web/src/features/collaborative-document/services/create-standalone-document'
 import type { WebsocketDocumentSession } from '../apps/web/src/features/collaborative-document/collaboration/websocket-document-session'
 
@@ -13,9 +16,10 @@ declare global {
   }
 }
 
-async function mount(page: Page, documentId: string, name: string, readOnly = false): Promise<void> {
+async function mount(page: Page, documentId: string, name: string, readOnly = false,
+  presence = true, initialDocument?: IDocumentData): Promise<void> {
   await page.goto('/login')
-  await page.evaluate(async ({ documentId, name, readOnly }) => {
+  await page.evaluate(async ({ documentId, name, readOnly, presence, initialDocument }) => {
     const dataPath = '/src/features/collaborative-document/data/blank-document.ts'
     const sessionPath = '/src/features/collaborative-document/collaboration/websocket-document-session.ts'
     const editorPath = '/src/features/collaborative-document/services/create-standalone-document.ts'
@@ -23,7 +27,7 @@ async function mount(page: Page, documentId: string, name: string, readOnly = fa
     const sessionModule = await import(sessionPath) as typeof import('../apps/web/src/features/collaborative-document/collaboration/websocket-document-session')
     const editorModule = await import(editorPath) as typeof import('../apps/web/src/features/collaborative-document/services/create-standalone-document')
     await import('/src/features/collaborative-document/styles/univer-document.css')
-    const initial = dataModule.createBlankDocument(documentId, 'Presence')
+    const initial = initialDocument ?? dataModule.createBlankDocument(documentId, 'Presence')
     const collaboration = await sessionModule.createWebsocketDocumentSession({
       documentId, initialDocument: initial, user: { id: name, name },
     })
@@ -33,11 +37,138 @@ async function mount(page: Page, documentId: string, name: string, readOnly = fa
     const session = await editorModule.createStandaloneDocument(host,
       collaboration.collaborativeDocument.toDocumentData(initial), {
         collaborativeDocument: collaboration.collaborativeDocument,
-        awareness: collaboration.awareness,
+        awareness: presence ? collaboration.awareness : undefined,
         readOnly,
       })
     window.__DOCUMENT_PRESENCE_TEST__ = { session, collaboration, host }
-  }, { documentId, name, readOnly })
+  }, { documentId, name, readOnly, presence, initialDocument })
+  if (await page.locator('[data-editor-ui-mode]').getAttribute('data-editor-ui-mode') === 'desktop') {
+    await expect(page.getByRole('tab', { name: '插入', exact: true })).toBeVisible()
+  }
+  await expect(page.locator('canvas').first()).toBeVisible()
+}
+
+async function focusNativeInput(page: Page, offset: number, segmentId = ''): Promise<void> {
+  await page.evaluate(({ offset, segmentId }) => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.setSelection(offset, offset, segmentId), { offset, segmentId })
+  await expect.poll(() => page.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getLocalSelection()))
+    .toEqual([{ startOffset: offset, endOffset: offset }])
+  await page.locator('[contenteditable="true"][data-u-comp="editor"]').focus()
+}
+
+for (const presence of [true, false]) {
+  test(`native table typing, Chinese text, deletion and line breaks stay in the cell (presence=${presence})`, async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await mount(page, `table-input-${randomUUID()}`, 'Writer', false, presence)
+    await focusNativeInput(page, 0)
+    expect(await page.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.createTable(0, 3, 5))).toBe(true)
+    const offset = await page.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream().indexOf('\u001c') + 1)
+    expect(offset).toBeGreaterThan(0)
+    await focusNativeInput(page, offset)
+    await page.keyboard.type('12345678', { delay: 150 })
+    await expect.poll(() => page.evaluate(offset => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream().slice(offset, offset + 11), offset))
+      .toBe('12345678\r\n\u001d')
+    await expect.poll(() => page.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getLocalSelection()))
+      .toEqual([{ startOffset: offset + 8, endOffset: offset + 8 }])
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('ABCDEF')
+    await page.keyboard.insertText('中文连续输入')
+    const text = '1234567\rABCDEF中文连续输入'
+    await expect.poll(() => page.evaluate(offset => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream().slice(offset).split('\u001d')[0], offset))
+      .toBe(`${text}\r\n`)
+    await expect.poll(() => page.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getLocalSelection()))
+      .toEqual([{ startOffset: offset + text.length, endOffset: offset + text.length }])
+    // Other cells/rows must behave identically, not just the first cell.
+    for (const cellIndex of [1, 7, 14]) {
+      const cellOffset = await page.evaluate(cellIndex => {
+        const stream = window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream()
+        return [...stream.matchAll(/\u001c/g)][cellIndex]!.index! + 1
+      }, cellIndex)
+      await focusNativeInput(page, cellOffset)
+      await page.keyboard.type(`Cell${cellIndex}`, { delay: 80 })
+      await expect.poll(() => page.evaluate(cellOffset => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream().slice(cellOffset).split('\u001d')[0], cellOffset))
+        .toBe(`Cell${cellIndex}\r\n`)
+    }
+    expect(await page.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream().endsWith('\u000f\r\n'))).toBe(true)
+    expect(errors).toEqual([])
+  })
+}
+
+test('native body, header and footer input keep their caret and synchronize without table-specific handling', async ({ browser }) => {
+  const a = await browser.newPage()
+  const b = await browser.newPage()
+  const room = `native-segment-input-${randomUUID()}`
+  const errors: string[] = []
+  for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+  try {
+    await mount(a, room, 'Alice')
+    await mount(b, room, 'Bob')
+    await focusNativeInput(a, 0)
+    await a.keyboard.type('Body12345678', { delay: 80 })
+    await expect.poll(() => b.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream())).toBe('Body12345678\r\n')
+    for (const kind of ['header', 'footer'] as const) {
+      const segmentId = await a.evaluate(kind => {
+        const d = window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver
+        return kind === 'header' ? d.ensureHeader() : d.ensureFooter()
+      }, kind)
+      await expect.poll(() => b.evaluate(segmentId => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getSegmentDataStream(segmentId), segmentId)).toBe('\r\n')
+      await focusNativeInput(a, 0, segmentId)
+      await a.keyboard.type(`${kind}12345678`, { delay: 80 })
+      await a.keyboard.insertText('中文')
+      await expect.poll(() => b.evaluate(segmentId => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getSegmentDataStream(segmentId), segmentId))
+        .toBe(`${kind}12345678中文\r\n`)
+      const offset = kind.length + 10
+      await expect.poll(() => a.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getLocalSelection()))
+        .toEqual([{ startOffset: offset, endOffset: offset }])
+    }
+    expect(await a.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream())).toBe('Body12345678\r\n')
+    expect(errors).toEqual([])
+  } finally { await a.close(); await b.close() }
+})
+
+for (const mobile of [false, true]) {
+  test(`imported Word table keeps the typing caret after peer edits and reload (mobile=${mobile})`, async ({ browser }) => {
+    const context = await browser.newContext(mobile
+      ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
+      : {})
+    const a = await context.newPage()
+    const b = await browser.newPage()
+    const room = `imported-table-input-${randomUUID()}`
+    const fileName = '05-复杂表格与合并单元格.docx'
+    const imported = await createDocxImporter().importDocx(new Uint8Array(await readFile(`word-demo/${fileName}`)), { documentId: room, fileName })
+    const errors: string[] = []
+    for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+    try {
+      await mount(a, room, 'Alice', false, true, imported.document)
+      await mount(b, room, 'Bob', false, true, imported.document)
+      const cellText = '普通单元格'
+      const offset = await a.evaluate(cellText => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream().indexOf(cellText) + cellText.length, cellText)
+      await focusNativeInput(a, offset)
+      await a.keyboard.type('12345678', { delay: 100 })
+      await a.keyboard.insertText('中文')
+      const firstText = `${cellText}12345678中文\r\n\u001d`
+      await expect.poll(() => b.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream())).toContain(firstText)
+      await expect.poll(() => b.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getRemoteSelections()
+        .filter(range => range.userName === 'Alice').map(({ startOffset, endOffset }) => [startOffset, endOffset])))
+        .toEqual([[offset + 10, offset + 10]])
+      // A peer insertion before the table moves the relative caret, without
+      // taking it out of the table or stealing the native input focus.
+      await b.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.insertText(0, 'Peer-'))
+      await expect.poll(() => a.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getLocalSelection()))
+        .toEqual([{ startOffset: offset + 15, endOffset: offset + 15 }])
+      expect(await a.evaluate(() => document.activeElement?.getAttribute('contenteditable'))).toBe('true')
+      await a.keyboard.type('abcdef', { delay: 100 })
+      await a.keyboard.insertText('继续')
+      const finalText = `${cellText}12345678中文abcdef继续\r\n\u001d`
+      await expect.poll(() => b.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream())).toContain(finalText)
+      const saved = await a.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream())
+      await mount(b, room, 'Bob', false, true, imported.document)
+      await expect.poll(() => b.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream())).toBe(saved)
+      expect(await b.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getTableAnchors().length)).toBe(1)
+      expect(errors).toEqual([])
+    } finally { await context.close(); await b.close() }
+  })
 }
 
 test('DOC-04 native peer cursors and selections follow relative text positions and disappear on exit', async ({ browser }) => {

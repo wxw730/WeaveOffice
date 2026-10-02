@@ -245,6 +245,10 @@ export async function createStandaloneDocument(
       menu: {
         [UndoCommand.id]: { hidden: true },
         [RedoCommand.id]: { hidden: true },
+        // Native menu configuration applies to desktop and mobile Docs UI.
+        // Keep shared text/section processing intact; only hide these entries.
+        'doc.menu.breaks': { hidden: true },
+        'doc.menu.insert-emoji': { hidden: true },
       },
     })
     const imageIoOverride = options.imageStorage
