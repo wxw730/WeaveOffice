@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 
+import type { ICellData } from '@univerjs/core'
 import ExcelJS from 'exceljs'
+import JSZip from 'jszip'
 import * as Y from 'yjs'
 import {
   DOCUMENT_DRAWING_FIELD_PREFIX,
@@ -43,6 +45,7 @@ import {
 } from '@weaveoffice/spreadsheet-import'
 import { createApiServer } from '../src/routes/index.js'
 import { createDocxFixture } from '../../../packages/document-import/test/docx-fixture.js'
+import { createNativeCellImageDocument } from '../../../packages/spreadsheet-export/test/cell-image-fixture.js'
 
 interface UpdateRow {
   revision_no: string
@@ -230,7 +233,7 @@ async function verify(): Promise<void> {
 
     const rowOrder = sheet.get('rowOrder') as Y.Array<string>
     const columnOrder = sheet.get('columnOrder') as Y.Array<string>
-    const cells = sheet.get('cells') as Y.Map<{ f?: string; v?: unknown }>
+    const cells = sheet.get('cells') as Y.Map<ICellData>
     const b2Key = `${rowOrder.get(1)}:${columnOrder.get(1)}`
     const d2Key = `${rowOrder.get(1)}:${columnOrder.get(3)}`
     assert.equal(cells.get(b2Key)?.v, 9)
@@ -247,6 +250,19 @@ async function verify(): Promise<void> {
       parseDocumentFileSource(importedDrawing?.source ?? '')?.fileId,
       importedImageFile.id,
     )
+    // Simulate a native in-cell insertion reusing this test document's stored
+    // image. Verify the real authenticated API, MySQL update, and S3 download.
+    assert(importedDrawing?.source)
+    const beforeCellImage = Y.encodeStateVector(yDocument)
+    const imageRowId = rowOrder.get(2)
+    const imageColumnId = columnOrder.get(0)
+    assert(imageRowId)
+    assert(imageColumnId)
+    cells.set(`${imageRowId}:${imageColumnId}`, {
+      p: createNativeCellImageDocument(importedDrawing.source),
+      t: 1,
+    })
+    await exportPersistence.save(documentId, Y.encodeStateAsUpdate(yDocument, beforeCellImage))
     yDocument.destroy()
 
     const importedDocx = await server.inject({
@@ -397,7 +413,23 @@ async function verify(): Promise<void> {
     assert.equal(exportedWorkbook.worksheets[0]?.name, '报价')
     assert.equal(exportedWorkbook.worksheets[0]?.getCell('B2').value, 9)
     assert.equal(exportedWorkbook.worksheets[0]?.getCell('D2').formula, 'B2*C2')
-    assert.equal(exportedWorkbook.worksheets[0]?.getImages().length, 1)
+    assert.equal(exportedWorkbook.worksheets[0]?.getImages().length, 2)
+    assert.equal(exportedWorkbook.worksheets[0]?.getCell('A3').value, null)
+    const exportedWarnings: unknown = JSON.parse(decodeURIComponent(
+      exportedResponse.headers['x-weaveoffice-export-warnings'] ?? '[]',
+    ))
+    assert(Array.isArray(exportedWarnings))
+    assert.equal(exportedWarnings.some((warning: unknown) =>
+      typeof warning === 'string' && /单元格图片.*浮动图片/u.test(warning),
+    ), true)
+    const exportedZip = await JSZip.loadAsync(exportedBuffer)
+    const exportedMedia = exportedZip.file(/^xl\/media\/[^/]+$/u)
+    assert.equal(exportedMedia.length, 1, 'The floating and cell placements must share embedded media.')
+    assert(exportedMedia[0])
+    assert.deepEqual(
+      new Uint8Array(await exportedMedia[0].async('uint8array')),
+      (await objectStorage.getObject(importedImageFile.object_key)).body,
+    )
     assert.equal(
       exportedWorkbook.worksheets[0]?.getCell('D2').numFmt,
       '¥#,##0.00',
@@ -447,7 +479,7 @@ async function verify(): Promise<void> {
     assert.equal(afterFailureRows[0]?.count, beforeFailureRows[0]?.count)
 
     console.log(
-      'Document import/export API verification passed: XLSX and DOCX authentication, validation, atomic Yjs persistence, type safety, and downloadable content.',
+      'Document import/export API verification passed: XLSX and DOCX authentication, validation, atomic Yjs persistence, type safety, native cell and floating images embedded from object storage, and downloadable content.',
     )
   } finally {
     await server.close()

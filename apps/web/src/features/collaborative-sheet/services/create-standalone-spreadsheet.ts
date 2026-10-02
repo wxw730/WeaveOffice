@@ -726,7 +726,7 @@ export async function createStandaloneSpreadsheet(
       },
     })
     univer.registerPlugin(UniverSheetsNotePlugin)
-    // OSS 1.0.2 note UI only has a desktop variant. Keep the shared note model,
+    // OSS 1.0.3 note UI only has a desktop variant. Keep the shared note model,
     // without pulling desktop Sheets UI into the native mobile workbench.
     if (!mobile) univer.registerPlugin(UniverSheetsNoteUIPlugin)
     univer.registerPlugin(UniverSheetsNumfmtPlugin)

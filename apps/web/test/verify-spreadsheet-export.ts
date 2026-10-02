@@ -15,6 +15,7 @@ import {
   encodeInitialWorkbookUpdate,
   importXlsxWorkbook,
 } from '@weaveoffice/spreadsheet-import'
+import { verifyCellImageExport } from '../../../packages/spreadsheet-export/test/verify-cell-image-export.js'
 
 const workbook: IWorkbookData = {
   id: 'export-verification',
@@ -437,3 +438,4 @@ async function verify(): Promise<void> {
 }
 
 await verify()
+await verifyCellImageExport()

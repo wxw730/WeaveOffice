@@ -241,6 +241,41 @@ test('DOC-04 native peer cursors and selections follow relative text positions a
   } finally { await a.close(); await b.close() }
 })
 
+test('long Word selections survive scrolling, remote insertion and editor recreation', async ({ browser }) => {
+  const a = await browser.newPage()
+  const b = await browser.newPage()
+  const room = `long-selection-${randomUUID()}`
+  const text = Array.from({ length: 240 }, (_, index) => `段落${index}：长文档滚动与远端选区回归测试。\r`).join('')
+  const start = 3
+  const end = text.length - 30
+  const errors: string[] = []
+  for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+  const selection = (page: Page) => page.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getLocalSelection())
+  const peerSelection = () => b.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getRemoteSelections()
+    .filter(range => range.userName === 'Alice').map(({ startOffset, endOffset }) => ({ startOffset, endOffset })))
+  try {
+    await mount(a, room, 'Alice')
+    await a.evaluate(text => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.appendText(text), text)
+    await mount(b, room, 'Bob')
+    await expect.poll(() => b.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream())).toContain(text)
+    await a.evaluate(({ start, end }) => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.setSelection(start, end), { start, end })
+    await expect.poll(() => selection(a)).toEqual([{ startOffset: start, endOffset: end }])
+    await expect.poll(peerSelection).toEqual([{ startOffset: start, endOffset: end }])
+    const canvas = await a.locator('canvas').first().boundingBox()
+    expect(canvas).not.toBeNull()
+    await a.mouse.move(canvas!.x + canvas!.width / 2, canvas!.y + canvas!.height / 2)
+    for (const delta of [4000, 4000, -8000]) await a.mouse.wheel(0, delta)
+    await expect.poll(() => selection(a)).toEqual([{ startOffset: start, endOffset: end }])
+    await b.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.insertText(0, 'Peer-'))
+    await expect.poll(() => selection(a)).toEqual([{ startOffset: start + 5, endOffset: end + 5 }])
+    await expect.poll(peerSelection).toEqual([{ startOffset: start + 5, endOffset: end + 5 }])
+    await mount(b, room, 'Bob')
+    await expect.poll(peerSelection).toEqual([{ startOffset: start + 5, endOffset: end + 5 }])
+    await expect.poll(() => b.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream())).toContain(`Peer-${text}`)
+    expect(errors).toEqual([])
+  } finally { await a.close(); await b.close() }
+})
+
 test('DOC-04 readonly peers can select text, receive cursors after reload, and keep their local focus', async ({ browser }) => {
   const a = await browser.newPage()
   const b = await browser.newPage()

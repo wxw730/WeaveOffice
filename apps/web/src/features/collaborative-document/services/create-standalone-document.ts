@@ -267,7 +267,7 @@ export async function createStandaloneDocument(
       toc: true,
     })
     univer.registerPlugin(mobile ? UniverDocsDrawingMobileUIPlugin : UniverDocsDrawingUIPlugin)
-    // 1.0.2 Docs find/replace depends on desktop Docs/UI. It has no mobile
+    // 1.0.3 Docs find/replace depends on desktop Docs/UI. It has no mobile
     // counterpart; registering it here would pull desktop plugins into mobile.
     if (!mobile) {
       univer.registerPlugin(UniverFindReplacePlugin)

@@ -34,7 +34,8 @@ COPY . .
 
 FROM workspace AS verified
 
-RUN npm run typecheck \
+RUN npm run verify:univer-installation \
+    && npm run typecheck \
     && npm run typecheck:server
 
 FROM verified AS web-build

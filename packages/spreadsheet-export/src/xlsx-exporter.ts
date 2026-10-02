@@ -2,6 +2,7 @@ import type {
   IBorderStyleData,
   ICellData,
   IColorStyle,
+  IDocDrawingBase,
   IStyleData,
   ITextStyle,
   IWorkbookData,
@@ -23,6 +24,7 @@ import ExcelJS, {
 import JSZip from 'jszip'
 
 import type { CollaborationPersistence } from '@weaveoffice/collaboration-core'
+import { DOCUMENT_CUSTOM_BLOCK_TOKEN } from '@weaveoffice/shared'
 import type {
   CollaborativeSpreadsheetFilterColumn,
   SpreadsheetInterchangeFeatures,
@@ -38,7 +40,12 @@ const INVALID_SHEET_NAME_CHARACTERS = /[\\/*?:[\]]/gu
 const MAX_SHEET_NAME_LENGTH = 31
 const EXCEL_EPOCH_1900 = Date.UTC(1899, 11, 30)
 const MILLISECONDS_PER_DAY = 86_400_000
+const EMUS_PER_PIXEL = 9525
+// Match Univer's default snapshot when a newly created sheet omits dimensions.
+const DEFAULT_CELL_IMAGE_COLUMN_WIDTH = 88
+const DEFAULT_CELL_IMAGE_ROW_HEIGHT = 24
 const DOCUMENT_STRUCTURE_TOKENS = [
+  DOCUMENT_CUSTOM_BLOCK_TOKEN,
   '\x1A',
   '\x1B',
   '\x1C',
@@ -314,10 +321,16 @@ function applyCellData(
       formula: cell.f.startsWith('=') ? cell.f.slice(1) : cell.f,
     }
   } else if (cell.p?.body?.dataStream !== undefined) {
-    target.value =
+    const value =
       createExcelRichTextCellValue(cell, resolveCellStyle(cell, workbook)) ??
       extractRichTextCellValue(cell) ??
       ''
+    // Native image-only documents contain paragraph/block markers, not a cell
+    // text value. Do not leave a blank-line shared string for WPS to flag.
+    target.value = cellImageDrawings(cell).length > 0 &&
+      typeof value === 'string' && /^[\r\n]*$/u.test(value)
+      ? null
+      : value
   } else if (
     typeof cell.v === 'string' ||
     typeof cell.v === 'number' ||
@@ -418,7 +431,9 @@ function populateWorksheet(
     const row = Number(rowKey)
     if (!Number.isSafeInteger(row) || row < 0 || !data) continue
     const targetRow = target.getRow(row + 1)
-    if (typeof data.h === 'number') targetRow.height = pixelsToPoints(data.h)
+    if (typeof data.h === 'number' || (data.ia !== 0 && typeof data.ah === 'number')) {
+      targetRow.height = pixelsToPoints(worksheetRowHeight(source, row))
+    }
     if (data.hd === 1) targetRow.hidden = true
   }
 
@@ -693,13 +708,13 @@ function readEmbeddedImage(source: string): PreparedSpreadsheetImage | undefined
 }
 
 async function prepareSpreadsheetImage(
-  image: SpreadsheetInterchangeImage,
+  source: string,
   options: SpreadsheetExportOptions,
 ): Promise<PreparedSpreadsheetImage> {
-  const embedded = readEmbeddedImage(image.source)
+  const embedded = readEmbeddedImage(source)
   if (embedded) return embedded
 
-  const resolved = await options.resolveImage?.(image.source)
+  const resolved = await options.resolveImage?.(source)
   const extension = resolved
     ? imageExtension(resolved.contentType)
     : undefined
@@ -722,22 +737,191 @@ function positiveDimension(value: number | undefined, fallback: number): number 
     : fallback
 }
 
-async function applyInterchangeImages(
-  workbook: ExcelJS.Workbook,
-  target: Worksheet,
+function worksheetRowHeight(
   source: Partial<IWorksheetData>,
-  images: readonly SpreadsheetInterchangeImage[] | undefined,
+  row: number,
+): number {
+  const data = source.rowData?.[row]
+  return positiveDimension(
+    data?.ia !== 0 ? data?.ah : undefined,
+    positiveDimension(data?.h, positiveDimension(
+      source.defaultRowHeight,
+      DEFAULT_CELL_IMAGE_ROW_HEIGHT,
+    )),
+  )
+}
+
+function worksheetColumnWidth(
+  source: Partial<IWorksheetData>,
+  column: number,
+): number {
+  return positiveDimension(
+    source.columnData?.[column]?.w,
+    positiveDimension(source.defaultColumnWidth, DEFAULT_CELL_IMAGE_COLUMN_WIDTH),
+  )
+}
+
+function cellImageDrawings(cell: ICellData): IDocDrawingBase[] {
+  return [...new Set(cell.p?.drawingsOrder ?? [])].flatMap((id) => {
+    const drawing = cell.p?.drawings?.[id]
+    return drawing?.drawingType === 0 ? [drawing] : []
+  })
+}
+
+type AddSpreadsheetImage = (source: string) => Promise<number>
+
+function createSpreadsheetImageWriter(
+  workbook: ExcelJS.Workbook,
   options: SpreadsheetExportOptions,
-  warnings: Set<string>,
-): Promise<void> {
-  for (const image of images ?? []) {
-    const prepared = await prepareSpreadsheetImage(image, options)
+): AddSpreadsheetImage {
+  const imageIds = new Map<string, number>()
+  return async (source) => {
+    const existing = imageIds.get(source)
+    if (existing !== undefined) return existing
+    const prepared = await prepareSpreadsheetImage(source, options)
     const imageBuffer = new Uint8Array(prepared.bytes.byteLength)
     imageBuffer.set(prepared.bytes)
     const imageId = workbook.addImage({
       buffer: imageBuffer.buffer,
       extension: prepared.extension,
     })
+    imageIds.set(source, imageId)
+    return imageId
+  }
+}
+
+function cellImageAnchor(
+  source: Partial<IWorksheetData>,
+  range: SpreadsheetInterchangeRange,
+  left: number,
+  top: number,
+): ExcelJS.IAnchor {
+  let row = range.startRow
+  let column = range.startColumn
+  while (
+    column < range.endColumn && left >= worksheetColumnWidth(source, column)
+  ) {
+    left -= worksheetColumnWidth(source, column)
+    column += 1
+  }
+  while (row < range.endRow && top >= worksheetRowHeight(source, row)) {
+    top -= worksheetRowHeight(source, row)
+    row += 1
+  }
+  // ExcelJS's fractional-cell anchors do not use pixel-to-EMU offsets for
+  // custom row/column sizes. Specify DrawingML offsets explicitly instead.
+  return {
+    col: column,
+    row,
+    nativeCol: column,
+    nativeRow: row,
+    nativeColOff: Math.round(left * EMUS_PER_PIXEL),
+    nativeRowOff: Math.round(top * EMUS_PER_PIXEL),
+  }
+}
+
+async function applyCellImages(
+  target: Worksheet,
+  source: Partial<IWorksheetData>,
+  workbook: IWorkbookData,
+  addImage: AddSpreadsheetImage,
+  warnings: Set<string>,
+): Promise<void> {
+  for (const [rowKey, cells] of Object.entries(source.cellData ?? {})) {
+    const row = Number(rowKey)
+    if (!Number.isSafeInteger(row) || row < 0 || !cells) continue
+    for (const [columnKey, cell] of Object.entries<ICellData | null>(cells)) {
+      const column = Number(columnKey)
+      if (!Number.isSafeInteger(column) || column < 0 || !cell || cell.f) continue
+      const drawings = cellImageDrawings(cell)
+      if (drawings.length === 0) continue
+      const range = source.mergeData?.find((merge) =>
+        row >= merge.startRow && row <= merge.endRow &&
+        column >= merge.startColumn && column <= merge.endColumn,
+      ) ?? { startRow: row, endRow: row, startColumn: column, endColumn: column }
+      // Covered merge cells retain data in the model but are not displayed.
+      if (row !== range.startRow || column !== range.startColumn) continue
+      if (!source.defaultRowHeight) {
+        target.properties.defaultRowHeight = pixelsToPoints(DEFAULT_CELL_IMAGE_ROW_HEIGHT)
+      }
+      if (!source.defaultColumnWidth) {
+        target.properties.defaultColWidth = pixelsToExcelColumnWidth(DEFAULT_CELL_IMAGE_COLUMN_WIDTH)
+      }
+      let cellWidth = 0
+      let cellHeight = 0
+      for (let index = range.startColumn; index <= range.endColumn; index++) {
+        cellWidth += worksheetColumnWidth(source, index)
+      }
+      for (let index = range.startRow; index <= range.endRow; index++) {
+        cellHeight += worksheetRowHeight(source, index)
+      }
+      const style = resolveCellStyle(cell, workbook)
+      const padding = (value: number | undefined, dimension: number): number =>
+        Math.min(
+          typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 2,
+          Math.max(0, (dimension - 1) / 2),
+        )
+      const leftPadding = padding(style?.pd?.l, cellWidth)
+      const rightPadding = padding(style?.pd?.r, cellWidth)
+      const topPadding = padding(style?.pd?.t, cellHeight)
+      const bottomPadding = padding(style?.pd?.b, cellHeight)
+      const availableWidth = cellWidth - leftPadding - rightPadding
+      const availableHeight = cellHeight - topPadding - bottomPadding
+      for (const drawing of drawings) {
+        const imageSource = (drawing as IDocDrawingBase & { source?: unknown }).source
+        if (typeof imageSource !== 'string' || !imageSource) {
+          throw new SpreadsheetExportError(
+            'XLSX_EXPORT_IMAGE_UNSUPPORTED',
+            '表格中存在无法读取或暂不支持导出的图片。',
+          )
+        }
+        const originalWidth = positiveDimension(
+          drawing.docTransform?.size?.width,
+          positiveDimension(drawing.transform?.width, availableWidth),
+        )
+        const originalHeight = positiveDimension(
+          drawing.docTransform?.size?.height,
+          positiveDimension(drawing.transform?.height, availableHeight),
+        )
+        const scale = Math.min(
+          availableWidth / originalWidth,
+          availableHeight / originalHeight,
+        )
+        const width = originalWidth * scale
+        const height = originalHeight * scale
+        const remainingWidth = availableWidth - width
+        const remainingHeight = availableHeight - height
+        // Match native image alignment: unspecified is left/bottom.
+        const left = leftPadding + (
+          style?.ht === 3 ? remainingWidth : style?.ht === 2 ? remainingWidth / 2 : 0
+        )
+        const top = topPadding + (
+          style?.vt === 1 ? 0 : style?.vt === 2 ? remainingHeight / 2 : remainingHeight
+        )
+        target.addImage(await addImage(imageSource), {
+          editAs: 'oneCell',
+          tl: cellImageAnchor(source, range, left, top),
+          ext: { width, height },
+        })
+        warnings.add('单元格图片已导出为定位在原单元格内的浮动图片；导出文件中不再保留单元格图片类型。')
+        const angle = drawing.docTransform?.angle ?? drawing.transform?.angle
+        if (angle && angle % 360 !== 0) {
+          warnings.add('浮动图片已导出；当前 XLSX 导出暂不保留图片旋转角度。')
+        }
+      }
+    }
+  }
+}
+
+async function applyInterchangeImages(
+  target: Worksheet,
+  source: Partial<IWorksheetData>,
+  images: readonly SpreadsheetInterchangeImage[] | undefined,
+  addImage: AddSpreadsheetImage,
+  warnings: Set<string>,
+): Promise<void> {
+  for (const image of images ?? []) {
+    const imageId = await addImage(image.source)
     const columnWidth = positiveDimension(
       source.columnData?.[image.from.column]?.w,
       positiveDimension(source.defaultColumnWidth, 73),
@@ -777,6 +961,7 @@ export async function exportWorkbookToXlsxWithFeatures(
     (sheetId) => workbook.sheets[sheetId]?.hidden !== 1,
   )
   const warnings = new Set<string>()
+  const addImage = createSpreadsheetImageWriter(target, options)
   const filterPatches: Array<{ worksheetId: number; xml: string }> = []
 
   for (let index = 0; index < workbook.sheetOrder.length; index += 1) {
@@ -801,13 +986,13 @@ export async function exportWorkbookToXlsxWithFeatures(
       warnings,
     )
     await applyInterchangeImages(
-      target,
       worksheet,
       source,
       sheetFeatures?.images,
-      options,
+      addImage,
       warnings,
     )
+    await applyCellImages(worksheet, source, workbook, addImage, warnings)
     if (sheetFeatures?.sharedFilter) {
       filterPatches.push({
         worksheetId: worksheet.id,

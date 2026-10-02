@@ -2467,6 +2467,81 @@ test('wrapped content auto height synchronizes and survives refresh', async ({
   }
 })
 
+test('native wrapped paste recalculates automatic heights but preserves fixed heights across peers and reload', async ({ browser }) => {
+  const path = `/collaborative-sheet/paste-height-${randomUUID()}`
+  const a = await browser.newPage()
+  const b = await browser.newPage()
+  const text = '粘贴后自动换行与行高需要同步。'.repeat(12)
+  const source = { startRow: 10, endRow: 10, startColumn: 4, endColumn: 4 }
+  const target = (row: number) => ({ startRow: row, endRow: row, startColumn: 4, endColumn: 4 })
+  try {
+    await a.goto(path); await waitForSpreadsheet(a)
+    await b.goto(path); await waitForSpreadsheet(b)
+    await a.evaluate(({ sheetId, text }) => {
+      const d = window.__COLLABORATIVE_SHEET_E2E__!
+      d.setColumnWidth(sheetId, 4, 90)
+      d.setCellValue(sheetId, 10, 4, text)
+      d.setCellWrap(sheetId, 10, 4, true)
+      d.setRowHeight(sheetId, 12, 48)
+    }, { sheetId: INITIAL_SHEET_ID, text })
+    for (const row of [11, 12]) {
+      expect(await a.evaluate(({ sheetId, source, target }) => window.__COLLABORATIVE_SHEET_E2E__!
+        .copyRange(sheetId, source, sheetId, target), { sheetId: INITIAL_SHEET_ID, source, target: target(row) })).toBe(true)
+      await expect.poll(() => getCellValue(b, INITIAL_SHEET_ID, row, 4)).toBe(text)
+    }
+    await expect.poll(() => a.evaluate(sheetId => window.__COLLABORATIVE_SHEET_E2E__!.getRowHeight(sheetId, 11), INITIAL_SHEET_ID)).toBeGreaterThan(48)
+    const height = await a.evaluate(sheetId => window.__COLLABORATIVE_SHEET_E2E__!.getRowHeight(sheetId, 11), INITIAL_SHEET_ID)
+    const heights = (page: Page) => page.evaluate(sheetId => {
+      const d = window.__COLLABORATIVE_SHEET_E2E__!
+      return [d.getRowHeight(sheetId, 11), d.getRowHeight(sheetId, 12)]
+    }, INITIAL_SHEET_ID)
+    await expect.poll(() => heights(b)).toEqual([height, 48])
+    await expect.poll(() => heights(a)).toEqual([height, 48])
+    await b.reload(); await waitForSpreadsheet(b)
+    await expect.poll(() => heights(b)).toEqual([height, 48])
+    await expect.poll(() => getCellValue(b, INITIAL_SHEET_ID, 11, 4)).toBe(text)
+  } finally { await a.close(); await b.close() }
+})
+
+test('native double-click replacement and F2 keep percent values and real formulas collaborative', async ({ browser }) => {
+  const path = `/collaborative-sheet/native-edit-${randomUUID()}`
+  const a = await browser.newPage()
+  const b = await browser.newPage()
+  const x = DEMO_GRID_LEFT + DEMO_COLUMN_WIDTHS[0] + DEMO_COLUMN_WIDTHS[1] / 2
+  const y = DEMO_GRID_TOP + DEMO_ROW_HEIGHTS[0] + DEMO_ROW_HEIGHTS[1] / 2
+  const errors: string[] = []
+  for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+  try {
+    await a.goto(path); await waitForSpreadsheet(a)
+    await b.goto(path); await waitForSpreadsheet(b)
+    await setCellValue(a, INITIAL_SHEET_ID, 1, 1, 0.25)
+    await a.mouse.click(x, y)
+    await a.getByRole('button', { name: '百分比' }).click()
+    await expect.poll(() => getCellNumberFormat(b, INITIAL_SHEET_ID, 1, 1)).toBe('0%')
+    await a.mouse.dblclick(x, y)
+    // 1.0.3 selects the editable content on double-click: typing replaces it.
+    await a.keyboard.type('50%'); await a.keyboard.press('Enter')
+    await expect.poll(() => getCellDisplayValue(b, INITIAL_SHEET_ID, 1, 1)).toBe('50%')
+    await a.mouse.click(x, y); await a.keyboard.press('F2'); await a.keyboard.press('Enter')
+    await expect.poll(() => getCellDisplayValue(b, INITIAL_SHEET_ID, 1, 1)).toBe('50%')
+    await a.mouse.dblclick(x, y)
+    // Native percentage editing selects the numeric portion and retains its
+    // % suffix. Replace the whole input when switching to a real formula.
+    await a.keyboard.press('ControlOrMeta+a')
+    await a.keyboard.type('=SUM(1,2)'); await a.keyboard.press('Enter')
+    await expect.poll(() => getCellFormula(b, 1, 1)).toBe('=SUM(1,2)')
+    await expect.poll(() => getCellDisplayValue(b, INITIAL_SHEET_ID, 1, 1)).toBe('300%')
+    await a.mouse.click(x, y); await a.keyboard.press('F2'); await a.keyboard.press('Enter')
+    await expect.poll(() => getCellFormula(b, 1, 1)).toBe('=SUM(1,2)')
+    await a.mouse.dblclick(x, y); await a.keyboard.press('Enter')
+    await expect.poll(() => getCellFormula(b, 1, 1)).toBe('=SUM(1,2)')
+    await b.reload(); await waitForSpreadsheet(b)
+    await expect.poll(() => getCellFormula(b, 1, 1)).toBe('=SUM(1,2)')
+    await expect.poll(() => getCellDisplayValue(b, INITIAL_SHEET_ID, 1, 1)).toBe('300%')
+    expect(errors).toEqual([])
+  } finally { await a.close(); await b.close() }
+})
+
 test('worksheet rename, reorder, and deletion preserve each client focus', async ({
   browser,
 }) => {
