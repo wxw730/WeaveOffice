@@ -134,6 +134,56 @@ assert.equal(
   roundTrip.document.body?.textRuns?.find((run) => run.ts?.bl === 1)?.ts?.fs,
   16,
 )
+const highlightedRun = roundTrip.document.body?.textRuns?.find(
+  (run) => run.ts?.it === 1 && run.ts?.ul?.s === 1,
+)
+assert.deepEqual(highlightedRun?.ts?.bg, { rgb: '#FFFF00' }, 'REG-03: imported text highlight survives DOCX export')
+assert.match(documentXml, /<w:shd w:val="clear" w:color="auto" w:fill="FFFF00"\/>/u)
+
+// Run shading preserves arbitrary Univer colors, not only Word's highlight palette.
+// The same run writer must work inside table cells and header/footer segments.
+const shadedDocument = structuredClone(imported.document)
+assert(shadedDocument.body)
+const cellOffset = shadedDocument.body.dataStream.indexOf('姓名')
+const plainOffset = shadedDocument.body.dataStream.indexOf('张三')
+assert(cellOffset >= 0 && plainOffset >= 0)
+shadedDocument.body.textRuns = [
+  ...(shadedDocument.body.textRuns ?? []),
+  { st: cellOffset, ed: cellOffset + 2, ts: { bg: { rgb: '#12ab9f' }, cl: { rgb: '#C00000' }, fs: 14 } },
+  { st: plainOffset, ed: plainOffset + 2, ts: { bg: { rgb: 'transparent' } } },
+].sort((left, right) => left.st - right.st)
+const shadedHeaderId = shadedDocument.documentStyle.defaultHeaderId!
+const shadedFooterId = shadedDocument.documentStyle.defaultFooterId!
+for (const [body, color] of [
+  [shadedDocument.headers![shadedHeaderId]!.body, '#ABCDEF'],
+  [shadedDocument.footers![shadedFooterId]!.body, '#000000'],
+] as const) {
+  body.textRuns = [{ st: 0, ed: 4, ts: { bg: { rgb: color } } }]
+}
+const shadedExporter = createDocumentExporter({
+  async load() { return encodeInitialDocumentUpdate(shadedDocument) },
+})
+const shadedData = await shadedExporter.exportDocx('shaded', {
+  async resolveImage(source) {
+    return parseDocumentFileSource(source)?.fileId === importedImage.fileId
+      ? { bytes: importedImage.body, contentType: importedImage.contentType }
+      : undefined
+  },
+})
+const shadedZip = await JSZip.loadAsync(shadedData, { checkCRC32: true })
+const shadedXml = await shadedZip.file('word/document.xml')!.async('string')
+assert.match(shadedXml, /<w:shd w:val="clear" w:color="auto" w:fill="12AB9F"\/>/u)
+assert.doesNotMatch(shadedXml, /w:fill="transparent"/u)
+const shadedRoundTrip = await importer.importDocx(shadedData, {
+  documentId: 'document-export-shading-round-trip', fileName: '文字底色往返.docx',
+})
+const shadedCellOffset = shadedRoundTrip.document.body!.dataStream.indexOf('姓名')
+const shadedCellRun = shadedRoundTrip.document.body!.textRuns!.find(run => run.st <= shadedCellOffset && run.ed > shadedCellOffset)
+assert.deepEqual(shadedCellRun?.ts?.bg, { rgb: '#12AB9F' })
+assert.deepEqual(shadedCellRun?.ts?.cl, { rgb: '#C00000' })
+assert.equal(shadedCellRun?.ts?.fs, 14)
+assert.deepEqual(shadedRoundTrip.document.headers![shadedRoundTrip.document.documentStyle.defaultHeaderId!]!.body.textRuns![0]!.ts?.bg, { rgb: '#ABCDEF' })
+assert.deepEqual(shadedRoundTrip.document.footers![shadedRoundTrip.document.documentStyle.defaultFooterId!]!.body.textRuns![0]!.ts?.bg, { rgb: '#000000' })
 assert.equal(
   Object.values(roundTrip.document.tableSource ?? {})[0]
     ?.tableRows[0]?.tableCells[0]?.backgroundColor?.rgb,

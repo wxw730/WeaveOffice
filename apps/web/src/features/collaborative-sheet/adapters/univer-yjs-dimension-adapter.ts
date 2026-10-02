@@ -493,7 +493,7 @@ export class UniverYjsDimensionAdapter {
         commandService.syncExecuteCommand(
           SetWorksheetRowAutoHeightMutation.id,
           { unitId, subUnitId, rowsAutoHeightInfo: autoHeightChanges },
-          { onlyLocal: true },
+          { onlyLocal: true, fromCollab: true },
         )
       }
 
@@ -512,7 +512,7 @@ export class UniverYjsDimensionAdapter {
             ranges,
             autoHeightInfo: { [change.row]: change.current?.ia },
           },
-          { onlyLocal: true },
+          { onlyLocal: true, fromCollab: true },
         )
       }
     } finally {
@@ -599,7 +599,7 @@ export class UniverYjsDimensionAdapter {
         commandService.syncExecuteCommand(
           SetWorksheetRowHeightMutation.id,
           { unitId, subUnitId, ranges, rowHeight: run.value },
-          { onlyLocal: true },
+          { onlyLocal: true, fromCollab: true },
         )
         if (forceFixedRowHeight) {
           commandService.syncExecuteCommand(
@@ -610,7 +610,7 @@ export class UniverYjsDimensionAdapter {
               ranges,
               autoHeightInfo: BooleanNumber.FALSE,
             },
-            { onlyLocal: true },
+            { onlyLocal: true, fromCollab: true },
           )
         }
       } else {
@@ -627,7 +627,7 @@ export class UniverYjsDimensionAdapter {
             }],
             colWidth: run.value,
           },
-          { onlyLocal: true },
+          { onlyLocal: true, fromCollab: true },
         )
       }
     }

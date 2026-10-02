@@ -1,6 +1,9 @@
-import { DrawingTypeEnum, type IDrawingSearch } from '@univerjs/core'
+import { DrawingTypeEnum, ICommandService, type IDrawingSearch } from '@univerjs/core'
 import type { FUniver } from '@univerjs/core/facade'
+import type { IDrawingJsonUndo1 } from '@univerjs/drawing'
 import {
+  DrawingApplyType,
+  SetDrawingApplyMutation,
   type ISheetDrawingService,
   type ISheetImage,
 } from '@univerjs/sheets-drawing'
@@ -195,24 +198,57 @@ export class UniverYjsDrawingAdapter {
       .getWorkbook(this.options.workbookId)
       ?.getSheetBySheetId(sheetId)
     if (!worksheet) return
+    const commandService = worksheet.getInject().get(ICommandService)
+
+    const replay = (operation: IDrawingJsonUndo1, type: DrawingApplyType): void => {
+      // Remote state is a mutation, not a local user command. Do not invoke
+      // insertImages/updateImages/deleteImages: those check the viewer's edit
+      // permission and also add remote changes to Univer's local undo stack.
+      commandService.syncExecuteCommand(SetDrawingApplyMutation.id, {
+        unitId: this.options.workbookId,
+        subUnitId: sheetId,
+        op: operation.redo,
+        objects: operation.objects,
+        type,
+      }, { onlyLocal: true, fromCollab: true })
+    }
 
     this.applyingYjsChanges += 1
     try {
       for (const drawingId of changedDrawingIds) {
         const drawing = sheet.getDrawing(drawingId)
-        const existingImage = worksheet.getImageById(drawingId)
+        const search = {
+          unitId: this.options.workbookId,
+          subUnitId: sheetId,
+          drawingId,
+        }
+        const existingImage = this.options.drawingService.getDrawingByParam(search)
 
         if (drawing) {
-          const renderedDrawing = this.options.imageStorage
+          const materialized = this.options.imageStorage
             ? materializeDocumentImageDrawing(
                 drawing,
                 this.options.imageStorage,
               )
             : normalizeDocumentImageDrawing(drawing)
-          if (existingImage) worksheet.updateImages([renderedDrawing])
-          else worksheet.insertImages([renderedDrawing])
+          // Match the Facade's identity normalization, including copied sheets.
+          const renderedDrawing = { ...materialized, ...search }
+          if (existingImage) {
+            replay(
+              this.options.drawingService.getBatchUpdateOp([renderedDrawing]),
+              DrawingApplyType.UPDATE,
+            )
+          } else {
+            replay(
+              this.options.drawingService.getBatchAddOp([renderedDrawing]) as IDrawingJsonUndo1,
+              DrawingApplyType.INSERT,
+            )
+          }
         } else if (existingImage) {
-          worksheet.deleteImages([existingImage])
+          replay(
+            this.options.drawingService.getBatchRemoveOp([search]) as IDrawingJsonUndo1,
+            DrawingApplyType.REMOVE,
+          )
         }
       }
     } finally {

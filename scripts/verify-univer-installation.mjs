@@ -49,5 +49,17 @@ for (const format of ['es/index.js', 'index.js', 'cjs/index.js']) {
     '\t\t\tif (path[0] === "headers" || path[0] === "footers") changedHeaderFooterSegments = true;',
     '\t\tif (changedHeaderFooterSegments) {',
   ]) assert.equal(core.split(marker).length - 1, 1, `${format}: header/footer patch is missing or duplicated`)
+
+  for (const [name, markers] of [
+    ['sheets-drawing', ['// CebOffice: keep Position image pixel size for every resize range.']],
+    ['sheets-drawing-ui', [
+      '// CebOffice: initialization must honor Position image pixel size.',
+      '// CebOffice: activation must honor Position image pixel size.',
+    ]],
+  ]) {
+    const bundle = await readFile(resolve(`node_modules/@univerjs/${name}/lib/${format}`), 'utf8')
+    for (const marker of markers) assert.equal(bundle.split(marker).length - 1, 1,
+      `${name}/${format}: fixed-size sheet image patch is missing or duplicated`)
+  }
 }
-console.log(`Verified ${packageCount} installed Univer OSS packages at ${expectedVersion}, exact dependency pins, and all three formats of the UI/core patches.`)
+console.log(`Verified ${packageCount} installed Univer OSS packages at ${expectedVersion}, exact dependency pins, and all three formats of the UI/core/sheet-image patches.`)

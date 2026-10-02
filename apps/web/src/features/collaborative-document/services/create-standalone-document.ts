@@ -275,10 +275,13 @@ export async function createStandaloneDocument(
     }
 
     univerAPI = FUniver.newAPI(univer)
-    univerAPI.createDocument({
+    const editorDocument = univerAPI.createDocument({
       ...editorDocumentData,
-      disabled: options.readOnly,
+      // `disabled` blocks every rich-text mutation, including remote playback.
+      // Native Edit permission blocks local input while allowing collaboration.
+      disabled: false,
     })
+    if (options.readOnly) await editorDocument.getPermission().setReadOnly()
     if (!mobile) registerHeaderFooterInsertMenu(univer)
 
     if (documentImageIoService) {

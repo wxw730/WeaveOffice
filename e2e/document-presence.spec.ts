@@ -276,6 +276,69 @@ test('long Word selections survive scrolling, remote insertion and editor recrea
   } finally { await a.close(); await b.close() }
 })
 
+for (const mobile of [false, true]) {
+  test(`REG-01 readonly Word receives live content without allowing local edits (mobile=${mobile})`, async ({ browser }) => {
+    const context = await browser.newContext(mobile
+      ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
+      : {})
+    const writer = await browser.newPage()
+    const reader = await context.newPage()
+    const room = `readonly-live-${randomUUID()}`
+    const errors: string[] = []
+    for (const page of [writer, reader]) page.on('pageerror', error => errors.push(error.message))
+    const stream = () => reader.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream())
+    try {
+      await mount(writer, room, 'Writer')
+      await mount(reader, room, 'Reader', true)
+      await focusNativeInput(writer, 0)
+      await writer.keyboard.type('Live12345678', { delay: 40 })
+      await writer.keyboard.insertText('中文')
+      await expect.poll(stream).toBe('Live12345678中文\r\n')
+      await writer.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.applyBold(0, 4))
+      await expect.poll(() => reader.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getTextRuns()
+        .some(run => run.st === 0 && run.ed === 4 && run.ts?.bl === 1))).toBe(true)
+      for (const kind of ['header', 'footer'] as const) {
+        const segmentId = await writer.evaluate(kind => {
+          const d = window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver
+          return kind === 'header' ? d.ensureHeader() : d.ensureFooter()
+        }, kind)
+        await expect.poll(() => reader.evaluate(id => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getSegmentDataStream(id), segmentId)).toBe('\r\n')
+        await focusNativeInput(writer, 0, segmentId)
+        await writer.keyboard.type(`${kind}12345678`, { delay: 40 })
+        await expect.poll(() => reader.evaluate(id => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getRenderedSegmentDataStream(id), segmentId))
+          .toBe(`${kind}12345678\r\n`)
+      }
+      // Return from the footer to the body before using the native table command.
+      await focusNativeInput(writer, 0)
+      expect(await writer.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.createTable(0, 2, 2))).toBe(true)
+      await expect.poll(() => reader.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getTableAnchors().length)).toBe(1)
+      const offset = await writer.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream().indexOf('\u001c') + 1)
+      await focusNativeInput(writer, offset)
+      await writer.keyboard.type('Table12345678', { delay: 40 })
+      await expect.poll(stream).toContain('Table12345678\r\n\u001d')
+      const expected = await stream()
+      const before = await reader.evaluate(() => [...window.__DOCUMENT_PRESENCE_TEST__!.collaboration.encodeSnapshot()])
+      // Exercise the native input, not only the test driver's readOnly checks.
+      await focusNativeInput(reader, offset)
+      await reader.keyboard.insertText('FORBIDDEN')
+      await reader.keyboard.press('Backspace')
+      await expect.poll(stream).toBe(expected)
+      expect(await reader.evaluate(() => [...window.__DOCUMENT_PRESENCE_TEST__!.collaboration.encodeSnapshot()])).toEqual(before)
+      expect(await writer.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.getDataStream())).toBe(expected)
+      expect(await reader.evaluate(() => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.appendText('forbidden'))).toBe(false)
+      if (!mobile) {
+        await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+        await reader.evaluate(offset => window.__DOCUMENT_PRESENCE_TEST__!.session.testDriver.setSelection(offset, offset + 5), offset)
+        await reader.keyboard.press('ControlOrMeta+c')
+        await expect.poll(() => reader.evaluate(() => navigator.clipboard.readText())).toBe('Table')
+      }
+      await mount(reader, room, 'Reader', true)
+      await expect.poll(stream).toBe(expected)
+      expect(errors).toEqual([])
+    } finally { await context.close(); await writer.close() }
+  })
+}
+
 test('DOC-04 readonly peers can select text, receive cursors after reload, and keep their local focus', async ({ browser }) => {
   const a = await browser.newPage()
   const b = await browser.newPage()

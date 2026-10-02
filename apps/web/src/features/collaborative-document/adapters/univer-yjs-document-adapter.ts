@@ -403,6 +403,9 @@ export class UniverYjsDocumentAdapter {
     this.options.univerAPI.syncExecuteCommand(
       RichTextEditingMutation.id,
       params,
+      // Native permissions must reject local viewer edits, not remote updates.
+      // Keep replay local and out of the document's collaboration/history path.
+      { onlyLocal: true, fromCollab: true },
     )
   }
 

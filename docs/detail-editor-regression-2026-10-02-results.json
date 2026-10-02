@@ -1,0 +1,750 @@
+{
+  "date": "2026-10-02",
+  "baselineCommit": "38f162e",
+  "univerVersion": "1.0.3",
+  "environment": {
+    "node": "20.14.0",
+    "chrome": "154.0.8037.97",
+    "platform": "macOS",
+    "clients": "2-3"
+  },
+  "reports": {
+    "browser-final": {
+      "startTime": "2026-10-02T12:19:28.349Z",
+      "duration": 579586.6900000001,
+      "expected": 74,
+      "skipped": 2,
+      "unexpected": 3,
+      "flaky": 0
+    },
+    "browser-panel-recheck": {
+      "startTime": "2026-10-02T12:31:45.754Z",
+      "duration": 38404.402,
+      "expected": 2,
+      "skipped": 0,
+      "unexpected": 1,
+      "flaky": 0
+    },
+    "browser-targeted": {
+      "startTime": "2026-10-02T12:39:07.126Z",
+      "duration": 82404.26800000001,
+      "expected": 4,
+      "skipped": 0,
+      "unexpected": 2,
+      "flaky": 0
+    },
+    "browser-production": {
+      "startTime": "2026-10-02T12:42:53.000Z",
+      "duration": 31925.321,
+      "expected": 6,
+      "skipped": 0,
+      "unexpected": 1,
+      "flaky": 0
+    },
+    "browser-fonts-verified": {
+      "startTime": "2026-10-02T12:56:09.308Z",
+      "duration": 16985.457,
+      "expected": 2,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 0
+    },
+    "browser-real-verified": {
+      "startTime": "2026-10-02T12:53:24.009Z",
+      "duration": 47031.436,
+      "expected": 1,
+      "skipped": 0,
+      "unexpected": 1,
+      "flaky": 0
+    }
+  },
+  "panelEntries": [
+    {
+      "type": "sheet",
+      "panel": "开始",
+      "results": [
+        {
+          "id": "univer.command.undo",
+          "label": "撤销",
+          "status": "clicked"
+        },
+        {
+          "id": "univer.command.redo",
+          "label": "重做",
+          "status": "disabled-by-native-context"
+        },
+        {
+          "id": "ui.operation.activate-format-painter",
+          "label": "格式刷",
+          "status": "disabled-by-native-context"
+        },
+        {
+          "id": "ui.command.clear-formatting",
+          "label": "清除格式",
+          "status": "disabled-by-native-context"
+        },
+        {
+          "id": "sheet.menu.paste",
+          "label": "粘贴",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-range-font-family",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-range-fontsize",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-range-font-increase",
+          "label": "增大字号",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-range-font-decrease",
+          "label": "减小字号",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-range-bold",
+          "label": "粗体",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-range-italic",
+          "label": "斜体",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-range-underline",
+          "label": "下划线",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-range-stroke",
+          "label": "删除线",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-range-text-color",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-background-color",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-border-basic",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-horizontal-text-align",
+          "label": "水平对齐",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-vertical-text-align",
+          "label": "垂直对齐",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-text-wrap",
+          "label": "文本换行",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-shrink-to-fit",
+          "label": "缩小字体填充",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.set-text-rotation",
+          "label": "文本旋转",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.add-worksheet-merge",
+          "label": "合并单元格",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.operation.open.numfmt.panel",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.numfmt.set.percent",
+          "label": "百分比",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.numfmt.set.currency",
+          "label": "货币",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.numfmt.add.decimal.command",
+          "label": "增加小数位",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.numfmt.subtract.decimal.command",
+          "label": "减少小数位",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.toggle-gridlines",
+          "label": "切换网格线",
+          "status": "clicked"
+        }
+      ],
+      "errors": []
+    },
+    {
+      "type": "sheet",
+      "panel": "插入",
+      "results": [
+        {
+          "id": "sheet.menu.image",
+          "label": "图片",
+          "status": "clicked"
+        },
+        {
+          "id": "data-validation.command.insert-quick-rule",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.menu.quick-dropdown",
+          "label": "下拉菜单",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.menu.quick-date",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.toggle-gridlines",
+          "label": "切换网格线",
+          "status": "clicked"
+        }
+      ],
+      "errors": []
+    },
+    {
+      "type": "sheet",
+      "panel": "公式",
+      "results": [
+        {
+          "id": "formula-ui.operation.insert-function.common",
+          "label": "函数",
+          "status": "clicked"
+        },
+        {
+          "id": "formula-ui.operation.insert-function.financial",
+          "label": "财务",
+          "status": "clicked"
+        },
+        {
+          "id": "formula-ui.operation.insert-function.logical",
+          "label": "逻辑",
+          "status": "clicked"
+        },
+        {
+          "id": "formula-ui.operation.insert-function.text",
+          "label": "文本",
+          "status": "clicked"
+        },
+        {
+          "id": "formula-ui.operation.insert-function.date",
+          "label": "日期与时间",
+          "status": "clicked"
+        },
+        {
+          "id": "formula-ui.operation.insert-function.lookup",
+          "label": "查找与引用",
+          "status": "clicked"
+        },
+        {
+          "id": "formula-ui.operation.insert-function.math",
+          "label": "数学与三角函数",
+          "status": "clicked"
+        },
+        {
+          "id": "formula-ui.operation.insert-function.statistical",
+          "label": "统计",
+          "status": "clicked"
+        },
+        {
+          "id": "formula-ui.operation.insert-function.engineering",
+          "label": "工程",
+          "status": "clicked"
+        },
+        {
+          "id": "formula-ui.operation.insert-function.information",
+          "label": "信息",
+          "status": "clicked"
+        },
+        {
+          "id": "formula-ui.operation.insert-function.database",
+          "label": "数据库",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.toggle-gridlines",
+          "label": "切换网格线",
+          "status": "clicked"
+        }
+      ],
+      "errors": []
+    },
+    {
+      "type": "sheet",
+      "panel": "数据",
+      "results": [
+        {
+          "id": "sheet.menu.data-validation",
+          "label": "数据验证",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.operation.open.conditional.formatting.panel",
+          "label": "条件格式",
+          "status": "clicked"
+        },
+        {
+          "id": "ui.operation.open-find-dialog",
+          "label": "查找替换",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.smart-toggle-filter",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.menu.sheets-sort",
+          "label": "排序",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.toggle-gridlines",
+          "label": "切换网格线",
+          "status": "clicked"
+        }
+      ],
+      "errors": []
+    },
+    {
+      "type": "sheet",
+      "panel": "视图",
+      "results": [
+        {
+          "id": "sheet.toolbar.sheet-frozen",
+          "label": "冻结",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.menu.zoom-ratio",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "base-ui.operation.toggle-fullscreen",
+          "label": "全屏",
+          "status": "clicked"
+        },
+        {
+          "id": "sheet.command.toggle-gridlines",
+          "label": "切换网格线",
+          "status": "clicked"
+        }
+      ],
+      "errors": []
+    },
+    {
+      "type": "word",
+      "panel": "插入",
+      "results": [
+        {
+          "id": "doc.menu.image",
+          "label": "图片",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.menu.table",
+          "label": "表格",
+          "status": "disabled-by-native-context"
+        },
+        {
+          "id": "doc.command.open-header-footer-panel",
+          "label": "页眉页脚",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.horizontal-line",
+          "label": "水平分割线",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.menu.insert-symbol",
+          "label": "符号",
+          "status": "clicked"
+        }
+      ],
+      "errors": []
+    },
+    {
+      "type": "word",
+      "panel": "开始",
+      "results": [
+        {
+          "id": "ui.operation.activate-format-painter",
+          "label": "格式刷",
+          "status": "clicked"
+        },
+        {
+          "id": "ui.command.clear-formatting",
+          "label": "清除格式",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.paste-special",
+          "label": "选择性粘贴",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.set-inline-format-bold",
+          "label": "粗体",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.set-inline-format-italic",
+          "label": "斜体",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.set-inline-format-underline",
+          "label": "下划线",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.set-inline-format-strikethrough",
+          "label": "删除线",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.set-inline-format-subscript",
+          "label": "下标",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.set-inline-format-superscript",
+          "label": "上标",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.set-paragraph-named-style",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.set-inline-format-fontsize",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.set-inline-format-font-family",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.set-inline-format-text-color",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.set-inline-format-text-background-color",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.align-action",
+          "label": "左对齐",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.order-list",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.bullet-list",
+          "label": null,
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.check-list",
+          "label": "任务列表",
+          "status": "clicked"
+        },
+        {
+          "id": "doc.command.open-header-footer-panel",
+          "label": "页眉页脚",
+          "status": "clicked"
+        },
+        {
+          "id": "docs.operation.open-page-setting",
+          "label": "页面设置",
+          "status": "clicked"
+        },
+        {
+          "id": "base-ui.operation.toggle-shortcut-panel",
+          "label": "打开收起快捷键面板",
+          "status": "clicked"
+        },
+        {
+          "id": "ui.operation.open-feature-search",
+          "label": "搜索功能",
+          "status": "clicked"
+        }
+      ],
+      "errors": []
+    }
+  ],
+  "files": [
+    {
+      "fileName": "01-多种硬换行.xlsx",
+      "checkedCells": 36,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "02-换行与不同字号.xlsx",
+      "checkedCells": 16,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "03-单元格混合富文本.xlsx",
+      "checkedCells": 16,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "04-公式外观文本.xlsx",
+      "checkedCells": 39,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "05-特殊文本类型.xlsx",
+      "checkedCells": 51,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "06-公式结果换行.xlsx",
+      "checkedCells": 21,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "07-合并单元格换行与行高.xlsx",
+      "checkedCells": 26,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "08-合并单元格边框.xlsx",
+      "checkedCells": 13,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "09-详情页回归-样式公式图片.xlsx",
+      "checkedCells": 229,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "Odeon平台研发部.xlsx",
+      "checkedCells": 387,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "Odeon问题报告-workflow-20210405.xlsx",
+      "checkedCells": 42,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "单元格高度问题.xlsx",
+      "checkedCells": 186,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "测试excel.xlsx",
+      "checkedCells": 405,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [
+        "检测到 Excel Form Control 或 ActiveX 控件；出于安全和兼容性考虑，控件及 VBA 行为不会导入或执行。"
+      ],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "王兴闻-.xlsx",
+      "checkedCells": 119,
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [],
+      "exportWarnings": []
+    },
+    {
+      "fileName": "01-基础段落与换行.docx",
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": []
+    },
+    {
+      "fileName": "02-混合富文本与主题样式.docx",
+      "mismatchCount": 1,
+      "mismatches": [
+        "run:16-21:bg"
+      ],
+      "importWarnings": []
+    },
+    {
+      "fileName": "03-段落布局与边框底纹.docx",
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": []
+    },
+    {
+      "fileName": "04-项目符号与多级编号.docx",
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": []
+    },
+    {
+      "fileName": "05-复杂表格与合并单元格.docx",
+      "mismatchCount": 1,
+      "mismatches": [
+        "body-text-and-linebreaks"
+      ],
+      "importWarnings": []
+    },
+    {
+      "fileName": "06-图片复用与尺寸.docx",
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": []
+    },
+    {
+      "fileName": "07-特殊字符超链接与分页.docx",
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": [
+        "超链接文字已导入，但链接地址暂未保留。"
+      ]
+    },
+    {
+      "fileName": "08-降级与警告边界.docx",
+      "mismatchCount": 1,
+      "mismatches": [
+        "body-text-and-linebreaks"
+      ],
+      "importWarnings": [
+        "脚注内容暂未导入。",
+        "批注内容暂未导入。",
+        "修订记录未保留，已按当前可见正文导入。",
+        "文本框文字已按普通段落导入，浮动位置和外框暂未保留。",
+        "嵌套表格已按普通段落简化导入。"
+      ]
+    },
+    {
+      "fileName": "09-详情页回归-高亮表格页眉图片.docx",
+      "mismatchCount": 2,
+      "mismatches": [
+        "body-text-and-linebreaks",
+        "run:13-33:bg"
+      ],
+      "importWarnings": [
+        "文本框文字已按普通段落导入，浮动位置和外框暂未保留。"
+      ]
+    },
+    {
+      "fileName": "大纲导航测试.docx",
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": []
+    },
+    {
+      "fileName": "数据提取接口使用文档V2.0.docx",
+      "mismatchCount": 9,
+      "mismatches": [
+        "body-text-and-linebreaks",
+        "run:4538-4543:bg",
+        "run:4580-4588:bg",
+        "run:4632-4640:bg",
+        "run:4682-4688:bg",
+        "run:4729-4737:bg",
+        "run:4780-4783:bg",
+        "run:4783-4784:bg",
+        "run:4784-4793:bg"
+      ],
+      "importWarnings": [
+        "脚注内容暂未导入。",
+        "文本框文字已按普通段落导入，浮动位置和外框暂未保留。"
+      ]
+    },
+    {
+      "fileName": "测试页眉页脚 .docx",
+      "mismatchCount": 0,
+      "mismatches": [],
+      "importWarnings": []
+    },
+    {
+      "fileName": "离线计算重构灰度方案说明.docx",
+      "mismatchCount": 1,
+      "mismatches": [
+        "body-text-and-linebreaks"
+      ],
+      "importWarnings": []
+    }
+  ]
+}

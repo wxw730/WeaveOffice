@@ -127,6 +127,12 @@ function createRunProperties(style: ITextStyle | undefined): string {
   if (style.ul?.s === 1) {
     decorationProperties.push(`<w:u w:val="${style.ul.t === 10 ? 'double' : 'single'}"/>`)
   }
+  // Word highlight has a limited palette; run shading preserves arbitrary RGB
+  // text backgrounds and is already understood by the DOCX importer.
+  const background = colorHex(style.bg)
+  if (background) {
+    decorationProperties.push(`<w:shd w:val="clear" w:color="auto" w:fill="${background}"/>`)
+  }
   const color = colorHex(style.cl)
   if (color) colorProperties.push(`<w:color w:val="${color}"/>`)
   if (style.va === 3) decorationProperties.push('<w:vertAlign w:val="superscript"/>')

@@ -1,0 +1,215 @@
+import { randomUUID } from 'node:crypto'
+import { loadEnvFile } from 'node:process'
+import { readFile } from 'node:fs/promises'
+import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { createMySqlDatabase, readDatabaseConfig } from '@weaveoffice/database'
+import { createS3ObjectStorage, readOptionalObjectStorageConfig } from '@weaveoffice/object-storage'
+import { importXlsxWorkbook } from '@weaveoffice/spreadsheet-import'
+import { createDocxImporter } from '@weaveoffice/document-import'
+
+test.skip(process.env.WEAVE_AUTH_E2E !== 'true', 'Run with playwright.detail-regression.config.ts and WEAVE_AUTH_E2E=true')
+
+async function register(context: BrowserContext, userId: string): Promise<void> {
+  const response = await context.request.post('/api/v1/auth/register', { data: {
+    userId, userName: `详情验收-${userId}`, password: 'detail-regression-password',
+  } })
+  expect(response.status()).toBe(201)
+}
+
+async function loaded(page: Page, type: 'spreadsheet' | 'document'): Promise<void> {
+  await page.waitForFunction(type => type === 'spreadsheet'
+    ? !!window.__COLLABORATIVE_SHEET_E2E__ : !!window.__COLLABORATIVE_DOCUMENT_E2E__, type)
+  await expect(page.getByTestId('collaboration-connection')).toHaveAttribute('data-status', 'connected')
+}
+
+async function text(page: Page, type: 'spreadsheet' | 'document'): Promise<unknown> {
+  return page.evaluate(type => {
+    if (type === 'document') return window.__COLLABORATIVE_DOCUMENT_E2E__?.getDataStream()
+    const d = window.__COLLABORATIVE_SHEET_E2E__
+    if (!d) return undefined
+    return d.getCellValue(d.getSheetIds()[0]!, 0, 0)
+  }, type)
+}
+
+async function cleanup(userIds: string[]): Promise<void> {
+  const database = createMySqlDatabase(readDatabaseConfig())
+  const config = readOptionalObjectStorageConfig()
+  const storage = config ? createS3ObjectStorage(config) : undefined
+  try {
+    for (const userId of userIds) {
+      // Only the exact generated test owners are eligible for cleanup.
+      const keys = await database.queryRows<{ object_key: string }>('select object_key from uploaded_files where owner_id = ?', [userId])
+      const snapshotKeys = await database.queryRows<{ object_key: string }>(
+        'select s.object_key from yjs_document_snapshots s join documents d on d.id = s.document_id where d.owner_id = ?', [userId])
+      for (const item of [...keys, ...snapshotKeys]) await storage?.deleteObject(item.object_key)
+      await database.execute('delete from documents where owner_id = ?', [userId])
+      await database.execute('delete from uploaded_files where owner_id = ?', [userId])
+      await database.execute('delete from users where user_id = ?', [userId])
+    }
+  } finally { await storage?.close(); await database.close() }
+}
+
+test('real detail stack floating images: editor geometry replay to viewer, fixed image sizes and readonly UI', async ({ browser, baseURL }) => {
+  loadEnvFile('.env')
+  const suffix = randomUUID().slice(0, 8)
+  const ids = ['owner', 'editor', 'viewer'].map(role => `drawing-${role}-${suffix}`)
+  const contexts = await Promise.all(ids.map(() => browser.newContext({ baseURL, viewport: { width: 1440, height: 960 } })))
+  const [owner, editor, viewer] = contexts as [BrowserContext, BrowserContext, BrowserContext]
+  const pages = await Promise.all(contexts.map(context => context.newPage()))
+  const [a, b, c] = pages as [Page, Page, Page]
+  const errors: string[] = []
+  for (const page of pages) page.on('pageerror', error => errors.push(error.message))
+  try {
+    for (const [index, context] of contexts.entries()) await register(context, ids[index]!)
+    const created = await owner.request.post('/api/v1/documents', { data: { title: `图片行列回归-${suffix}`, type: 'spreadsheet' } })
+    expect(created.status()).toBe(201)
+    const id = (await created.json() as { document: { id: string } }).document.id
+    for (const [index, role] of [[1, 'editor'], [2, 'viewer']] as const) {
+      expect((await owner.request.post(`/api/v1/documents/${id}/members`, { data: { userId: ids[index], role } })).status()).toBe(201)
+    }
+    for (const page of pages) { await page.goto(`/collaborative-sheet/${id}`); await loaded(page, 'spreadsheet') }
+    const sheetId = await b.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.getSheetIds()[0]!)
+    const drawingId = await b.evaluate(sheetId => window.__COLLABORATIVE_SHEET_E2E__!.insertFloatingImage(sheetId, 3, 3, 240, 120), sheetId)
+    const sizes = (page: Page) => page.evaluate(({ sheetId, drawingId }) => {
+      const layout = window.__COLLABORATIVE_SHEET_E2E__!.getFloatingImageLayout(sheetId, drawingId)
+      return layout && { width: layout.model.width, height: layout.model.height,
+        renderedWidth: layout.rendered?.width, renderedHeight: layout.rendered?.height }
+    }, { sheetId, drawingId })
+    const fixed = { width: 240, height: 120, renderedWidth: 240, renderedHeight: 120 }
+    const noPermissionError = async () => {
+      await expect(c.getByText('该范围已被保护，目前无编辑权限。如需编辑，请联系创建者。', { exact: true })).toHaveCount(0)
+    }
+    for (const page of pages) await expect.poll(() => sizes(page)).toEqual(fixed)
+    await noPermissionError()
+    await b.evaluate(({ sheetId, drawingId }) => window.__COLLABORATIVE_SHEET_E2E__!.moveFloatingImage(sheetId, drawingId, 5, 5), { sheetId, drawingId })
+    const geometry = (page: Page) => page.evaluate(({ sheetId, drawingId }) => window.__COLLABORATIVE_SHEET_E2E__!.getFloatingImageLayout(sheetId, drawingId)?.model, { sheetId, drawingId })
+    await expect.poll(() => geometry(c)).toEqual(await geometry(b))
+    await noPermissionError()
+    await b.evaluate(sheetId => {
+      const d = window.__COLLABORATIVE_SHEET_E2E__!
+      d.setRowHeight(sheetId, 0, 80, 12); d.setColumnWidth(sheetId, 0, 120, 12)
+    }, sheetId)
+    for (const page of pages) {
+      await expect.poll(() => sizes(page)).toEqual(fixed)
+      await expect.poll(() => page.evaluate(sheetId => {
+        const d = window.__COLLABORATIVE_SHEET_E2E__!; return [d.getRowHeight(sheetId, 6), d.getColumnWidth(sheetId, 6)]
+      }, sheetId)).toEqual([80, 120])
+    }
+    await noPermissionError()
+    await c.reload(); await loaded(c, 'spreadsheet')
+    await expect.poll(() => sizes(c)).toEqual(fixed)
+    await noPermissionError()
+    await b.evaluate(({ sheetId, drawingId }) => window.__COLLABORATIVE_SHEET_E2E__!.removeFloatingImage(sheetId, drawingId), { sheetId, drawingId })
+    await expect.poll(() => c.evaluate(sheetId => window.__COLLABORATIVE_SHEET_E2E__!.getFloatingImages(sheetId), sheetId)).toEqual([])
+    await noPermissionError()
+    // Production readonly event guards must still prevent user cell editing.
+    await c.locator('.standalone-spreadsheet canvas[id^="univer-sheet-main-canvas_"]').click({ position: { x: 100, y: 45 } })
+    await c.keyboard.insertText('viewer-write'); await c.keyboard.press('Enter')
+    for (const page of pages) expect(await page.evaluate(sheetId => window.__COLLABORATIVE_SHEET_E2E__!.getCellValue(sheetId, 0, 0), sheetId)).toBeNull()
+    expect(errors).toEqual([])
+  } finally {
+    try { for (const context of contexts) await context.close().catch(() => undefined) }
+    finally { await cleanup(ids) }
+  }
+})
+
+for (const type of ['spreadsheet', 'document'] as const) {
+  test(`real detail stack ${type}: keyboard editing, peers, save, preview, restore, delete and file download`, async ({ browser, baseURL }) => {
+    loadEnvFile('.env')
+    const suffix = randomUUID().slice(0, 8)
+    const ids = ['owner', 'editor', 'viewer'].map(role => `detail-${role}-${suffix}`)
+    const contexts = await Promise.all(ids.map(() => browser.newContext({ baseURL })))
+    const [owner, editor, viewer] = contexts as [BrowserContext, BrowserContext, BrowserContext]
+    const pages = await Promise.all(contexts.map(context => context.newPage()))
+    const [a, b, c] = pages as [Page, Page, Page]
+    const errors: string[] = []
+    for (const page of pages) page.on('pageerror', error => errors.push(error.message))
+    try {
+      for (const [index, context] of contexts.entries()) await register(context, ids[index]!)
+      const created = await owner.request.post('/api/v1/documents', { data: { title: `详情专项-${type}`, type } })
+      expect(created.status()).toBe(201)
+      const id = (await created.json() as { document: { id: string } }).document.id
+      for (const [index, role] of [[1, 'editor'], [2, 'viewer']] as const) {
+        expect((await owner.request.post(`/api/v1/documents/${id}/members`, { data: { userId: ids[index], role } })).status()).toBe(201)
+      }
+      const url = `/collaborative-${type === 'spreadsheet' ? 'sheet' : 'document'}/${id}`
+      await a.goto(url); await loaded(a, type)
+      await b.goto(url); await loaded(b, type)
+      await c.goto(url); await loaded(c, type)
+      if (type === 'document') {
+        await a.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.setSelection(0, 0))
+        await a.locator('[contenteditable="true"][data-u-comp="editor"]').focus()
+        await a.keyboard.insertText('版本A中文')
+      } else {
+        await a.locator('.standalone-spreadsheet canvas[id^="univer-sheet-main-canvas_"]').click({ position: { x: 100, y: 45 } })
+        await a.keyboard.insertText('版本A中文')
+        await a.keyboard.press('Enter')
+      }
+      const expected = type === 'document' ? '版本A中文\r\n' : '版本A中文'
+      await expect.poll(() => text(a, type)).toBe(expected)
+      await expect.poll(() => text(b, type)).toBe(expected)
+      await expect.soft.poll(() => text(c, type), { timeout: 8000, message: 'viewer receives live owner edits' }).toBe(expected)
+      const viewerLive = await text(c, type)
+      await c.reload(); await loaded(c, type)
+      await expect.poll(() => text(c, type)).toBe(expected)
+      await test.info().attach('viewer-live-versus-refresh', { body: JSON.stringify({ type, expected, live: viewerLive, afterRefresh: await text(c, type) }), contentType: 'application/json' })
+      await expect(c.getByRole('button', { name: '保存', exact: true })).toHaveCount(0)
+      await b.getByRole('button', { name: '保存', exact: true }).click()
+      await expect(b.locator('.el-message--success')).toContainText('当前内容已保存为新版本')
+      await a.keyboard.press('ControlOrMeta+s')
+      await expect(a.locator('.el-message--success')).toContainText('当前内容已保存为新版本')
+      for (const page of [b, c]) {
+        await page.getByRole('button', { name: '查看版本', exact: true }).click()
+        const drawer = page.getByRole('dialog', { name: '文档版本', exact: true })
+        await expect(drawer.locator('.el-timeline-item')).toHaveCount(2)
+        await expect(drawer.getByRole('button', { name: '删除', exact: true })).toHaveCount(0)
+        await expect(drawer.getByRole('button', { name: '切换到此版本' })).toHaveCount(0)
+        await drawer.getByRole('button', { name: '查看', exact: true }).first().click()
+        const preview = page.locator('.document-version-preview')
+        const canvas = preview.locator(type === 'spreadsheet' ? 'canvas[id^="univer-sheet-main-canvas_"]' : 'canvas#univer-doc-main-canvas').first()
+        await expect(canvas).toBeVisible()
+        await canvas.click({ position: type === 'document' ? { x: 600, y: 160 } : { x: 100, y: 45 } })
+        await page.keyboard.insertText('不允许写入')
+        const confirm = page.getByRole('button', { name: /^(确定|确认|关闭)$/ }).last()
+        if (await confirm.isVisible()) await confirm.click()
+        await preview.locator('.el-dialog__headerbtn').click()
+        await drawer.locator('.el-drawer__close-btn').click()
+        expect(await text(page, type)).toBe(expected)
+      }
+      if (type === 'document') await b.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.appendText('修改B'))
+      else await b.evaluate(() => {
+        const d = window.__COLLABORATIVE_SHEET_E2E__!; d.setCellValue(d.getSheetIds()[0]!, 0, 0, '修改B')
+      })
+      await expect.poll(async () => String(await text(a, type))).toContain('修改B')
+      await a.getByRole('button', { name: '查看版本', exact: true }).click()
+      await a.getByRole('dialog', { name: '文档版本', exact: true }).getByRole('button', { name: '切换到此版本' }).first().click()
+      await a.getByRole('dialog', { name: '切换文档版本' }).getByRole('button', { name: '确定切换' }).click()
+      for (const page of pages) {
+        await loaded(page, type)
+        await expect.poll(() => text(page, type)).toBe(expected)
+      }
+      const downloadPromise = a.waitForEvent('download')
+      await a.getByRole('button', { name: type === 'document' ? '导出 DOCX' : '导出 XLSX', exact: true }).click()
+      const download = await downloadPromise
+      const downloadPath = await download.path()
+      expect(downloadPath).toBeTruthy()
+      const bytes = new Uint8Array(await readFile(downloadPath!))
+      if (type === 'document') {
+        const result = await createDocxImporter().importDocx(bytes, { fileName: download.suggestedFilename() })
+        expect(result.document.body?.dataStream).toBe(expected)
+      } else {
+        const result = await importXlsxWorkbook(bytes, { fileName: download.suggestedFilename() })
+        expect(result.workbook.sheets[result.workbook.sheetOrder[0]!]!.cellData?.[0]?.[0]?.v).toBe(expected)
+      }
+      await a.getByRole('button', { name: '查看版本', exact: true }).click()
+      const drawer = a.getByRole('dialog', { name: '文档版本', exact: true })
+      await drawer.getByRole('button', { name: '删除', exact: true }).first().click()
+      await a.getByRole('dialog', { name: '删除文档版本' }).getByRole('button', { name: '确定删除' }).click()
+      await expect(drawer.locator('.el-timeline-item')).toHaveCount(1)
+      expect(errors).toEqual([])
+    } finally {
+      try { for (const context of contexts) await context.close().catch(() => undefined) }
+      finally { await cleanup(ids) }
+    }
+  })
+}

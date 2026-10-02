@@ -150,6 +150,46 @@ for (const type of ['spreadsheet', 'document'] as const) {
   })
 }
 
+for (const mobileViewer of [false, true]) {
+  test(`REG-01 production readonly Word receives live body and header edits (mobile=${mobileViewer})`, async ({ browser }) => {
+    const context = await browser.newContext(mobileViewer ? phone : { viewport: { width: 1440, height: 960 } })
+    const reader = await context.newPage()
+    const writer = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+    const room = `production-word-viewer-${randomUUID()}`
+    const errors: string[] = []
+    for (const page of [writer, reader]) page.on('pageerror', error => errors.push(error.message))
+    try {
+      await mockDetailApi(writer, room, 'owner', 'document')
+      await mockDetailApi(reader, room, 'viewer', 'document')
+      for (const page of [writer, reader]) {
+        await page.goto(`/collaborative-document/${room}`)
+        await page.waitForFunction(() => !!window.__COLLABORATIVE_DOCUMENT_E2E__)
+      }
+      await expect(reader.getByTestId('collaboration-readonly')).toBeVisible()
+      await expect(reader.getByRole('button', { name: '保存', exact: true })).toHaveCount(0)
+      await writer.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.setSelection(0, 0))
+      await writer.locator('[contenteditable="true"][data-u-comp="editor"]').focus()
+      await writer.keyboard.type('Production12345678', { delay: 40 })
+      await writer.keyboard.insertText('中文')
+      const expected = 'Production12345678中文\r\n'
+      await expect.poll(() => reader.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.getDataStream())).toBe(expected)
+      const header = await writer.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.ensureHeader())
+      await writer.evaluate(header => window.__COLLABORATIVE_DOCUMENT_E2E__!.insertSegmentText(header, 0, 'Header12345678中文'), header)
+      await expect.poll(() => reader.evaluate(header => window.__COLLABORATIVE_DOCUMENT_E2E__!.getRenderedSegmentDataStream(header), header))
+        .toBe('Header12345678中文\r\n')
+      await reader.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.setSelection(0, 0))
+      await reader.locator('[contenteditable="true"][data-u-comp="editor"]').focus()
+      await reader.keyboard.insertText('FORBIDDEN')
+      expect(await reader.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.getDataStream())).toBe(expected)
+      expect(await writer.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.getDataStream())).toBe(expected)
+      await reader.reload()
+      await reader.waitForFunction(() => !!window.__COLLABORATIVE_DOCUMENT_E2E__)
+      await expect.poll(() => reader.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.getDataStream())).toBe(expected)
+      expect(errors).toEqual([])
+    } finally { await context.close(); await writer.close() }
+  })
+}
+
 test('production readonly mobile Sheets pans with touch, switches tabs and cannot enter editing', async ({ browser }) => {
   const context = await browser.newContext(phone)
   const mobile = await context.newPage()

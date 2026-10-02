@@ -17,7 +17,11 @@ import {
 import { FUniver } from '@univerjs/core/facade'
 import { UniverDocsPlugin } from '@univerjs/docs'
 import { UniverDocsUIPlugin } from '@univerjs/docs-ui'
-import { IDrawingManagerService, UniverDrawingPlugin } from '@univerjs/drawing'
+import {
+  getDrawingShapeKeyByDrawingSearch,
+  IDrawingManagerService,
+  UniverDrawingPlugin,
+} from '@univerjs/drawing'
 import { UniverDrawingMobileUIPlugin, UniverDrawingUIPlugin } from '@univerjs/drawing-ui'
 import { UniverFormulaEnginePlugin } from '@univerjs/engine-formula'
 import {
@@ -343,7 +347,7 @@ export interface StandaloneSpreadsheetTestDriver {
   renameSheet(sheetId: string, name: string): void
   removeSharedFilter(sheetId: string): void
   setActiveSheet(sheetId: string): void
-  setColumnWidth(sheetId: string, column: number, width: number): void
+  setColumnWidth(sheetId: string, column: number, width: number, count?: number): void
   setFreeze(sheetId: string, freeze: IFreeze): void
   setFloatingImageSize(
     sheetId: string,
@@ -351,7 +355,19 @@ export interface StandaloneSpreadsheetTestDriver {
     width: number,
     height: number,
   ): Promise<boolean>
-  setRowHeight(sheetId: string, row: number, height: number): void
+  moveFloatingImage(
+    sheetId: string,
+    drawingId: string,
+    row: number,
+    column: number,
+  ): Promise<boolean>
+  removeFloatingImage(sheetId: string, drawingId: string): boolean
+  getFloatingImageLayout(sheetId: string, drawingId: string): {
+    model: { left: number; top: number; width: number; height: number }
+    rendered: { left: number; top: number; width: number; height: number } | null
+    anchorType: string | undefined
+  } | null
+  setRowHeight(sheetId: string, row: number, height: number, count?: number): void
   setSharedFilterMode(enabled: boolean): void
   setSharedFilterValues(
     sheetId: string,
@@ -1377,8 +1393,8 @@ export async function createStandaloneSpreadsheet(
     setActiveSheet(sheetId) {
       getWorkbook().setActiveSheet(sheetId)
     },
-    setColumnWidth(sheetId, column, width) {
-      getSheet(sheetId).setColumnWidth(column, width)
+    setColumnWidth(sheetId, column, width, count = 1) {
+      getSheet(sheetId).setColumnWidths(column, count, width)
     },
     setFreeze(sheetId, freeze) {
       getSheet(sheetId).setFreeze(freeze)
@@ -1387,8 +1403,37 @@ export async function createStandaloneSpreadsheet(
       const image = getSheet(sheetId).getImageById(drawingId)
       return image ? image.setSizeAsync(width, height) : Promise.resolve(false)
     },
-    setRowHeight(sheetId, row, height) {
-      getSheet(sheetId).setRowHeight(row, height)
+    moveFloatingImage(sheetId, drawingId, row, column) {
+      const image = getSheet(sheetId).getImageById(drawingId)
+      return image ? image.setPositionAsync(row, column) : Promise.resolve(false)
+    },
+    removeFloatingImage(sheetId, drawingId) {
+      return getSheet(sheetId).getImageById(drawingId)?.remove() ?? false
+    },
+    getFloatingImageLayout(sheetId, drawingId) {
+      const search = { unitId: workbookData.id, subUnitId: sheetId, drawingId }
+      const drawing = sheetDrawingService?.getDrawingByParam(search)
+      if (!drawing?.transform) return null
+      const object = univer
+        .__getInjector()
+        .get(IRenderManagerService)
+        .getRenderUnitById(workbookData.id)
+        ?.scene.getObject(getDrawingShapeKeyByDrawingSearch(search))
+      return {
+        model: {
+          left: drawing.transform.left ?? 0,
+          top: drawing.transform.top ?? 0,
+          width: drawing.transform.width ?? 0,
+          height: drawing.transform.height ?? 0,
+        },
+        rendered: object
+          ? { left: object.left, top: object.top, width: object.width, height: object.height }
+          : null,
+        anchorType: drawing.anchorType,
+      }
+    },
+    setRowHeight(sheetId, row, height, count = 1) {
+      getSheet(sheetId).setRowHeights(row, count, height)
     },
     setSharedFilterMode(enabled) {
       univer

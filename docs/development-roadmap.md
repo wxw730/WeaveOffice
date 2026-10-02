@@ -470,6 +470,15 @@ Univer OSS `1.0.2` 的表格/文档功能对标基线、协同与文件转换边
    浏览器用例与 5 个生产资源用例均通过；默认 2 个依赖演示数据的认证浏览器用例未执行。✓
 6. Yjs Schema、数据库 DDL、图片引用和文件转换协议不变，本次不清空现有测试数据。验证记录
    与部署说明见 [Univer 1.0.3 升级记录](./univer-1.0.3-upgrade.md)。✓
+7. 2026-10-02 详情页回归后按用户批准仅修复 REG-01、REG-03：Word 查看者使用原生 Edit
+   权限而不是阻止所有 mutation 的 `disabled`，远端回放标记 `fromCollab/onlyLocal`；DOCX
+   文字背景色映射到原生 run shading。未新增 Univer 补丁、未修改协作服务/Schema/DDL；
+   REG-02、REG-04 暂不修复。专项验证见 [修复记录](./detail-editor-regression-reg01-reg03-fix.md)。✓
+8. 修复表格浮动图片/行列尺寸协同对观察者的权限误报：图片改用原生 mutation 回放，尺寸
+   mutation 标记远端来源；增加严格锁定 1.0.3 的浮动图片固定尺寸补丁，保留默认 Position
+   锚点的“随单元格移动、不随单元格伸缩”语义，覆盖批量行列调整、自动行高、切表和刷新。
+   图片主动缩放、拖动、删除/撤销及只读边界通过回归；REG-02、REG-04 仍未修改。
+   范围、验证与部署说明见 [修复记录](./spreadsheet-floating-image-permission-size-fix.md)。✓
 
 ### 阶段 E：对象存储
 

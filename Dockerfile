@@ -27,6 +27,7 @@ COPY packages/spreadsheet-import/package.json packages/spreadsheet-import/packag
 COPY scripts/patch-univer-context-menu.mjs scripts/patch-univer-context-menu.mjs
 COPY scripts/patch-univer-document-segment-models.mjs scripts/patch-univer-document-segment-models.mjs
 COPY scripts/patch-univer-icon-ref.mjs scripts/patch-univer-icon-ref.mjs
+COPY scripts/patch-univer-sheet-image-size.mjs scripts/patch-univer-sheet-image-size.mjs
 
 RUN npm ci --no-audit --no-fund
 
