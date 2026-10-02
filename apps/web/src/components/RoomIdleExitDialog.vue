@@ -19,7 +19,7 @@ defineEmits<{
   <el-dialog
     :model-value="visible"
     title="已自动退出协作"
-    width="420px"
+    width="min(420px, calc(100vw - 32px))"
     align-center
     :close-on-click-modal="false"
     :close-on-press-escape="false"

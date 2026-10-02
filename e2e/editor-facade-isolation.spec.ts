@@ -1,8 +1,6 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
-test('opening Word after disposing Excel does not initialize sheet-only facade services', async ({
-  page,
-}) => {
+async function verifyEditorIsolation({ page }: { page: Page }): Promise<void> {
   const pageErrors: string[] = []
   page.on('pageerror', (error) => pageErrors.push(error.message))
 
@@ -93,8 +91,8 @@ test('opening Word after disposing Excel does not initialize sheet-only facade s
         spreadsheetData,
       )
     const spreadsheetHost = document.createElement('div')
-    spreadsheetHost.style.width = '1000px'
-    spreadsheetHost.style.height = '700px'
+    spreadsheetHost.style.width = 'min(1000px, 100vw)'
+    spreadsheetHost.style.height = 'min(700px, 100dvh)'
     document.body.replaceChildren(spreadsheetHost)
 
     const spreadsheetSession =
@@ -129,8 +127,8 @@ test('opening Word after disposing Excel does not initialize sheet-only facade s
       documentCollaborationModule.createLocalCollaborativeDocument()
     collaborativeDocument.initialize(documentData)
     const documentHost = document.createElement('div')
-    documentHost.style.width = '1000px'
-    documentHost.style.height = '700px'
+    documentHost.style.width = 'min(1000px, 100vw)'
+    documentHost.style.height = 'min(700px, 100dvh)'
     document.body.replaceChildren(documentHost)
 
     const documentSession =
@@ -153,4 +151,11 @@ test('opening Word after disposing Excel does not initialize sheet-only facade s
 
   expect(dataStream).toBe('\r\n')
   expect(pageErrors).toEqual([])
-})
+}
+
+for (const mobile of [false, true]) {
+  test.describe(mobile ? 'mobile editor isolation' : 'desktop editor isolation', () => {
+    if (mobile) test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+    test('opening Word after disposing Excel does not initialize sheet-only facade services', verifyEditorIsolation)
+  })
+}

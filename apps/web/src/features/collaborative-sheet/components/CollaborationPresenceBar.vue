@@ -13,6 +13,8 @@ import type {
 
 const props = defineProps<{
   compact?: boolean
+  compactScreen?: boolean
+  touch?: boolean
   readOnly?: boolean
   snapshot: CollaborationAwarenessSnapshot
 }>()
@@ -67,7 +69,7 @@ function getUserTitle(presence: CollaborationPresence): string {
 <template>
   <aside
     class="presence-bar"
-    :class="{ 'presence-bar--compact': compact }"
+    :class="{ 'presence-bar--compact': compact, 'presence-bar--small': compactScreen }"
     aria-label="协作状态"
   >
     <div class="presence-bar__status">
@@ -89,26 +91,31 @@ function getUserTitle(presence: CollaborationPresence): string {
     </div>
 
     <div class="presence-bar__users">
-      <span class="presence-bar__count" data-testid="collaboration-user-count">
+      <span v-if="!compactScreen || snapshot.users.length === 0" class="presence-bar__count" data-testid="collaboration-user-count">
         {{ snapshot.users.length }} 人在线
       </span>
       <ElPopover
         v-if="snapshot.users.length > 0"
         placement="bottom"
-        trigger="hover"
+        :trigger="touch ? 'click' : 'hover'"
         :width="260"
         :show-after="0"
         :hide-after="0"
         :show-arrow="false"
       >
         <template #reference>
-          <div
+          <button
+            type="button"
             class="presence-bar__avatars"
             aria-label="查看全部在线用户"
             data-testid="collaboration-user-avatars"
           >
+            <span v-if="compactScreen" class="presence-bar__count" data-testid="collaboration-user-count">
+              {{ snapshot.users.length }} 人在线
+            </span>
             <span
               v-for="presence in visibleUsers"
+              v-show="!compactScreen"
               :key="presence.user.id"
               class="presence-bar__avatar"
               :style="{ backgroundColor: presence.user.color }"
@@ -117,13 +124,13 @@ function getUserTitle(presence: CollaborationPresence): string {
               {{ presence.user.name.slice(-2) }}
             </span>
             <span
-              v-if="hiddenUserCount > 0"
+              v-if="hiddenUserCount > 0 && !compactScreen"
               class="presence-bar__avatar presence-bar__avatar--more"
               :title="`另有 ${hiddenUserCount} 人在线`"
             >
               +{{ hiddenUserCount }}
             </span>
-          </div>
+          </button>
         </template>
 
         <section class="presence-list" aria-label="当前在线用户">
@@ -210,9 +217,24 @@ function getUserTitle(presence: CollaborationPresence): string {
   gap: 0.65rem;
 }
 
+button.presence-bar__avatars {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  button.presence-bar__avatars {
+    min-height: 36px;
+  }
+}
+
 .presence-bar__connection {
   gap: 0.4rem;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .presence-bar__connection-dot {
@@ -346,7 +368,7 @@ function getUserTitle(presence: CollaborationPresence): string {
 }
 
 @media (max-width: 640px) {
-  .presence-bar__count {
+  .presence-bar:not(.presence-bar--small) .presence-bar__count {
     display: none;
   }
 }

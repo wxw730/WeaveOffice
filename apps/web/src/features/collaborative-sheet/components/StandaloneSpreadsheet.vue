@@ -29,8 +29,10 @@ import {
   publishSpreadsheetInitializationPerformance,
 } from '../services/spreadsheet-initialization-performance'
 import '../styles/univer.css'
+import type { EditorUiMode } from '../../../lib/editor-ui-mode'
 
 const props = defineProps<{
+  uiMode?: EditorUiMode
   documentId: string
   shareToken?: string
 }>()
@@ -124,7 +126,7 @@ const stopReadOnlyInteraction = (event: Event): void => {
 const isReadOnlyNavigationTarget = (target: EventTarget | null): boolean =>
   target instanceof Element &&
   Boolean(
-    target.closest('[data-u-comp="slide-tab-item"], [role="slider"]'),
+    target.closest('[data-u-comp="slide-tab-item"], [role="tab"], [role="slider"]'),
   )
 
 const isCanvasScrollbarPointer = (event: PointerEvent): boolean => {
@@ -238,6 +240,7 @@ onMounted(async () => {
       },
       canManagePermissions: documentRole.value === 'owner',
       readOnly: isReadOnly.value,
+      uiMode: props.uiMode,
       shareToken: props.shareToken,
       signal: initializationController.signal,
       user: collaborationUser,

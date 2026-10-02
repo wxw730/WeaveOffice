@@ -7,6 +7,7 @@ import type {
 import {
   IAuthzIoService,
   ICommandService,
+  IContextService,
   ImageSourceType,
   LocaleType,
   mergeLocales,
@@ -17,13 +18,13 @@ import { FUniver } from '@univerjs/core/facade'
 import { UniverDocsPlugin } from '@univerjs/docs'
 import { UniverDocsUIPlugin } from '@univerjs/docs-ui'
 import { IDrawingManagerService, UniverDrawingPlugin } from '@univerjs/drawing'
-import { UniverDrawingUIPlugin } from '@univerjs/drawing-ui'
+import { UniverDrawingMobileUIPlugin, UniverDrawingUIPlugin } from '@univerjs/drawing-ui'
 import { UniverFormulaEnginePlugin } from '@univerjs/engine-formula'
 import {
   IRenderManagerService,
   UniverRenderEnginePlugin,
 } from '@univerjs/engine-render'
-import { UniverFindReplacePlugin } from '@univerjs/find-replace'
+import { UniverFindReplaceMobileUIPlugin, UniverFindReplacePlugin } from '@univerjs/find-replace'
 import {
   DeleteRangeProtectionCommand,
   RangeProtectionRuleModel,
@@ -32,6 +33,7 @@ import {
   MoveColsMutation,
   MoveRangeCommand,
   AUTO_FILL_APPLY_TYPE,
+  SELECTIONS_ENABLED,
   SheetPermissionInitController,
   UniverSheetsPlugin,
   WorksheetProtectionRuleModel,
@@ -40,7 +42,7 @@ import {
   ISheetDrawingService,
   UniverSheetsDrawingPlugin,
 } from '@univerjs/sheets-drawing'
-import { UniverSheetsDrawingUIPlugin } from '@univerjs/sheets-drawing-ui'
+import { UniverSheetsDrawingMobileUIPlugin, UniverSheetsDrawingUIPlugin } from '@univerjs/sheets-drawing-ui'
 import {
   AddCfCommand,
   CFNumberOperator,
@@ -55,30 +57,32 @@ import {
   AddDataBarConditionalRuleCommand,
   AddIconSetConditionalRuleCommand,
   UniverSheetsConditionalFormattingUIPlugin,
+  UniverSheetsConditionalFormattingMobileUIPlugin,
 } from '@univerjs/sheets-conditional-formatting-ui'
 import { UniverSheetsDataValidationPlugin } from '@univerjs/sheets-data-validation'
-import { UniverSheetsDataValidationUIPlugin } from '@univerjs/sheets-data-validation-ui'
+import { UniverSheetsDataValidationMobileUIPlugin, UniverSheetsDataValidationUIPlugin } from '@univerjs/sheets-data-validation-ui'
 import {
   SheetsFilterSyncController,
   UniverSheetsFilterPlugin,
 } from '@univerjs/sheets-filter'
-import { UniverSheetsFilterUIPlugin } from '@univerjs/sheets-filter-ui'
+import { UniverSheetsFilterMobileUIPlugin, UniverSheetsFilterUIPlugin } from '@univerjs/sheets-filter-ui'
 import {
   SheetsFindReplaceController,
   UniverSheetsFindReplacePlugin,
+  UniverSheetsFindReplaceMobileUIPlugin,
 } from '@univerjs/sheets-find-replace'
 import { UniverSheetsFormulaPlugin } from '@univerjs/sheets-formula'
-import { UniverSheetsFormulaUIPlugin } from '@univerjs/sheets-formula-ui'
+import { UniverSheetsFormulaMobileUIPlugin, UniverSheetsFormulaUIPlugin } from '@univerjs/sheets-formula-ui'
 import { UniverSheetsNotePlugin } from '@univerjs/sheets-note'
 import { UniverSheetsNoteUIPlugin } from '@univerjs/sheets-note-ui'
 import { UniverSheetsNumfmtPlugin } from '@univerjs/sheets-numfmt'
-import { UniverSheetsNumfmtUIPlugin } from '@univerjs/sheets-numfmt-ui'
+import { UniverSheetsNumfmtMobileUIPlugin, UniverSheetsNumfmtUIPlugin } from '@univerjs/sheets-numfmt-ui'
 import {
   SortRangeCommand,
   SortType,
   UniverSheetsSortPlugin,
 } from '@univerjs/sheets-sort'
-import { UniverSheetsSortUIPlugin } from '@univerjs/sheets-sort-ui'
+import { UniverSheetsSortMobileUIPlugin, UniverSheetsSortUIPlugin } from '@univerjs/sheets-sort-ui'
 import {
   AddRangeProtectionFromToolbarCommand,
   ISheetSelectionRenderService,
@@ -89,8 +93,9 @@ import {
   SheetSkeletonManagerService,
   type SheetSelectionRenderService,
   UniverSheetsUIPlugin,
+  UniverSheetsMobileUIPlugin,
 } from '@univerjs/sheets-ui'
-import { UniverUIPlugin } from '@univerjs/ui'
+import { UniverMobileUIPlugin, UniverUIPlugin } from '@univerjs/ui'
 import { UniverVue3AdapterPlugin } from '@univerjs/ui-adapter-vue3'
 import * as Y from 'yjs'
 
@@ -180,6 +185,7 @@ import {
 } from '../../documents'
 import { createSpreadsheetPermissionUserSelector } from '../components/spreadsheet-permission-user-selector'
 import { resolveSpreadsheetReadOnlyPolicy } from './spreadsheet-read-only-policy'
+import { detectEditorUiMode, type EditorUiMode } from '../../../lib/editor-ui-mode'
 
 export interface StandaloneSpreadsheetSession {
   readonly testDriver: StandaloneSpreadsheetTestDriver
@@ -445,6 +451,7 @@ export interface SpreadsheetCollaborationStorageMetrics {
 }
 
 export interface StandaloneSpreadsheetOptions {
+  uiMode?: EditorUiMode
   allowCopyInReadOnly?: boolean
   canManagePermissions?: boolean
   collaborativeWorkbook?: LocalCollaborativeWorkbook
@@ -463,6 +470,8 @@ export async function createStandaloneSpreadsheet(
   options: StandaloneSpreadsheetOptions,
 ): Promise<StandaloneSpreadsheetSession> {
   options.signal?.throwIfAborted()
+  const mobile = (options.uiMode ?? detectEditorUiMode()) === 'mobile'
+  container.dataset.editorUiMode = mobile ? 'mobile' : 'desktop'
 
   const zhCNLocale = mergeLocales(
     DesignZhCN,
@@ -552,7 +561,7 @@ export async function createStandaloneSpreadsheet(
   type SelectionRenderService = ISheetSelectionRenderService &
     Pick<
       SheetSelectionRenderService,
-      'disableSelection' | 'isSelectionDisabled'
+      'isSelectionDisabled'
     >
 
   const getSelectionRenderService = (): SelectionRenderService | undefined => {
@@ -576,7 +585,10 @@ export async function createStandaloneSpreadsheet(
       const selectionRenderService = getSelectionRenderService()
 
       if (selectionRenderService) {
-        selectionRenderService.disableSelection()
+        // The mobile renderer has no desktop-only disableSelection() method.
+        // Keep the public selection state without calling a desktop-only API.
+        // Mobile readonly also retains the detail component's interaction guards.
+        univer.__getInjector().get(IContextService).setContextValue(SELECTIONS_ENABLED, false)
         selectionRenderService.resetSelectionsByModelData([])
 
         const skeletonManager = univer
@@ -602,9 +614,9 @@ export async function createStandaloneSpreadsheet(
   try {
     univer.registerPlugin(UniverRenderEnginePlugin)
     univer.registerPlugin(UniverFormulaEnginePlugin)
-    univer.registerPlugin(UniverUIPlugin, { container })
+    univer.registerPlugin(mobile ? UniverMobileUIPlugin : UniverUIPlugin, { container })
     univer.registerPlugin(UniverVue3AdapterPlugin)
-    univer.registerPlugin(UniverFindReplacePlugin)
+    univer.registerPlugin(mobile ? UniverFindReplaceMobileUIPlugin : UniverFindReplacePlugin)
     const imageIoOverride = options.imageStorage
       ? createDocumentImageIoOverride(options.imageStorage)
       : undefined
@@ -613,7 +625,7 @@ export async function createStandaloneSpreadsheet(
       allowImageSize: DOCUMENT_IMAGE_MAX_BYTES,
       override: imageIoOverride?.override,
     })
-    univer.registerPlugin(UniverDrawingUIPlugin)
+    univer.registerPlugin(mobile ? UniverDrawingMobileUIPlugin : UniverDrawingUIPlugin)
     univer.registerPlugin(UniverDocsPlugin)
     univer.registerPlugin(UniverDocsUIPlugin)
     univer.registerPlugin(UniverSheetsPlugin)
@@ -679,7 +691,7 @@ export async function createStandaloneSpreadsheet(
       },
       univer,
     })
-    univer.registerPlugin(UniverSheetsUIPlugin, {
+    univer.registerPlugin(mobile ? UniverSheetsMobileUIPlugin : UniverSheetsUIPlugin, {
       protectedRangeUserSelector: {
         component: permissionUserSelector.component,
         framework: 'vue3',
@@ -700,27 +712,29 @@ export async function createStandaloneSpreadsheet(
         defaultValue: true,
       },
     })
-    univer.registerPlugin(UniverSheetsFilterUIPlugin)
-    univer.registerPlugin(UniverSheetsFindReplacePlugin)
+    univer.registerPlugin(mobile ? UniverSheetsFilterMobileUIPlugin : UniverSheetsFilterUIPlugin)
+    univer.registerPlugin(mobile ? UniverSheetsFindReplaceMobileUIPlugin : UniverSheetsFindReplacePlugin)
     univer.registerPlugin(UniverSheetsFormulaPlugin)
-    univer.registerPlugin(UniverSheetsFormulaUIPlugin)
+    univer.registerPlugin(mobile ? UniverSheetsFormulaMobileUIPlugin : UniverSheetsFormulaUIPlugin)
     univer.registerPlugin(UniverSheetsDataValidationPlugin)
-    univer.registerPlugin(UniverSheetsDataValidationUIPlugin)
+    univer.registerPlugin(mobile ? UniverSheetsDataValidationMobileUIPlugin : UniverSheetsDataValidationUIPlugin)
     univer.registerPlugin(UniverSheetsConditionalFormattingPlugin)
-    univer.registerPlugin(UniverSheetsConditionalFormattingUIPlugin, {
+    univer.registerPlugin(mobile ? UniverSheetsConditionalFormattingMobileUIPlugin : UniverSheetsConditionalFormattingUIPlugin, {
       menu: {
         [AddDataBarConditionalRuleCommand.id]: { hidden: true },
         [AddIconSetConditionalRuleCommand.id]: { hidden: true },
       },
     })
     univer.registerPlugin(UniverSheetsNotePlugin)
-    univer.registerPlugin(UniverSheetsNoteUIPlugin)
+    // OSS 1.0.2 note UI only has a desktop variant. Keep the shared note model,
+    // without pulling desktop Sheets UI into the native mobile workbench.
+    if (!mobile) univer.registerPlugin(UniverSheetsNoteUIPlugin)
     univer.registerPlugin(UniverSheetsNumfmtPlugin)
-    univer.registerPlugin(UniverSheetsNumfmtUIPlugin)
+    univer.registerPlugin(mobile ? UniverSheetsNumfmtMobileUIPlugin : UniverSheetsNumfmtUIPlugin)
     univer.registerPlugin(UniverSheetsSortPlugin)
-    univer.registerPlugin(UniverSheetsSortUIPlugin)
+    univer.registerPlugin(mobile ? UniverSheetsSortMobileUIPlugin : UniverSheetsSortUIPlugin)
     univer.registerPlugin(UniverSheetsDrawingPlugin)
-    univer.registerPlugin(UniverSheetsDrawingUIPlugin, {
+    univer.registerPlugin(mobile ? UniverSheetsDrawingMobileUIPlugin : UniverSheetsDrawingUIPlugin, {
       menu: {
         'sheet.menu.worksheet-background-image': { hidden: true },
       },
@@ -735,7 +749,10 @@ export async function createStandaloneSpreadsheet(
     }
 
     univerAPI = FUniver.newAPI(univer)
-    univerAPI.createWorkbook(workbookData)
+    const workbook = univerAPI.createWorkbook(workbookData)
+    // Native mobile menus must obey the same document-level read-only boundary
+    // as the desktop event guards, including copyable version previews.
+    if (options.readOnly) workbook.setEditable(false)
     // The worksheet provider is normally created in the plugin's steady phase.
     // Resolve it eagerly so find/replace is ready as soon as the editor is shown.
     univer.__getInjector().get(SheetsFindReplaceController)

@@ -1,0 +1,194 @@
+import { randomUUID } from 'node:crypto'
+import { expect, test, type Page } from '@playwright/test'
+
+const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
+
+async function mockDetailApi(page: Page, room: string, role: 'owner' | 'viewer', type: 'spreadsheet' | 'document' = 'spreadsheet'): Promise<void> {
+  const user = { userId: role, userName: role === 'owner' ? '创建人员' : '查看人员' }
+  await page.route('**/runtime-config.json', route => route.fulfill({ json: {
+    collaboration: { roomIdleTimeoutMinutes: 3, webSocketUrl: 'ws://127.0.0.1:1236/collaboration' },
+  } }))
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { user } }))
+  await page.route(`**/api/v1/documents/${room}/access*`, route => route.fulfill({ json: {
+    document: { id: room, title: '移动端真实编辑详情 · 长标题不会遮挡按钮', type, collaborationGeneration: 1 },
+    role, user,
+  } }))
+  await page.route(`**/api/v1/documents/${room}/members`, route => route.fulfill({ json: { members: [] } }))
+}
+
+async function openSheet(page: Page, room: string): Promise<void> {
+  await page.goto(`/collaborative-sheet/${room}`)
+  await page.waitForFunction(() => !!window.__COLLABORATIVE_SHEET_E2E__)
+  await expect(page.locator('.standalone-spreadsheet__loading')).toHaveCount(0)
+}
+
+async function expectRenderingPadding(page: Page, type: 'spreadsheet' | 'document', padding: number): Promise<void> {
+  const detail = page.locator('main.editor-detail-page')
+  const host = page.locator(type === 'spreadsheet' ? '.standalone-spreadsheet__host' : '.standalone-document__host')
+  for (const side of ['top', 'right', 'bottom', 'left']) {
+    await expect(detail).toHaveCSS(`padding-${side}`, `${padding}px`)
+    await expect(host).toHaveCSS(`padding-${side}`, '0px')
+  }
+  // Also check the rendered layout, not just the CSS declaration: the editor
+  // must actually reach both edges on mobile after layout/rotation settles.
+  await expect.poll(async () => {
+    const detailBox = await detail.boundingBox()
+    const hostBox = await host.boundingBox()
+    return detailBox && hostBox ? Math.abs(hostBox.x - detailBox.x - padding) : Infinity
+  }).toBeLessThan(1)
+  await expect.poll(async () => {
+    const detailBox = await detail.boundingBox()
+    const hostBox = await host.boundingBox()
+    return detailBox && hostBox ? Math.abs(hostBox.width - detailBox.width + 2 * padding) : Infinity
+  }).toBeLessThan(1)
+}
+
+test('production mobile Sheets header preserves save, versions, export and tap presence', async ({ browser }) => {
+  const context = await browser.newContext(phone)
+  const page = await context.newPage()
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  try {
+    const room = `production-owner-${randomUUID()}`
+    let savedBytes = 0
+    await mockDetailApi(page, room, 'owner')
+    await page.route(`**/api/v1/documents/${room}/versions`, route => {
+      if (route.request().method() === 'POST') {
+        savedBytes = route.request().postDataBuffer()?.length ?? 0
+        return route.fulfill({ status: 201, json: { version: {
+          id: 'saved', documentId: room, byteSize: savedBytes, createdAt: new Date().toISOString(),
+          createdBy: { userId: 'owner', userName: '创建人员' },
+        } } })
+      }
+      return route.fulfill({ json: { versions: [] } })
+    })
+    await openSheet(page, room)
+    await expectRenderingPadding(page, 'spreadsheet', 0)
+    await expect(page.locator('[data-editor-ui-mode="mobile"]')).toBeVisible()
+    await expect(page.getByRole('link', { name: '← 首页' })).toBeVisible()
+    await expect(page.locator('.sheet-page__document')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.getByRole('button', { name: '保存', exact: true }).tap()
+    await expect.poll(() => savedBytes).toBeGreaterThan(0)
+    await page.getByRole('button', { name: '查看版本', exact: true }).tap()
+    await expect(page.getByText('暂无已保存版本')).toBeVisible()
+    await page.locator('.el-drawer__close-btn').tap()
+    await page.getByRole('button', { name: '更多文档操作' }).tap()
+    await expect(page.getByRole('menuitem', { name: '导出 XLSX' })).toBeVisible()
+    await page.locator('.sheet-page__document').tap()
+    await page.getByTestId('collaboration-user-avatars').tap()
+    await expect(page.getByTestId('collaboration-user-list')).toBeVisible()
+    await page.getByTestId('collaboration-user-avatars').tap()
+    await page.screenshot({ path: test.info().outputPath('production-mobile-sheets.png') })
+    await page.setViewportSize({ width: 844, height: 390 })
+    await expectRenderingPadding(page, 'spreadsheet', 0)
+    await page.setViewportSize({ width: 1024, height: 768 })
+    await expectRenderingPadding(page, 'spreadsheet', 0)
+    expect(errors).toEqual([])
+  } finally { await context.close() }
+})
+
+test('production mobile Word works after a spreadsheet-to-document SPA switch', async ({ browser }) => {
+  const context = await browser.newContext(phone)
+  const page = await context.newPage()
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  try {
+    const sheetRoom = `production-before-word-${randomUUID()}`
+    const wordRoom = `production-word-${randomUUID()}`
+    await mockDetailApi(page, sheetRoom, 'owner')
+    await mockDetailApi(page, wordRoom, 'owner', 'document')
+    await openSheet(page, sheetRoom)
+    // Navigate without reloading the JS modules, exercising real disposal and DI isolation.
+    await page.evaluate(room => {
+      history.pushState({}, '', `/collaborative-document/${room}`)
+      dispatchEvent(new PopStateEvent('popstate', { state: history.state }))
+    }, wordRoom)
+    await page.waitForFunction(() => !!window.__COLLABORATIVE_DOCUMENT_E2E__)
+    await expect(page.locator('.standalone-spreadsheet')).toHaveCount(0)
+    await expect(page.locator('[data-editor-ui-mode="mobile"]')).toBeVisible()
+    await expectRenderingPadding(page, 'document', 0)
+    await page.getByRole('button', { name: '编辑', exact: true }).tap()
+    await page.locator('.standalone-document canvas').first().tap({ position: { x: 60, y: 80 } })
+    await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement ||
+      document.activeElement instanceof HTMLInputElement || document.activeElement?.getAttribute('contenteditable') === 'true')
+    await page.keyboard.insertText('生产构建触摸输入')
+    await expect.poll(() => page.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.getDataStream())).toContain('生产构建触摸输入')
+    await page.getByRole('button', { name: '完成', exact: true }).tap()
+    await expect(page.getByRole('button', { name: '保存', exact: true })).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.screenshot({ path: test.info().outputPath('production-mobile-word.png') })
+    await page.setViewportSize({ width: 844, height: 390 })
+    await expectRenderingPadding(page, 'document', 0)
+    await page.setViewportSize({ width: 1024, height: 768 })
+    await expectRenderingPadding(page, 'document', 0)
+    expect(errors).toEqual([])
+  } finally { await context.close() }
+})
+
+for (const type of ['spreadsheet', 'document'] as const) {
+  test(`production ${type} desktop rendering padding stays unchanged in wide and narrow windows`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, hasTouch: false })
+    const page = await context.newPage()
+    try {
+      const room = `production-desktop-padding-${randomUUID()}`
+      await mockDetailApi(page, room, 'owner', type)
+      if (type === 'spreadsheet') {
+        await openSheet(page, room)
+      } else {
+        await page.goto(`/collaborative-document/${room}`)
+        await page.waitForFunction(() => !!window.__COLLABORATIVE_DOCUMENT_E2E__)
+      }
+      await expect(page.locator('[data-editor-ui-mode="desktop"]')).toBeVisible()
+      await expectRenderingPadding(page, type, 8)
+      await page.setViewportSize({ width: 600, height: 900 })
+      await expect(page.locator('[data-editor-ui-mode="desktop"]')).toBeVisible()
+      // The existing scoped detail-page styles retain 0.5rem even when a
+      // mouse-driven desktop window is narrow. Preserve that baseline.
+      await expectRenderingPadding(page, type, 8)
+    } finally { await context.close() }
+  })
+}
+
+test('production readonly mobile Sheets pans with touch, switches tabs and cannot enter editing', async ({ browser }) => {
+  const context = await browser.newContext(phone)
+  const mobile = await context.newPage()
+  const desktop = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+  const errors: string[] = []
+  mobile.on('pageerror', error => errors.push(error.message))
+  try {
+    const room = `production-viewer-${randomUUID()}`
+    await mockDetailApi(desktop, room, 'owner')
+    await mockDetailApi(mobile, room, 'viewer')
+    await openSheet(desktop, room)
+    const secondSheet = await desktop.evaluate(() => {
+      const d = window.__COLLABORATIVE_SHEET_E2E__!
+      d.setCellValue('sheet-1', 0, 0, '只读内容')
+      return d.insertSheet('第二张工作表')
+    })
+    await openSheet(mobile, room)
+    await expect(mobile.getByTestId('collaboration-readonly')).toBeVisible()
+    await expect(mobile.getByRole('button', { name: '保存', exact: true })).toHaveCount(0)
+    const canvas = mobile.locator('[data-u-comp="render-canvas"]:visible').first()
+    const rect = (await canvas.boundingBox())!
+    const x = rect.x + 150
+    const startY = rect.y + Math.min(450, rect.height - 50)
+    const before = await mobile.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.getScrollPosition('sheet-1'))
+    const cdp = await context.newCDPSession(mobile)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: startY }] })
+    for (const delta of [40, 80, 120, 160, 200]) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: startY - delta }] })
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await cdp.detach()
+    await expect.poll(() => mobile.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.getScrollPosition('sheet-1').sheetViewStartRow)).toBeGreaterThan(before.sheetViewStartRow)
+    await expect.poll(() => mobile.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.getSelectionControlCount())).toBe(0)
+    await canvas.tap({ position: { x: 90, y: 80 } })
+    await canvas.tap({ position: { x: 90, y: 80 } })
+    await expect(mobile.locator('[data-u-comp="mobile-formula-bar"]')).toHaveCount(0)
+    await mobile.getByRole('tab', { name: /第二张工作表/ }).tap()
+    await expect.poll(() => mobile.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.getActiveSheetId())).toBe(secondSheet)
+    expect(await mobile.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.getCellValue('sheet-1', 0, 0))).toBe('只读内容')
+    expect(errors).toEqual([])
+  } finally { await context.close(); await desktop.close() }
+})

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 declare global {
   interface Window {
@@ -269,9 +269,7 @@ test('editor image service stores a token-free reference and preserves optional-
   expect(result.fallbackSource).toMatch(/^data:image\/png;base64,/u)
 })
 
-test('stored Word images use the HTTP file route after peer replay and editor recreation', async ({
-  page,
-}) => {
+async function verifyStoredWordImages({ page }: { page: Page }): Promise<void> {
   const documentId = 'stored-word-image-test'
   const fileId = '12345678-1234-4123-8123-123456789abc'
   const stableSource = `weaveoffice-file://${fileId}/image.png`
@@ -351,8 +349,8 @@ test('stored Word images use the HTTP file route after peer replay and editor re
         collaborationModule.createLocalCollaborativeDocument()
       collaborativeDocument.initialize(documentData)
       const host = document.createElement('div')
-      host.style.width = '900px'
-      host.style.height = '640px'
+      host.style.width = 'min(900px, 100vw)'
+      host.style.height = 'min(640px, 100dvh)'
       document.body.replaceChildren(host)
       const session = await standaloneDocumentModule.createStandaloneDocument(
         host,
@@ -484,4 +482,11 @@ test('stored Word images use the HTTP file route after peer replay and editor re
     state?.host.remove()
     delete window.__DOCUMENT_IMAGE_REFRESH_TEST__
   })
-})
+}
+
+for (const mobile of [false, true]) {
+  test.describe(mobile ? 'mobile Word images' : 'desktop Word images', () => {
+    if (mobile) test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+    test('stored Word images use the HTTP file route after peer replay and editor recreation', verifyStoredWordImages)
+  })
+}

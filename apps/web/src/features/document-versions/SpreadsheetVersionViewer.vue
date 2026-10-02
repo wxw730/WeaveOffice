@@ -14,8 +14,10 @@ import {
 import '../collaborative-sheet/styles/univer.css'
 import type { DocumentMemberRole } from '../auth'
 import type { CollaborationUserIdentity } from '../collaborative-sheet/collaboration'
+import type { EditorUiMode } from '../../lib/editor-ui-mode'
 
 const props = defineProps<{
+  uiMode?: EditorUiMode
   documentId: string
   role: DocumentMemberRole
   shareToken?: string
@@ -48,6 +50,7 @@ onMounted(async () => {
           shareToken: props.shareToken,
         },
         readOnly: true,
+        uiMode: props.uiMode,
         user: props.user,
         viewAllProtectedRanges: props.role === 'owner',
       },

@@ -436,7 +436,7 @@ watch(
     <el-dialog
       v-model="pickerVisible"
       :title="pickerTitle"
-      width="620px"
+      width="min(620px, calc(100vw - 24px))"
       append-to-body
       destroy-on-close
     >

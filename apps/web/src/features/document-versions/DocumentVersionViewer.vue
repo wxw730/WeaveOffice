@@ -15,8 +15,10 @@ import {
 import '../collaborative-document/styles/univer-document.css'
 import type { DocumentMemberRole } from '../auth'
 import type { CollaborationUserIdentity } from '../collaborative-sheet/collaboration'
+import type { EditorUiMode } from '../../lib/editor-ui-mode'
 
 const props = defineProps<{
+  uiMode?: EditorUiMode
   documentId: string
   documentTitle: string
   role: DocumentMemberRole
@@ -53,6 +55,7 @@ onMounted(async () => {
           shareToken: props.shareToken,
         },
         readOnly: true,
+        uiMode: props.uiMode,
       },
     )
   } catch (reason) {

@@ -1,4 +1,5 @@
 import type { IWorkbookData } from '@univerjs/core'
+import type { EditorUiMode } from '../../../lib/editor-ui-mode'
 
 import type {
   CollaborationAwarenessSnapshot,
@@ -25,6 +26,7 @@ export interface CollaborativeSpreadsheetLifecycleFactories {
 }
 
 export interface CreateCollaborativeSpreadsheetLifecycleOptions {
+  uiMode?: EditorUiMode
   container: HTMLElement
   documentId: string
   collaborationGeneration?: number
@@ -134,6 +136,7 @@ export async function createCollaborativeSpreadsheetLifecycle(
         },
         canManagePermissions: options.canManagePermissions,
         readOnly: options.readOnly,
+        uiMode: options.uiMode,
         signal: options.signal,
         user: options.user,
       },

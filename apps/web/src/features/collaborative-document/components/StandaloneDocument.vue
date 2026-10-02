@@ -22,8 +22,10 @@ import {
   type StandaloneDocumentSession,
 } from '../services/create-standalone-document'
 import '../styles/univer-document.css'
+import type { EditorUiMode } from '../../../lib/editor-ui-mode'
 
 const props = defineProps<{
+  uiMode?: EditorUiMode
   collaborationGeneration: number
   documentId: string
   documentTitle: string
@@ -140,6 +142,7 @@ onMounted(async () => {
         shareToken: props.shareToken,
       },
       readOnly: props.readOnly,
+      uiMode: props.uiMode,
       signal: initializationController.signal,
     })
     if (import.meta.env.VITE_ENABLE_E2E_DRIVER === 'true') {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ElButton, ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -8,6 +8,9 @@ import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/message/style/css'
 
 import RoomIdleExitDialog from '../components/RoomIdleExitDialog.vue'
+import DetailExportAction from '../components/DetailExportAction.vue'
+import { useDetailViewport } from '../lib/use-detail-viewport'
+import '../styles/editor-detail-page.css'
 import { currentUser, type DocumentMemberRole } from '../features/auth'
 import type { CollaborationAwarenessSnapshot } from '../features/collaborative-sheet/collaboration'
 import CollaborationPresenceBar from '../features/collaborative-sheet/components/CollaborationPresenceBar.vue'
@@ -22,6 +25,7 @@ import { useRoomIdleTimeout } from '../lib/room-idle-timeout'
 
 const route = useRoute()
 const router = useRouter()
+const { compact, uiMode, viewportStyle } = useDetailViewport()
 const StandaloneSpreadsheet = defineAsyncComponent({
   loader: () =>
     import(
@@ -156,26 +160,33 @@ const handleExport = async (): Promise<void> => {
 
 <template>
   <main
-    class="sheet-page"
-    :class="{ 'sheet-page--authentication': authenticationEnabled }"
+    class="sheet-page editor-detail-page"
+    :style="viewportStyle"
+    :class="{
+      'sheet-page--authentication': authenticationEnabled,
+      'editor-detail-page--mobile': uiMode === 'mobile',
+    }"
   >
-    <header v-if="authenticationEnabled" class="sheet-page__header">
-      <RouterLink class="sheet-page__back" to="/">← 首页</RouterLink>
-      <span class="sheet-page__document">
+    <header v-if="authenticationEnabled" class="sheet-page__header editor-detail-page__header">
+      <RouterLink class="sheet-page__back editor-detail-page__back" to="/">← 首页</RouterLink>
+      <span class="sheet-page__document editor-detail-page__title" :title="documentTitle">
         {{ documentTitle || '加载中…' }}
       </span>
-      <div class="sheet-page__actions">
+      <div class="sheet-page__actions editor-detail-page__actions">
         <CollaborationPresenceBar
-          class="sheet-page__presence"
+          class="sheet-page__presence editor-detail-page__presence"
           compact
+          :compact-screen="compact"
+          :touch="uiMode === 'mobile'"
           :read-only="readOnly"
           :snapshot="awarenessSnapshot"
         />
-        <span class="sheet-page__user">{{ currentUser?.userName }}</span>
+        <span class="sheet-page__user editor-detail-page__user">{{ currentUser?.userName }}</span>
         <DocumentVersionControls
           v-if="documentTitle"
           :document-id="documentId"
           :document-title="documentTitle"
+          :ui-mode="uiMode"
           document-type="spreadsheet"
           :get-snapshot="() => spreadsheet?.createVersionSnapshot() ?? null"
           :role="documentRole"
@@ -183,20 +194,20 @@ const handleExport = async (): Promise<void> => {
           :user="currentUser ? { id: currentUser.userId, name: currentUser.userName } : undefined"
           @restored="reloadRestoredRoom"
         />
-        <el-button
-          type="primary"
-          size="small"
-          :loading="exporting"
+        <DetailExportAction
+          :compact="compact"
+          :exporting="exporting"
           :disabled="exporting || !documentTitle"
-          @click="handleExport"
-        >
-          {{ exporting ? '导出中…' : '导出 XLSX' }}
-        </el-button>
+          format="XLSX"
+          @export="handleExport"
+        />
       </div>
     </header>
 
     <CollaborationPresenceBar
       v-if="!authenticationEnabled"
+      :compact-screen="compact"
+      :touch="uiMode === 'mobile'"
       :read-only="readOnly"
       :snapshot="awarenessSnapshot"
     />
@@ -207,6 +218,7 @@ const handleExport = async (): Promise<void> => {
       :key="`${documentId}:${shareToken ?? ''}:${roomSessionVersion}`"
       class="sheet-page__spreadsheet"
       :document-id="documentId"
+      :ui-mode="uiMode"
       :share-token="shareToken"
       @awareness-change="awarenessSnapshot = $event"
       @document-title-change="documentTitle = $event"
@@ -229,7 +241,7 @@ const handleExport = async (): Promise<void> => {
   display: flex;
   height: 100vh;
   height: 100dvh;
-  min-height: 100vh;
+  min-height: 0;
   flex-direction: column;
   overflow: hidden;
   padding: 1rem;
@@ -293,17 +305,4 @@ const handleExport = async (): Promise<void> => {
   flex: 1;
 }
 
-@media (max-width: 640px) {
-  .sheet-page {
-    padding: 0.75rem;
-  }
-
-  .sheet-page--authentication {
-    padding: 0.35rem;
-  }
-
-  .sheet-page__document {
-    display: none;
-  }
-}
 </style>

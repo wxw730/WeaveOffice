@@ -35,7 +35,7 @@ import {
   IDocDrawingService,
   UniverDocsDrawingPlugin,
 } from '@univerjs/docs-drawing'
-import { UniverDocsDrawingUIPlugin } from '@univerjs/docs-drawing-ui'
+import { UniverDocsDrawingMobileUIPlugin, UniverDocsDrawingUIPlugin } from '@univerjs/docs-drawing-ui'
 import { UniverDocsFindReplacePlugin } from '@univerjs/docs-find-replace'
 import {
   CreateDocTableCommand,
@@ -49,6 +49,7 @@ import {
   AlignOperationCommand,
   SetParagraphNamedStyleCommand,
   UniverDocsUIPlugin,
+  UniverDocsMobileUIPlugin,
 } from '@univerjs/docs-ui'
 import {
   getDrawingShapeKeyByDrawingSearch,
@@ -56,7 +57,7 @@ import {
   IDrawingManagerService,
   UniverDrawingPlugin,
 } from '@univerjs/drawing'
-import { UniverDrawingUIPlugin } from '@univerjs/drawing-ui'
+import { UniverDrawingMobileUIPlugin, UniverDrawingUIPlugin } from '@univerjs/drawing-ui'
 import {
   IRenderManagerService,
   UniverRenderEnginePlugin,
@@ -68,6 +69,7 @@ import {
   RibbonStartGroup,
   type MenuSchemaType,
   UniverUIPlugin,
+  UniverMobileUIPlugin,
 } from '@univerjs/ui'
 import * as Y from 'yjs'
 
@@ -79,6 +81,7 @@ import FindReplaceZhCN from '@univerjs/find-replace/locale/zh-CN'
 import UIZhCN from '@univerjs/ui/locale/zh-CN'
 
 import { createUuidV4 } from '../../../lib/random-uuid.js'
+import { detectEditorUiMode, type EditorUiMode } from '../../../lib/editor-ui-mode'
 import { createUniverYjsDocumentAdapter } from '../adapters'
 import { UniverDocumentAwarenessAdapter, type DocumentRemoteSelection } from '../adapters/univer-document-awareness-adapter'
 import type { CollaborationAwareness } from '../../collaborative-sheet/collaboration/collaboration-awareness'
@@ -125,6 +128,7 @@ function registerHeaderFooterInsertMenu(univer: Univer): void {
 }
 
 export interface StandaloneDocumentOptions {
+  uiMode?: EditorUiMode
   awareness?: CollaborationAwareness
   collaborativeDocument: LocalCollaborativeDocument
   imageStorage?: DocumentImageStorageContext
@@ -195,6 +199,8 @@ export async function createStandaloneDocument(
   options: StandaloneDocumentOptions,
 ): Promise<StandaloneDocumentSession> {
   options.signal?.throwIfAborted()
+  const mobile = (options.uiMode ?? detectEditorUiMode()) === 'mobile'
+  container.dataset.editorUiMode = mobile ? 'mobile' : 'desktop'
 
   const imageDocumentData: IDocumentData = options.imageStorage
     ? materializeDocumentImageDocument(documentData, options.imageStorage)
@@ -234,7 +240,7 @@ export async function createStandaloneDocument(
 
   try {
     univer.registerPlugin(UniverRenderEnginePlugin)
-    univer.registerPlugin(UniverUIPlugin, {
+    univer.registerPlugin(mobile ? UniverMobileUIPlugin : UniverUIPlugin, {
       container,
       menu: {
         [UndoCommand.id]: { hidden: true },
@@ -249,23 +255,27 @@ export async function createStandaloneDocument(
       allowImageSize: DOCUMENT_IMAGE_MAX_BYTES,
       override: imageIoOverride?.override,
     })
-    univer.registerPlugin(UniverDrawingUIPlugin)
+    univer.registerPlugin(mobile ? UniverDrawingMobileUIPlugin : UniverDrawingUIPlugin)
     univer.registerPlugin(UniverDocsPlugin)
     univer.registerPlugin(UniverDocsDrawingPlugin)
-    univer.registerPlugin(UniverDocsUIPlugin, {
+    univer.registerPlugin(mobile ? UniverDocsMobileUIPlugin : UniverDocsUIPlugin, {
       footer: true,
       toc: true,
     })
-    univer.registerPlugin(UniverDocsDrawingUIPlugin)
-    univer.registerPlugin(UniverFindReplacePlugin)
-    univer.registerPlugin(UniverDocsFindReplacePlugin)
+    univer.registerPlugin(mobile ? UniverDocsDrawingMobileUIPlugin : UniverDocsDrawingUIPlugin)
+    // 1.0.2 Docs find/replace depends on desktop Docs/UI. It has no mobile
+    // counterpart; registering it here would pull desktop plugins into mobile.
+    if (!mobile) {
+      univer.registerPlugin(UniverFindReplacePlugin)
+      univer.registerPlugin(UniverDocsFindReplacePlugin)
+    }
 
     univerAPI = FUniver.newAPI(univer)
     univerAPI.createDocument({
       ...editorDocumentData,
       disabled: options.readOnly,
     })
-    registerHeaderFooterInsertMenu(univer)
+    if (!mobile) registerHeaderFooterInsertMenu(univer)
 
     if (documentImageIoService) {
       documentImagePasteHook = registerDocumentImagePasteUpload(

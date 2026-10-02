@@ -9,6 +9,9 @@ import 'element-plus/es/components/result/style/css'
 import 'element-plus/es/components/skeleton/style/css'
 
 import RoomIdleExitDialog from '../components/RoomIdleExitDialog.vue'
+import DetailExportAction from '../components/DetailExportAction.vue'
+import { useDetailViewport } from '../lib/use-detail-viewport'
+import '../styles/editor-detail-page.css'
 import {
   currentUser,
   getDocumentAccess,
@@ -27,6 +30,7 @@ import { useRoomIdleTimeout } from '../lib/room-idle-timeout'
 
 const route = useRoute()
 const router = useRouter()
+const { compact, uiMode, viewportStyle } = useDetailViewport()
 const StandaloneDocument = defineAsyncComponent(
   () =>
     import(
@@ -199,25 +203,32 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="document-page">
-    <header class="document-page__header">
-      <RouterLink class="document-page__back" to="/">← 首页</RouterLink>
-      <strong class="document-page__title">
+  <main
+    class="document-page editor-detail-page"
+    :class="{ 'editor-detail-page--mobile': uiMode === 'mobile' }"
+    :style="viewportStyle"
+  >
+    <header class="document-page__header editor-detail-page__header">
+      <RouterLink class="document-page__back editor-detail-page__back" to="/">← 首页</RouterLink>
+      <strong class="document-page__title editor-detail-page__title" :title="access?.document.title">
         {{ access?.document.title || '加载中…' }}
       </strong>
-      <div class="document-page__actions">
+      <div class="document-page__actions editor-detail-page__actions">
         <CollaborationPresenceBar
           v-if="access"
-          class="document-page__presence"
+          class="document-page__presence editor-detail-page__presence"
           compact
+          :compact-screen="compact"
+          :touch="uiMode === 'mobile'"
           :read-only="readOnly"
           :snapshot="awarenessSnapshot"
         />
-        <span class="document-page__user">{{ currentUser?.userName }}</span>
+        <span class="document-page__user editor-detail-page__user">{{ currentUser?.userName }}</span>
         <DocumentVersionControls
           v-if="access"
           :document-id="documentId"
           :document-title="access.document.title"
+          :ui-mode="uiMode"
           document-type="document"
           :get-snapshot="() => standaloneDocument?.createVersionSnapshot() ?? null"
           :role="access.role"
@@ -225,16 +236,14 @@ onBeforeUnmount(() => {
           :user="{ id: access.user.userId, name: access.user.userName }"
           @restored="reloadRestoredRoom"
         />
-        <el-button
+        <DetailExportAction
           v-if="access"
-          type="primary"
-          size="small"
-          :loading="exporting"
+          :compact="compact"
+          :exporting="exporting"
           :disabled="exporting"
-          @click="handleExport"
-        >
-          {{ exporting ? '导出中…' : '导出 DOCX' }}
-        </el-button>
+          format="DOCX"
+          @export="handleExport"
+        />
       </div>
     </header>
 
@@ -264,6 +273,7 @@ onBeforeUnmount(() => {
       :key="`${documentId}:${shareToken ?? ''}:${roomSessionVersion}`"
       :collaboration-generation="access.document.collaborationGeneration"
       :document-id="documentId"
+      :ui-mode="uiMode"
       :document-title="access.document.title"
       :read-only="readOnly"
       :share-token="shareToken"
@@ -285,7 +295,7 @@ onBeforeUnmount(() => {
   display: flex;
   height: 100vh;
   height: 100dvh;
-  min-height: 100vh;
+  min-height: 0;
   flex-direction: column;
   overflow: hidden;
   padding: 0.5rem;
@@ -359,13 +369,4 @@ onBeforeUnmount(() => {
   overflow: auto;
 }
 
-@media (max-width: 640px) {
-  .document-page {
-    padding: 0.35rem;
-  }
-
-  .document-page__title {
-    display: none;
-  }
-}
 </style>

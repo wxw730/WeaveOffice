@@ -34,6 +34,7 @@ import 'element-plus/es/components/timeline/style/css'
 import 'element-plus/es/components/timeline-item/style/css'
 
 import { toErrorPresentation } from '../../lib/api-client'
+import type { EditorUiMode } from '../../lib/editor-ui-mode'
 import type { DocumentMemberRole } from '../auth'
 import type { CollaborationUserIdentity } from '../collaborative-sheet/collaboration'
 import {
@@ -53,6 +54,7 @@ const DocumentVersionViewer = defineAsyncComponent(
 )
 
 const props = defineProps<{
+  uiMode?: EditorUiMode
   documentId: string
   documentTitle: string
   documentType: DocumentType
@@ -271,7 +273,7 @@ onBeforeUnmount(() =>
     </el-button>
   </div>
 
-  <el-drawer v-model="drawerVisible" title="文档版本" size="520px">
+  <el-drawer v-model="drawerVisible" title="文档版本" size="min(520px, 100vw)">
     <el-skeleton v-if="loadingVersions" :rows="6" animated />
     <el-empty v-else-if="versions.length === 0" description="暂无已保存版本" />
     <el-timeline v-else class="document-version-list">
@@ -337,6 +339,7 @@ onBeforeUnmount(() =>
       :share-token="shareToken"
       :snapshot="previewSnapshot"
       :user="user"
+      :ui-mode="uiMode"
     />
   </el-dialog>
 </template>
@@ -378,11 +381,34 @@ onBeforeUnmount(() =>
   flex-wrap: wrap;
 }
 
+:global(.document-version-preview.is-fullscreen) {
+  display: flex;
+  height: 100vh;
+  height: 100dvh;
+  flex-direction: column;
+}
+
+:global(.document-version-preview .el-dialog__header) {
+  flex-shrink: 0;
+}
+
 :global(.document-version-preview .el-dialog__body) {
   display: flex;
-  height: calc(100vh - 54px);
+  flex: 1;
   min-height: 0;
   padding: 0;
   overflow: hidden;
+}
+
+@media (max-width: 768px) {
+  .document-version-controls .el-button {
+    min-height: 36px;
+  }
+
+  :global(.document-version-preview .el-dialog__header) {
+    padding-right: 40px;
+    padding-top: max(16px, env(safe-area-inset-top));
+  }
+
 }
 </style>
