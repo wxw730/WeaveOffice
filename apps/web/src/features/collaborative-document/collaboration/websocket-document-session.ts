@@ -3,9 +3,11 @@ import { WebsocketProvider } from 'y-websocket'
 import * as Y from 'yjs'
 import type { CollaborationPersistenceStatus } from '@weaveoffice/shared'
 import { createCollaborationPersistenceController } from '../../../lib/collaboration-persistence-controller'
+import { createCollaborationAccessChangeHandler } from '../../../lib/collaboration-access-change'
 
 import {
   DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
+  DOCUMENT_ACCESS_CHANGED_CLOSE_CODE,
   createCollaborationRoomName,
 } from '@weaveoffice/shared'
 import {
@@ -34,6 +36,8 @@ export interface WebsocketDocumentSession {
 }
 
 export interface CreateWebsocketDocumentSessionOptions {
+  authorizationRole?: 'owner' | 'editor' | 'viewer'
+  onAccessChanged?(): void
   documentId: string
   collaborationGeneration?: number
   initialDocument: IDocumentData
@@ -66,6 +70,7 @@ function waitForInitialSync(
       if (syncTimeout !== undefined) window.clearTimeout(syncTimeout)
       provider.off('sync', handleSync)
       provider.off('status', handleStatus)
+      provider.off('connection-close', handleClose)
       signal?.removeEventListener('abort', handleAbort)
     }
     const startSyncTimeout = (): void => {
@@ -94,6 +99,12 @@ function waitForInitialSync(
 
     provider.on('sync', handleSync)
     provider.on('status', handleStatus)
+    const handleClose = (event: CloseEvent | null): void => {
+      if (event?.code !== DOCUMENT_ACCESS_CHANGED_CLOSE_CODE) return
+      cleanup()
+      reject(new Error('文档权限或登录状态已变化，请重新加载。'))
+    }
+    provider.on('connection-close', handleClose)
     signal?.addEventListener('abort', handleAbort, { once: true })
 
     if (signal?.aborted) {
@@ -120,6 +131,7 @@ export async function createWebsocketDocumentSession(
   const yDocument = new Y.Doc()
   const providerParams: Record<string, string> = {}
   if (options.shareToken) providerParams.shareToken = options.shareToken
+  if (options.authorizationRole) providerParams.role = options.authorizationRole
   if (options.collaborationGeneration !== undefined) {
     providerParams.generation = String(options.collaborationGeneration)
   }
@@ -133,6 +145,7 @@ export async function createWebsocketDocumentSession(
   )
   const awareness = createCollaborationAwareness(provider, options.user)
   const persistenceController = createCollaborationPersistenceController(provider, options.onPersistenceStatus)
+  const accessChange = createCollaborationAccessChangeHandler(provider, options.onAccessChanged)
   let replacementReported = false
   let replacementCheck: Promise<void> | null = null
   const reportReplacement = (): void => {
@@ -141,6 +154,7 @@ export async function createWebsocketDocumentSession(
     options.onDocumentReplaced?.()
   }
   const handleConnectionClose = (event: CloseEvent | null): void => {
+    if (accessChange.handle(event)) return
     if (event?.code === DOCUMENT_VERSION_RESTORED_CLOSE_CODE) {
       if (!options.getCurrentGeneration || !options.collaborationGeneration) {
         reportReplacement()

@@ -14,6 +14,8 @@ export interface AuthenticationGrant {
 }
 
 export interface DocumentAccess {
+  /** Server-only: expiry of the actual grant (membership takes precedence over sharing). */
+  expiresAt?: Date
   document: {
     collaborationGeneration: number
     id: string

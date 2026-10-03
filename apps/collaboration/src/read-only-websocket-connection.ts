@@ -24,18 +24,21 @@ function toUint8Array(message: RawData): Uint8Array {
 
 function send(document: WSSharedDoc, websocket: WebSocket, message: Uint8Array): void {
   if (websocket.readyState !== WebSocketClass.OPEN) {
-    closeConnection(document, websocket)
+    closeGuardedConnection(document, websocket)
     return
   }
 
   websocket.send(message, (error) => {
     if (error) {
-      closeConnection(document, websocket)
+      closeGuardedConnection(document, websocket)
     }
   })
 }
 
-function closeConnection(document: WSSharedDoc, websocket: WebSocket): void {
+export function closeGuardedConnection(document: WSSharedDoc, websocket: WebSocket, code?: number, reason?: string): void {
+  if (websocket.readyState === WebSocketClass.OPEN || websocket.readyState === WebSocketClass.CONNECTING) {
+    websocket.close(code, reason)
+  }
   const controlledClientIds = document.conns.get(websocket)
 
   if (controlledClientIds) {
@@ -45,13 +48,6 @@ function closeConnection(document: WSSharedDoc, websocket: WebSocket): void {
       [...controlledClientIds],
       null,
     )
-  }
-
-  if (
-    websocket.readyState === WebSocketClass.OPEN ||
-    websocket.readyState === WebSocketClass.CONNECTING
-  ) {
-    websocket.close()
   }
 }
 
@@ -124,7 +120,7 @@ export function setupGuardedWebSocketConnection(
   let pongReceived = true
   const pingInterval = setInterval(() => {
     if (!pongReceived) {
-      closeConnection(document, websocket)
+      closeGuardedConnection(document, websocket)
       clearInterval(pingInterval)
       return
     }
@@ -136,7 +132,7 @@ export function setupGuardedWebSocketConnection(
   }, PING_TIMEOUT_MS)
 
   websocket.once('close', () => {
-    closeConnection(document, websocket)
+    closeGuardedConnection(document, websocket)
     clearInterval(pingInterval)
   })
   websocket.on('pong', () => {

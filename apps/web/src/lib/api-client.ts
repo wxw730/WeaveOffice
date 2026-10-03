@@ -11,6 +11,10 @@ export interface ErrorPresentation {
 }
 
 const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
+  COLLABORATION_ACCESS_REFRESH_FAILED: {
+    title: '操作已保存，协作权限更新未完成',
+    message: '请刷新列表确认当前状态，勿重复操作。请联系管理员检查 API 到协作服务的内部连接。',
+  },
   API_UNAVAILABLE: {
     title: '服务连接失败',
     message: '暂时无法连接服务，请检查服务是否已启动后重试。',

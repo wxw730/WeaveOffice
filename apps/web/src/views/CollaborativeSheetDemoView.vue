@@ -10,6 +10,7 @@ import 'element-plus/es/components/message/style/css'
 import RoomIdleExitDialog from '../components/RoomIdleExitDialog.vue'
 import PersistenceSuspensionNotice from '../components/PersistenceSuspensionNotice.vue'
 import { usePersistenceSuspension } from '../lib/use-persistence-suspension'
+import { showCollaborationAccessChangeNotice } from '../lib/collaboration-access-notice'
 import DetailExportAction from '../components/DetailExportAction.vue'
 import { useDetailViewport } from '../lib/use-detail-viewport'
 import '../styles/editor-detail-page.css'
@@ -26,6 +27,7 @@ import { useErrorMessage } from '../lib/error-message'
 import { useRoomIdleTimeout } from '../lib/room-idle-timeout'
 
 const route = useRoute()
+showCollaborationAccessChangeNotice()
 const router = useRouter()
 const { compact, uiMode, viewportStyle } = useDetailViewport()
 const StandaloneSpreadsheet = defineAsyncComponent({

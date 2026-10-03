@@ -24,6 +24,7 @@ import {
 } from '../services/create-standalone-document'
 import '../styles/univer-document.css'
 import type { EditorUiMode } from '../../../lib/editor-ui-mode'
+import { reloadForCollaborationAccessChange } from '../../../lib/collaboration-access-notice'
 
 const props = defineProps<{
   uiMode?: EditorUiMode
@@ -31,6 +32,7 @@ const props = defineProps<{
   documentId: string
   documentTitle: string
   readOnly?: boolean
+  authorizationRole?: 'owner' | 'editor' | 'viewer'
   shareToken?: string
   user?: CollaborationUserIdentity
 }>()
@@ -115,6 +117,8 @@ onMounted(async () => {
     documentSession = await createWebsocketDocumentSession({
       documentId: props.documentId,
       collaborationGeneration: props.collaborationGeneration,
+      authorizationRole: props.authorizationRole,
+      onAccessChanged: reloadForCollaborationAccessChange,
       getCurrentGeneration: async () =>
         (await import('../../auth')).getDocumentAccess(
           props.documentId,

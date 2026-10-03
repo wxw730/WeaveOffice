@@ -244,6 +244,11 @@ async function verify(): Promise<void> {
       role: 'editor',
       expiresAt: new Date(Date.now() + 60_000),
     })
+    const ownerAccess = await authentication.authorizeDocument(ownerLogin.token, collaborationKey, viewerShare.token)
+    assert.equal(ownerAccess?.expiresAt?.getTime(), ownerLogin.expiresAt.getTime(), 'member grant uses session expiry, not supplied share expiry')
+    const outsiderShareAccess = await authentication.authorizeDocument(outsider.token, collaborationKey, viewerShare.token)
+    assert.ok(outsiderShareAccess?.expiresAt instanceof Date)
+    assert.equal(outsiderShareAccess.expiresAt.getTime(), viewerShare.share.expiresAt!.getTime(), 'share grant uses earlier share expiry')
     assert.equal(
       (await authentication.authorizeDocument(ownerLogin.token, collaborationKey))
         ?.role,

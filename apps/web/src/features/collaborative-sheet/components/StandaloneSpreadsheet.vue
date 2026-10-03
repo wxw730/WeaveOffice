@@ -31,6 +31,7 @@ import {
 } from '../services/spreadsheet-initialization-performance'
 import '../styles/univer.css'
 import type { EditorUiMode } from '../../../lib/editor-ui-mode'
+import { reloadForCollaborationAccessChange } from '../../../lib/collaboration-access-notice'
 
 const props = defineProps<{
   uiMode?: EditorUiMode
@@ -218,6 +219,8 @@ onMounted(async () => {
       container: container.value,
       documentId: props.documentId,
       collaborationGeneration,
+      authorizationRole: import.meta.env.VITE_DISABLE_AUTH !== 'true' ? documentRole.value : undefined,
+      onAccessChanged: reloadForCollaborationAccessChange,
       getCurrentGeneration: async () =>
         (await getDocumentAccess(props.documentId, props.shareToken)).document
           .collaborationGeneration,

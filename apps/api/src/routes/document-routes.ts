@@ -10,6 +10,8 @@ import {
   type DocumentService,
 } from '@weaveoffice/documents'
 import { DOCUMENT_TYPES, type DocumentType } from '@weaveoffice/shared'
+import type { CollaborationAccessRefresher } from '../collaboration-admin-client.js'
+import { notifyCollaborationAccess } from './notify-collaboration-access.js'
 
 interface CreateDocumentBody {
   title: string
@@ -190,6 +192,7 @@ async function authenticateRequest(
 }
 
 export interface RegisterDocumentRoutesOptions {
+  accessRefresher?: CollaborationAccessRefresher
   authentication: AuthenticationService
   documents: DocumentService
 }
@@ -354,6 +357,9 @@ export function registerDocumentRoutes(
           request.body.userId,
           request.body.role,
         )
+        if (!await notifyCollaborationAccess(server, reply, options.accessRefresher, {
+          documentId: request.params.documentId, userIds: [member.userId],
+        })) return reply
         return reply.code(201).send({ member })
       } catch (error) {
         if (error instanceof DocumentMemberError) {
@@ -405,14 +411,16 @@ export function registerDocumentRoutes(
       }
 
       try {
-        return {
-          member: await documents.updateMemberRole(
-            user.userId,
-            request.params.documentId,
-            request.params.memberUserId,
-            request.body.role,
-          ),
-        }
+        const member = await documents.updateMemberRole(
+          user.userId,
+          request.params.documentId,
+          request.params.memberUserId,
+          request.body.role,
+        )
+        if (!await notifyCollaborationAccess(server, reply, options.accessRefresher, {
+          documentId: request.params.documentId, userIds: [member.userId],
+        })) return reply
+        return { member }
       } catch (error) {
         if (error instanceof DocumentMemberError) {
           return sendDocumentMemberError(reply, error)
@@ -457,6 +465,9 @@ export function registerDocumentRoutes(
           request.params.documentId,
           request.params.memberUserId,
         )
+        if (!await notifyCollaborationAccess(server, reply, options.accessRefresher, {
+          documentId: request.params.documentId, userIds: [request.params.memberUserId],
+        })) return reply
         return reply.code(204).send()
       } catch (error) {
         if (error instanceof DocumentMemberError) {
@@ -501,13 +512,15 @@ export function registerDocumentRoutes(
       }
 
       try {
-        return {
-          members: await documents.transferOwnership(
-            user.userId,
-            request.params.documentId,
-            request.body.memberUserId,
-          ),
-        }
+        const members = await documents.transferOwnership(
+          user.userId,
+          request.params.documentId,
+          request.body.memberUserId,
+        )
+        if (!await notifyCollaborationAccess(server, reply, options.accessRefresher, {
+          documentId: request.params.documentId, userIds: [user.userId, request.body.memberUserId],
+        })) return reply
+        return { members }
       } catch (error) {
         if (error instanceof DocumentMemberError) {
           return sendDocumentMemberError(reply, error)
@@ -604,6 +617,9 @@ export function registerDocumentRoutes(
         })
       }
 
+      if (!await notifyCollaborationAccess(server, reply, options.accessRefresher, {
+        documentId: document.collaborationKey,
+      })) return reply
       return { document }
     },
   )
@@ -646,6 +662,9 @@ export function registerDocumentRoutes(
         })
       }
 
+      if (!await notifyCollaborationAccess(server, reply, options.accessRefresher, {
+        documentId: document.collaborationKey,
+      })) return reply
       return { document }
     },
   )
@@ -688,6 +707,9 @@ export function registerDocumentRoutes(
         })
       }
 
+      if (!await notifyCollaborationAccess(server, reply, options.accessRefresher, {
+        documentId: request.params.documentId,
+      })) return reply
       return reply.code(204).send()
     },
   )

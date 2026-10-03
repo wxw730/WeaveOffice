@@ -38,6 +38,8 @@
     "verify:snapshot-migration": "node --import tsx packages/collaboration-core/test/verify-collaboration-snapshot-migration.ts",
     "verify:api": "tsx apps/api/test/verify-api.ts && tsx apps/api/test/verify-xlsx-export-permissions.ts",
     "verify:authentication": "node --env-file=.env --import tsx apps/collaboration/test/verify-authentication.ts",
+    "verify:access-refresh": "node --import tsx apps/collaboration/test/verify-access-refresh.ts && node --import tsx apps/web/test/verify-collaboration-access-change.ts",
+    "verify:browser:access": "playwright test --config playwright.access.config.ts",
     "verify:database": "node --env-file=.env --import tsx apps/api/test/verify-database.ts",
     "verify:documents": "node --env-file=.env --import tsx apps/api/test/verify-documents.ts",
     "verify:document-versions": "node --env-file=.env --import tsx packages/document-versions/test/verify-document-versions.ts",

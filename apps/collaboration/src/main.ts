@@ -31,6 +31,8 @@ import {
   COLLABORATION_WEBSOCKET_PATH,
   DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
   DOCUMENT_VERSION_RESTORED_CLOSE_REASON,
+  DOCUMENT_ACCESS_CHANGED_CLOSE_CODE,
+  DOCUMENT_ACCESS_CHANGED_CLOSE_REASON,
   createCollaborationRoomName,
   parseCollaborationRoomName,
 } from '@weaveoffice/shared'
@@ -45,8 +47,9 @@ import {
   prepareCollaborationDataDirectory,
   readCollaborationInternalToken,
 } from './config.js'
-import { setupGuardedWebSocketConnection, sendPersistenceStatus } from './read-only-websocket-connection.js'
+import { setupGuardedWebSocketConnection, sendPersistenceStatus, closeGuardedConnection } from './read-only-websocket-connection.js'
 import { createSessionDocumentAuthorizer } from './session-document-authorizer.js'
+import { createConnectionAccessController, isCollaborationAccessRefresh } from './connection-access-controller.js'
 
 const DEFAULT_HOST = '0.0.0.0'
 const DEFAULT_PORT = 1234
@@ -58,6 +61,7 @@ export interface CollaborationConnectionContext {
   documentId: string
   request: IncomingMessage
   requestedGeneration?: number
+  requestedRole?: CollaborationConnectionAuthorization['role']
   roomName: string
 }
 
@@ -81,6 +85,10 @@ export interface CollaborationServerOptions {
 export interface CollaborationConnectionAuthorization {
   canWrite: boolean
   collaborationGeneration?: number
+  userId?: string
+  role?: 'owner' | 'editor' | 'viewer'
+  sessionTokenHash?: string
+  expiresAt?: number
 }
 
 export interface CollaborationServerAddress {
@@ -154,6 +162,8 @@ function parseConnectionContext(
   const requestedGeneration = generationValue
     ? Number(generationValue)
     : undefined
+  const role = url.searchParams.get('role') ?? undefined
+  if (role !== undefined && role !== 'owner' && role !== 'editor' && role !== 'viewer') return null
 
   if (
     requestedGeneration !== undefined &&
@@ -163,7 +173,7 @@ function parseConnectionContext(
   }
 
   return documentId
-    ? { documentId, request, requestedGeneration, roomName }
+    ? { documentId, request, requestedGeneration, requestedRole: role, roomName }
     : null
 }
 
@@ -254,6 +264,13 @@ export function createCollaborationServer(
     WebSocket,
     TransportConnectionSample
   >()
+  const websocketRooms = new WeakMap<WebSocket, string>()
+  const connectionAccess = createConnectionAccessController(options.authorize, (websocket, code, reason) => {
+    const roomName = websocketRooms.get(websocket)
+    const document = roomName ? docs.get(roomName) : undefined
+    if (document) closeGuardedConnection(document, websocket, code, reason)
+    else websocket.close(code, reason)
+  })
 
   const sampleConnectionBytes = (
     sample: TransportConnectionSample,
@@ -343,6 +360,42 @@ export function createCollaborationServer(
     }
 
     const requestUrl = new URL(request.url ?? '/', 'http://localhost')
+    if (request.method === 'POST' && requestUrl.pathname === '/internal/access/refresh') {
+      void (async () => {
+        if (!options.internalToken || request.headers.authorization !== `Bearer ${options.internalToken}`) {
+          writeJson(response, 401, { error: 'Unauthorized' })
+          return
+        }
+        if (closing || !options.authorize) {
+          writeJson(response, 503, { error: 'Authorization unavailable' })
+          return
+        }
+        if (request.headers['content-type']?.split(';', 1)[0]?.trim() !== 'application/json') {
+          writeJson(response, 415, { error: 'Unsupported Media Type' })
+          return
+        }
+        let event: unknown
+        try {
+          event = JSON.parse(Buffer.from(await readBinaryBody(request, 16 * 1024)).toString('utf8'))
+        } catch (error) {
+          writeJson(response, error instanceof RangeError ? 413 : 400, { error: 'Invalid access refresh' })
+          return
+        }
+        if (!isCollaborationAccessRefresh(event)) {
+          writeJson(response, 400, { error: 'Invalid access refresh' })
+          return
+        }
+        try {
+          const checkedConnections = await connectionAccess.refresh(event)
+          writeJson(response, 200, { checkedConnections })
+        } catch {
+          // No cookies, session hashes, sharing tokens or request bodies in logs.
+          console.error('Collaboration access refresh failed; affected connections fail closed.')
+          writeJson(response, 503, { error: 'Access refresh failed' })
+        }
+      })().catch(() => writeJson(response, 500, { error: 'Access refresh failed' }))
+      return
+    }
     const restoreMatch = requestUrl.pathname.match(
       /^\/internal\/documents\/([A-Za-z0-9_-]{1,128})\/restore$/u,
     )
@@ -513,26 +566,32 @@ export function createCollaborationServer(
 
   const acceptConnection = (
     websocket: WebSocket,
-    request: IncomingMessage,
-    roomName: string,
-    canWrite: boolean,
+    context: CollaborationConnectionContext,
+    authorization: boolean | CollaborationConnectionAuthorization,
   ): void => {
+    const { request, roomName } = context
     clearIdleRoomTimer(roomName)
     const document = getYDoc(roomName, true)
+    websocketRooms.set(websocket, roomName)
+    const access = connectionAccess.add(websocket, context, authorization)
+    if (!access.isActive()) {
+      scheduleIdleRoomCleanup(roomName)
+      return
+    }
 
     let recoveryRequestedAt = 0
     sendPersistenceStatus(document, websocket, roomPersistence?.getStatus(roomName) ?? 'healthy')
     setupGuardedWebSocketConnection(websocket, request, document, {
-      canWrite: () => canWrite && !restoringRooms.has(roomName) &&
+      canWrite: () => access.canWrite() && !restoringRooms.has(roomName) &&
         (roomPersistence?.getStatus(roomName) ?? 'healthy') === 'healthy',
       onRecover() {
-        if (!roomPersistence || closing || restoringRooms.has(roomName) || Date.now() - recoveryRequestedAt < 1000) return
+        if (!access.isActive() || !roomPersistence || closing || restoringRooms.has(roomName) || Date.now() - recoveryRequestedAt < 1000) return
         recoveryRequestedAt = Date.now()
         void (async () => {
           const context = parseConnectionContext(request)
           if (!context) return
-          const authorization = options.authorize ? await options.authorize(context) : true
-          if (!authorization || !document.conns.has(websocket) || docs.get(roomName) !== document || restoringRooms.has(roomName)) return
+          const authorization = await connectionAccess.check(context)
+          if (!authorization || !access.isActive() || !document.conns.has(websocket) || docs.get(roomName) !== document || restoringRooms.has(roomName)) return
           if (typeof authorization === 'object' && context.requestedGeneration !== undefined &&
             authorization.collaborationGeneration !== context.requestedGeneration) return
           await roomPersistence.recover(roomName, document)
@@ -607,43 +666,55 @@ export function createCollaborationServer(
         return
       }
 
-      const authorization = options.authorize
-        ? await options.authorize(context)
-        : true
-
-      if (!authorization) {
-        rejectUpgrade(socket, 403, 'Forbidden')
-        return
+      const admission = connectionAccess.beginAdmission(context)
+      try {
+        let revision = admission.revision
+        let authorization = await connectionAccess.check(context)
+        if (!authorization) {
+          if (context.requestedRole) {
+            websocketServer.handleUpgrade(request, socket, head, (websocket) => {
+              websocket.close(DOCUMENT_ACCESS_CHANGED_CLOSE_CODE, DOCUMENT_ACCESS_CHANGED_CLOSE_REASON)
+            })
+          } else rejectUpgrade(socket, 403, 'Forbidden')
+          return
+        }
+        if (authorization !== true && authorization.collaborationGeneration !== undefined &&
+          context.requestedGeneration !== authorization.collaborationGeneration) {
+          rejectUpgrade(socket, 409, 'Document Generation Changed')
+          return
+        }
+        if (closing) {
+          rejectUpgrade(socket, 503, 'Service Unavailable')
+          return
+        }
+        clearIdleRoomTimer(context.roomName)
+        await preparePersistedRoom(context.roomName)
+        while (revision !== admission.revision) {
+          revision = admission.revision
+          authorization = await connectionAccess.check(context)
+        }
+        if (closing || restoringRooms.has(context.roomName)) {
+          rejectUpgrade(socket, 503, 'Room Temporarily Unavailable')
+          return
+        }
+        websocketServer.handleUpgrade(request, socket, head, (websocket) => {
+          // A grant can change between the HTTP access request and WS admission.
+          // Complete the upgrade solely to deliver a meaningful close event, and
+          // never expose the room or reuse a stale writable browser Y.Doc.
+          if (!authorization || (typeof authorization === 'object' && (
+            (context.requestedRole !== undefined && context.requestedRole !== authorization.role) ||
+            (authorization.expiresAt !== undefined && authorization.expiresAt <= Date.now())
+          ))) {
+            websocket.close(DOCUMENT_ACCESS_CHANGED_CLOSE_CODE, DOCUMENT_ACCESS_CHANGED_CLOSE_REASON)
+          } else if (typeof authorization === 'object' && authorization.collaborationGeneration !== undefined &&
+            context.requestedGeneration !== authorization.collaborationGeneration) {
+            websocket.close(DOCUMENT_VERSION_RESTORED_CLOSE_CODE, DOCUMENT_VERSION_RESTORED_CLOSE_REASON)
+          } else acceptConnection(websocket, context, authorization)
+        })
+      } finally {
+        connectionAccess.endAdmission(admission)
+        if (docs.get(context.roomName)?.conns.size === 0) scheduleIdleRoomCleanup(context.roomName)
       }
-
-      if (
-        authorization !== true &&
-        authorization.collaborationGeneration !== undefined &&
-        context.requestedGeneration !==
-          authorization.collaborationGeneration
-      ) {
-        rejectUpgrade(socket, 409, 'Document Generation Changed')
-        return
-      }
-
-      const canWrite =
-        authorization === true ? true : authorization.canWrite
-
-      if (closing) {
-        rejectUpgrade(socket, 503, 'Service Unavailable')
-        return
-      }
-
-      clearIdleRoomTimer(context.roomName)
-      await preparePersistedRoom(context.roomName)
-      if (closing || restoringRooms.has(context.roomName)) {
-        rejectUpgrade(socket, 503, 'Room Temporarily Unavailable')
-        return
-      }
-
-      websocketServer.handleUpgrade(request, socket, head, (websocket) => {
-        acceptConnection(websocket, request, context.roomName, canWrite)
-      })
     })().catch((error: unknown) => {
       if (error instanceof CollaborationDocumentNotFoundError) {
         rejectUpgrade(socket, 404, 'Document Not Found')
@@ -689,6 +760,7 @@ export function createCollaborationServer(
 
       closePromise = (async () => {
         closing = true
+        connectionAccess.dispose()
         for (const timer of idleRoomTimers.values()) {
           clearTimeout(timer)
         }

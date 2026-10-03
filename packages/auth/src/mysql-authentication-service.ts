@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 
 import type {
   AppDatabase,
@@ -18,6 +18,7 @@ import {
   type RegisterUserInput,
 } from './authentication-service.js'
 import { hashPassword, verifyPassword } from './password.js'
+import { hashSessionToken } from './session-token.js'
 
 const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -28,6 +29,8 @@ interface UserRow {
 }
 
 interface AccessRow extends UserRow {
+  session_expires_at: Date
+  share_expires_at?: Date | null
   collaboration_generation: number | string
   document_id: string
   role: DocumentAccess['role']
@@ -53,10 +56,6 @@ function normalizeUserId(userId: string): string {
 
 function createSessionToken(): string {
   return randomBytes(32).toString('base64url')
-}
-
-function hashSessionToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex')
 }
 
 function toAuthenticatedUser(row: UserRow): AuthenticatedUser {
@@ -200,7 +199,7 @@ export function createMySqlAuthenticationService(
       const memberRows = await database.queryRows<AccessRow>(
         `select u.user_id, u.user_name, u.password_hash, m.role,
                 d.id as document_id, d.title, d.type,
-                d.collaboration_generation
+                d.collaboration_generation, s.expires_at as session_expires_at
          from sessions s
          join users u on u.user_id = s.user_id
          join document_members m on m.user_id = u.user_id
@@ -215,6 +214,7 @@ export function createMySqlAuthenticationService(
 
       if (memberRow) {
         return {
+          expiresAt: memberRow.session_expires_at,
           document: {
             collaborationGeneration: parseCollaborationGeneration(
               memberRow.collaboration_generation,
@@ -235,7 +235,8 @@ export function createMySqlAuthenticationService(
       const shareRows = await database.queryRows<AccessRow>(
         `select u.user_id, u.user_name, u.password_hash, ds.role,
                 d.id as document_id, d.title, d.type,
-                d.collaboration_generation
+                d.collaboration_generation, session.expires_at as session_expires_at,
+                ds.expires_at as share_expires_at
          from sessions session
          join users u on u.user_id = session.user_id
          join documents d on d.collaboration_key = ?
@@ -253,6 +254,10 @@ export function createMySqlAuthenticationService(
 
       return shareRow
         ? {
+            expiresAt: shareRow.share_expires_at &&
+              shareRow.share_expires_at < shareRow.session_expires_at
+                ? shareRow.share_expires_at
+                : shareRow.session_expires_at,
             document: {
               collaborationGeneration: parseCollaborationGeneration(
                 shareRow.collaboration_generation,

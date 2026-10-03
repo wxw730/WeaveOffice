@@ -42,6 +42,8 @@ export interface CreateCollaborativeSpreadsheetLifecycleOptions {
   ): void
   getCurrentGeneration?(): Promise<number>
   onDocumentReplaced?(): void
+  authorizationRole?: 'owner' | 'editor' | 'viewer'
+  onAccessChanged?(): void
   onPersistenceStatus?(status: CollaborationPersistenceStatus): void
   canManagePermissions?: boolean
   readOnly?: boolean
@@ -113,6 +115,8 @@ export async function createCollaborativeSpreadsheetLifecycle(
         initialWorkbookData: options.initialWorkbookData,
         onInitialSyncStatus: options.onInitializationStatus,
         onDocumentReplaced: options.onDocumentReplaced,
+        authorizationRole: options.authorizationRole,
+        onAccessChanged: options.onAccessChanged,
         onPersistenceStatus(status) {
           if (finalized) return
           editingPaused = status !== 'healthy'

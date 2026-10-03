@@ -11,6 +11,7 @@ import 'element-plus/es/components/skeleton/style/css'
 import RoomIdleExitDialog from '../components/RoomIdleExitDialog.vue'
 import PersistenceSuspensionNotice from '../components/PersistenceSuspensionNotice.vue'
 import { usePersistenceSuspension } from '../lib/use-persistence-suspension'
+import { showCollaborationAccessChangeNotice } from '../lib/collaboration-access-notice'
 import DetailExportAction from '../components/DetailExportAction.vue'
 import { useDetailViewport } from '../lib/use-detail-viewport'
 import '../styles/editor-detail-page.css'
@@ -31,6 +32,7 @@ import { useErrorMessage } from '../lib/error-message'
 import { useRoomIdleTimeout } from '../lib/room-idle-timeout'
 
 const route = useRoute()
+showCollaborationAccessChangeNotice()
 const router = useRouter()
 const { compact, uiMode, viewportStyle } = useDetailViewport()
 const StandaloneDocument = defineAsyncComponent(
@@ -291,6 +293,7 @@ onBeforeUnmount(() => {
       :ui-mode="uiMode"
       :document-title="access.document.title"
       :read-only="readOnly"
+      :authorization-role="access.role"
       :share-token="shareToken"
       :user="{ id: access.user.userId, name: access.user.userName }"
       @awareness-change="awarenessSnapshot = $event"

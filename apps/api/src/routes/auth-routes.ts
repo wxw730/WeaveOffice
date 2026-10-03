@@ -5,9 +5,12 @@ import {
   createExpiredSessionCookie,
   createSessionCookie,
   readSessionToken,
+  hashSessionToken,
   type AuthenticatedUser,
   type AuthenticationService,
 } from '@weaveoffice/auth'
+import type { CollaborationAccessRefresher } from '../collaboration-admin-client.js'
+import { notifyCollaborationAccess } from './notify-collaboration-access.js'
 
 interface LoginBody {
   userId: string
@@ -140,6 +143,7 @@ async function authenticateRequest(
 }
 
 export interface RegisterAuthRoutesOptions {
+  accessRefresher?: CollaborationAccessRefresher
   authentication: AuthenticationService
   secureCookies: boolean
 }
@@ -285,7 +289,8 @@ export function registerAuthRoutes(
         })
       }
 
-      return access
+      // Expiry is internal authorization metadata, not part of the public API.
+      return { document: access.document, role: access.role, user: access.user }
     },
   )
 
@@ -306,6 +311,9 @@ export function registerAuthRoutes(
       }
 
       reply.header('set-cookie', createExpiredSessionCookie(secureCookies))
+      if (token && !await notifyCollaborationAccess(server, reply, options.accessRefresher, {
+        sessionTokenHash: hashSessionToken(token),
+      })) return reply
       return reply.code(204).send()
     },
   )

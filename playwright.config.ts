@@ -4,7 +4,7 @@ const isContinuousIntegration = Boolean(process.env.CI)
 
 export default defineConfig({
   testDir: './e2e',
-  testIgnore: '**/mobile-production/**',
+  testIgnore: ['**/mobile-production/**', '**/access-refresh.spec.ts'],
   outputDir: 'test-results',
   fullyParallel: false,
   workers: 1,

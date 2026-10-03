@@ -2,6 +2,13 @@ export const COLLABORATION_WEBSOCKET_PATH = '/collaboration'
 export const DOCUMENT_VERSION_RESTORED_CLOSE_CODE = 4409
 export const DOCUMENT_VERSION_RESTORED_CLOSE_REASON =
   'document-version-restored'
+export const DOCUMENT_ACCESS_CHANGED_CLOSE_CODE = 4403
+export const DOCUMENT_ACCESS_CHANGED_CLOSE_REASON = 'document-access-changed'
+
+/** Internal control channel only. Never send raw session/share tokens. */
+export type CollaborationAccessRefresh =
+  | { documentId: string; userIds?: string[] }
+  | { sessionTokenHash: string }
 
 const DOCUMENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const ROOM_PREFIX = 'sheet:'

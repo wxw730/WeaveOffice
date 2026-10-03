@@ -26,7 +26,7 @@ import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import { createSpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
 
 import { readApiServerRuntimeConfig } from './config.js'
-import { createCollaborationDocumentRestorer } from './collaboration-admin-client.js'
+import { createCollaborationAccessRefresher, createCollaborationDocumentRestorer } from './collaboration-admin-client.js'
 import { createApiServer } from './routes/index.js'
 
 async function startFromCommandLine(): Promise<void> {
@@ -62,6 +62,10 @@ async function startFromCommandLine(): Promise<void> {
     token: config.collaborationInternalToken,
   })
   const server = createApiServer({
+    accessRefresher: createCollaborationAccessRefresher({
+      baseUrl: config.collaborationInternalUrl,
+      token: config.collaborationInternalToken,
+    }),
     authentication,
     database,
     documents,

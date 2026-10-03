@@ -8,7 +8,7 @@ import type { ObjectStorage } from '@weaveoffice/object-storage'
 import type { DocumentShareService } from '@weaveoffice/sharing'
 import type { SpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import type { SpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
-import type { CollaborationDocumentRestorer } from '../collaboration-admin-client.js'
+import type { CollaborationAccessRefresher, CollaborationDocumentRestorer } from '../collaboration-admin-client.js'
 import { createExpressApiServer, type ApiServer } from './api-server.js'
 import { registerAuthRoutes } from './auth-routes.js'
 import { registerDocumentRoutes } from './document-routes.js'
@@ -68,6 +68,7 @@ const apiStatusResponseSchema = {
 } as const
 
 export interface CreateApiServerOptions {
+  accessRefresher?: CollaborationAccessRefresher
   authentication?: AuthenticationService
   database?: ApiDatabaseDependency
   documents?: DocumentService
@@ -159,12 +160,14 @@ export function createApiServer(
     registerAuthRoutes(server, {
       authentication: options.authentication,
       secureCookies: options.secureCookies ?? false,
+      accessRefresher: options.accessRefresher,
     })
 
     if (options.documents) {
       registerDocumentRoutes(server, {
         authentication: options.authentication,
         documents: options.documents,
+        accessRefresher: options.accessRefresher,
       })
 
       if (options.spreadsheetImporter || options.documentImporter) {
