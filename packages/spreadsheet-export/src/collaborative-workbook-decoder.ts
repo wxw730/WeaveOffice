@@ -521,6 +521,16 @@ export function decodeCollaborativeWorkbookUpdateWithFeatures(
     const workbookMeta = readObjectMap<Partial<IWorkbookData>>(
       document.getMap<unknown>(WORKBOOK_META_KEY),
     )
+    if (
+      workbookMeta.dateSystem !== undefined &&
+      workbookMeta.dateSystem !== 'date1900' &&
+      workbookMeta.dateSystem !== 'date1904'
+    ) {
+      throw new CollaborativeWorkbookDecodeError(
+        'COLLABORATIVE_WORKBOOK_CORRUPT',
+        '协作文档的日期系统无效，无法生成 XLSX。',
+      )
+    }
     const styleCatalog = Object.fromEntries(
       Array.from(
         document.getMap<IStyleData>(STYLE_CATALOG_KEY).entries(),
@@ -555,6 +565,7 @@ export function decodeCollaborativeWorkbookUpdateWithFeatures(
         if (
           sheetFeatures.sharedFilter ||
           sheetFeatures.notes?.length ||
+          sheetFeatures.dataValidations?.length ||
           sheetFeatures.images?.length
         ) {
           featureSheets[sheetId] = sheetFeatures
@@ -584,6 +595,9 @@ export function decodeCollaborativeWorkbookUpdateWithFeatures(
             ? workbookMeta.appVersion
             : '0.1.0',
         locale: workbookMeta.locale ?? DEFAULT_LOCALE,
+        ...(workbookMeta.dateSystem !== undefined
+          ? { dateSystem: workbookMeta.dateSystem }
+          : {}),
         styles: { ...(workbookMeta.styles ?? {}), ...styleCatalog },
         sheetOrder,
         sheets,

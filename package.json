@@ -55,6 +55,7 @@
     "verify:dimension-moves": "node --import tsx apps/web/test/verify-dimension-moves.ts",
     "verify:document-model": "tsx apps/web/test/verify-collaborative-document-model.ts",
     "verify:spreadsheet-import": "tsx apps/web/test/verify-spreadsheet-import.ts",
+    "verify:spreadsheet-dates": "node --import tsx apps/web/test/verify-spreadsheet-date-system.ts",
     "verify:document-import": "tsx packages/document-import/test/verify-document-import.ts",
     "verify:document-export": "tsx packages/document-export/test/verify-document-export.ts",
     "verify:files": "node --import tsx packages/files/test/verify-file-service.ts",

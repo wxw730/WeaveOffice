@@ -498,6 +498,10 @@ function listFormulaForExcel(formula: string | undefined): string | undefined {
 function excelDateFormula(formula: string | undefined): Date | undefined {
   if (!formula) return undefined
   const serial = Number(formula)
+  // ExcelJS 4.4 writes date-validation formulas using its 1900 epoch,
+  // regardless of workbookPr.date1904. This Date is a library transport value,
+  // not the displayed date: its inverse conversion must emit the original
+  // workbook-relative serial unchanged for either date system.
   return Number.isFinite(serial)
     ? new Date(EXCEL_EPOCH_1900 + serial * MILLISECONDS_PER_DAY)
     : undefined
@@ -958,6 +962,7 @@ export async function exportWorkbookToXlsxWithFeatures(
   options: SpreadsheetExportOptions = {},
 ): Promise<SpreadsheetExportResult> {
   const target = new ExcelJS.Workbook()
+  target.properties.date1904 = workbook.dateSystem === 'date1904'
   target.creator = 'CebOffice'
   target.created = new Date()
   target.calcProperties.fullCalcOnLoad = true

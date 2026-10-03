@@ -6,6 +6,7 @@ import type {
   BaselineOffset,
   BorderStyleTypes,
   CellValueType,
+  DateSystem,
   HorizontalAlign,
   LocaleType,
   TextDecoration,
@@ -85,6 +86,8 @@ const WRAP = 3 as WrapStrategy
 const TEXT_DOUBLE = 10 as TextDecoration
 const TEXT_SINGLE = 12 as TextDecoration
 const LOCALE_ZH_CN = 'zhCN' as LocaleType
+const DATE_SYSTEM_1900 = 'date1900' as DateSystem
+const DATE_SYSTEM_1904 = 'date1904' as DateSystem
 
 export type SpreadsheetImportErrorCode =
   | 'XLSX_FILE_INVALID'
@@ -857,11 +860,12 @@ function compressCellPositions(positions: readonly CellPosition[]): IRange[] {
   return [...completed, ...open.values()]
 }
 
-function dataValidationFormula(
-  value: unknown,
-  date1904: boolean,
-): string | undefined {
-  if (value instanceof Date) return String(dateToSerial(value, date1904))
+function dataValidationFormula(value: unknown): string | undefined {
+  // ExcelJS 4.4 parses date-validation thresholds with its 1900 epoch even
+  // when workbookPr.date1904 is set. Invert that library conversion, not the
+  // workbook's date system, to recover the exact serial stored in the XLSX.
+  // Univer will interpret this serial using workbook.dateSystem.
+  if (value instanceof Date) return String(dateToSerial(value, false))
   return typeof value === 'string' || typeof value === 'number'
     ? String(value)
     : undefined
@@ -878,7 +882,6 @@ function parseFixedListFormula(value: unknown): string[] | undefined {
 
 function mapWorksheetDataValidations(
   worksheet: Worksheet,
-  date1904: boolean,
 ): { rules: SpreadsheetInterchangeDataValidationRule[]; warnings: string[] } {
   const model = (worksheet as unknown as WorksheetWithDataValidations)
     .dataValidations?.model ?? {}
@@ -907,8 +910,8 @@ function mapWorksheetDataValidations(
     if (!['whole', 'decimal', 'date', 'textLength', 'list'].includes(validation.type)) {
       continue
     }
-    let formula1 = dataValidationFormula(validation.formulae?.[0], date1904)
-    const formula2 = dataValidationFormula(validation.formulae?.[1], date1904)
+    let formula1 = dataValidationFormula(validation.formulae?.[0])
+    const formula2 = dataValidationFormula(validation.formulae?.[1])
     if (validation.type === 'list') {
       const options = parseFixedListFormula(validation.formulae?.[0])
       if (!options) {
@@ -1928,7 +1931,7 @@ export async function importXlsxWorkbook(
     const worksheet = source.worksheets[index]
     if (!worksheet) continue
     const sheetId = `sheet-${randomUUID()}`
-    const dataValidationResult = mapWorksheetDataValidations(worksheet, date1904)
+    const dataValidationResult = mapWorksheetDataValidations(worksheet)
     const imageResult = mapWorksheetImages(
       source,
       worksheet,
@@ -1980,6 +1983,7 @@ export async function importXlsxWorkbook(
       name: normalizeWorkbookTitle(options),
       appVersion: '0.1.0',
       locale: LOCALE_ZH_CN,
+      dateSystem: date1904 ? DATE_SYSTEM_1904 : DATE_SYSTEM_1900,
       styles: {},
       sheetOrder,
       sheets,
