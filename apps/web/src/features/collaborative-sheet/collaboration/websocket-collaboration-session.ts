@@ -1,6 +1,8 @@
 import type { IWorkbookData } from '@univerjs/core'
 import { WebsocketProvider } from 'y-websocket'
 import * as Y from 'yjs'
+import type { CollaborationPersistenceStatus } from '@weaveoffice/shared'
+import { createCollaborationPersistenceController } from '../../../lib/collaboration-persistence-controller'
 
 import {
   DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
@@ -28,6 +30,7 @@ export interface WebsocketCollaborationSession {
   readonly roomName: string
   readonly workbook: LocalCollaborativeWorkbook
   readonly awareness: CollaborationAwareness
+  recoverPersistence(): void
   encodeSnapshot(): Uint8Array
   disconnect(): void
   reconnect(): void
@@ -46,6 +49,7 @@ export interface CreateWebsocketCollaborationSessionOptions {
   onInitialSyncStatus?(status: CollaborationInitialSyncStatus): void
   getCurrentGeneration?(): Promise<number>
   onDocumentReplaced?(): void
+  onPersistenceStatus?(status: CollaborationPersistenceStatus): void
 }
 
 function getDefaultServerUrl(): string {
@@ -166,6 +170,7 @@ export async function createWebsocketCollaborationSession(
       : undefined,
   )
   const awareness = createCollaborationAwareness(provider, options.user)
+  const persistenceController = createCollaborationPersistenceController(provider, options.onPersistenceStatus)
   let replacementReported = false
   let replacementCheck: Promise<void> | null = null
   const reportReplacement = (): void => {
@@ -220,6 +225,7 @@ export async function createWebsocketCollaborationSession(
       roomName,
       workbook,
       awareness,
+      recoverPersistence: persistenceController.recover,
       encodeSnapshot() {
         return Y.encodeStateAsUpdate(workbook.document)
       },
@@ -252,6 +258,7 @@ export async function createWebsocketCollaborationSession(
         }
 
         destroyed = true
+        persistenceController.dispose()
         provider.off('connection-close', handleConnectionClose)
         awareness.destroy()
         provider.destroy()
@@ -259,6 +266,7 @@ export async function createWebsocketCollaborationSession(
       },
     }
   } catch (error) {
+    persistenceController.dispose()
     provider.off('connection-close', handleConnectionClose)
     awareness.destroy()
     provider.destroy()

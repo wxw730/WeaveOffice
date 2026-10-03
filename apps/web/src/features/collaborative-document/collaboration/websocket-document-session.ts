@@ -1,6 +1,8 @@
 import type { IDocumentData } from '@univerjs/core'
 import { WebsocketProvider } from 'y-websocket'
 import * as Y from 'yjs'
+import type { CollaborationPersistenceStatus } from '@weaveoffice/shared'
+import { createCollaborationPersistenceController } from '../../../lib/collaboration-persistence-controller'
 
 import {
   DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
@@ -26,6 +28,7 @@ export interface WebsocketDocumentSession {
   readonly documentId: string
   readonly collaborativeDocument: LocalCollaborativeDocument
   readonly awareness: CollaborationAwareness
+  recoverPersistence(): void
   encodeSnapshot(): Uint8Array
   destroy(): void
 }
@@ -40,6 +43,7 @@ export interface CreateWebsocketDocumentSessionOptions {
   onInitialSyncStatus?(status: CollaborationInitialSyncStatus): void
   getCurrentGeneration?(): Promise<number>
   onDocumentReplaced?(): void
+  onPersistenceStatus?(status: CollaborationPersistenceStatus): void
 }
 
 function getServerUrl(): string {
@@ -128,6 +132,7 @@ export async function createWebsocketDocumentSession(
       : undefined,
   )
   const awareness = createCollaborationAwareness(provider, options.user)
+  const persistenceController = createCollaborationPersistenceController(provider, options.onPersistenceStatus)
   let replacementReported = false
   let replacementCheck: Promise<void> | null = null
   const reportReplacement = (): void => {
@@ -176,12 +181,14 @@ export async function createWebsocketDocumentSession(
       documentId: options.documentId,
       collaborativeDocument,
       awareness,
+      recoverPersistence: persistenceController.recover,
       encodeSnapshot() {
         return Y.encodeStateAsUpdate(collaborativeDocument.document)
       },
       destroy() {
         if (destroyed) return
         destroyed = true
+        persistenceController.dispose()
         provider.off('connection-close', handleConnectionClose)
         awareness.destroy()
         provider.destroy()
@@ -189,6 +196,7 @@ export async function createWebsocketDocumentSession(
       },
     }
   } catch (error) {
+    persistenceController.dispose()
     provider.off('connection-close', handleConnectionClose)
     awareness.destroy()
     provider.destroy()

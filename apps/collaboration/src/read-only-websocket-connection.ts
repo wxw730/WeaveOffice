@@ -6,6 +6,7 @@ import * as encoding from 'lib0/encoding'
 import { WebSocket as WebSocketClass, type RawData, type WebSocket } from 'ws'
 import * as awarenessProtocol from 'y-protocols/awareness'
 import * as syncProtocol from 'y-protocols/sync'
+import { COLLABORATION_PERSISTENCE_MESSAGE_TYPE, type CollaborationPersistenceStatus } from '@weaveoffice/shared'
 
 const MESSAGE_SYNC = 0
 const MESSAGE_AWARENESS = 1
@@ -54,26 +55,33 @@ function closeConnection(document: WSSharedDoc, websocket: WebSocket): void {
   }
 }
 
-function handleReadOnlyMessage(
+function handleMessage(
   document: WSSharedDoc,
   websocket: WebSocket,
   message: RawData,
+  options: GuardedConnectionOptions,
 ): void {
   try {
     const decoder = decoding.createDecoder(toUint8Array(message))
     const messageType = decoding.readVarUint(decoder)
 
+    if (messageType === COLLABORATION_PERSISTENCE_MESSAGE_TYPE) {
+      if (decoding.readVarString(decoder) === 'recover') options.onRecover?.()
+      return
+    }
+
     if (messageType === MESSAGE_SYNC) {
       const syncMessageType = decoding.readVarUint(decoder)
 
-      if (syncMessageType !== syncProtocol.messageYjsSyncStep1) {
-        return
-      }
-
       const encoder = encoding.createEncoder()
       encoding.writeVarUint(encoder, MESSAGE_SYNC)
-      syncProtocol.readSyncStep1(decoder, encoder, document)
-      send(document, websocket, encoding.toUint8Array(encoder))
+      if (syncMessageType === syncProtocol.messageYjsSyncStep1) {
+        syncProtocol.readSyncStep1(decoder, encoder, document)
+        send(document, websocket, encoding.toUint8Array(encoder))
+      } else if (options.canWrite()) {
+        if (syncMessageType === syncProtocol.messageYjsSyncStep2) syncProtocol.readSyncStep2(decoder, document, websocket)
+        else if (syncMessageType === syncProtocol.messageYjsUpdate) syncProtocol.readUpdate(decoder, document, websocket)
+      }
       return
     }
 
@@ -85,19 +93,32 @@ function handleReadOnlyMessage(
       )
     }
   } catch (error) {
-    console.error('Failed to process a read-only WebSocket message.', error)
+    console.error('Failed to process a collaboration WebSocket message.', error instanceof Error ? error.name : 'UnknownError')
   }
 }
 
-export function setupReadOnlyWebSocketConnection(
+interface GuardedConnectionOptions {
+  canWrite(): boolean
+  onRecover?(): void
+}
+
+export function sendPersistenceStatus(document: WSSharedDoc, websocket: WebSocket, status: CollaborationPersistenceStatus): void {
+  const encoder = encoding.createEncoder()
+  encoding.writeVarUint(encoder, COLLABORATION_PERSISTENCE_MESSAGE_TYPE)
+  encoding.writeVarString(encoder, status)
+  send(document, websocket, encoding.toUint8Array(encoder))
+}
+
+export function setupGuardedWebSocketConnection(
   websocket: WebSocket,
   _request: IncomingMessage,
   document: WSSharedDoc,
+  options: GuardedConnectionOptions,
 ): void {
   websocket.binaryType = 'arraybuffer'
   document.conns.set(websocket, new Set())
   websocket.on('message', (message) => {
-    handleReadOnlyMessage(document, websocket, message)
+    handleMessage(document, websocket, message, options)
   })
 
   let pongReceived = true

@@ -61,7 +61,7 @@
     "verify:spreadsheet-performance": "tsx apps/web/test/verify-spreadsheet-initialization-performance.ts",
     "verify:spreadsheet-readonly-copy": "node --import tsx apps/web/test/verify-spreadsheet-readonly-copy.ts",
     "verify:spreadsheet-permission-selection": "node --import tsx apps/web/test/verify-spreadsheet-permission-selection.ts",
-    "verify:persistence": "tsx apps/collaboration/test/verify-persistence.ts && tsx apps/collaboration/test/verify-persistence-resilience.ts",
+    "verify:persistence": "tsx apps/collaboration/test/verify-persistence.ts && tsx apps/collaboration/test/verify-persistence-resilience.ts && tsx apps/collaboration/test/verify-persistence-recovery.ts",
     "verify:worksheet": "tsx apps/web/test/verify-worksheet-adapter.ts",
     "build": "npm run typecheck && npm run typecheck:server && vite build --config apps/web/vite.config.ts",
     "preview": "vite preview --config apps/web/vite.config.ts"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { CollaborationPersistenceStatus } from '@weaveoffice/shared'
 import { ElButton, ElResult } from 'element-plus'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
@@ -37,6 +38,7 @@ const props = defineProps<{
   shareToken?: string
 }>()
 const emit = defineEmits<{
+  (event: 'persistence-status', status: CollaborationPersistenceStatus): void
   (event: 'awareness-change', snapshot: CollaborationAwarenessSnapshot): void
   (event: 'document-title-change', title: string): void
   (event: 'document-type-mismatch', type: 'document'): void
@@ -46,6 +48,7 @@ const emit = defineEmits<{
 }>()
 
 defineExpose({
+  recoverPersistence() { lifecycle?.recoverPersistence() },
   async createVersionSnapshot(): Promise<Uint8Array | null> {
     return (await lifecycle?.createVersionSnapshot()) ?? null
   },
@@ -235,6 +238,7 @@ onMounted(async () => {
       onDocumentReplaced() {
         emit('document-replaced')
       },
+      onPersistenceStatus(status) { emit('persistence-status', status) },
       onPerformanceMilestone(milestone) {
         initializationPerformance.mark(milestone)
       },

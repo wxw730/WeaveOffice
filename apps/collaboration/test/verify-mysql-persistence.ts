@@ -173,6 +173,48 @@ async function verify(): Promise<void> {
       ['1', '2'],
     )
 
+    // No base snapshot yet: all database increments alone must be sufficient.
+    const incrementsOnly = new Y.Doc()
+    Y.applyUpdate(incrementsOnly, (await firstPersistence.load(documentKey))!)
+    assert.equal(incrementsOnly.getMap('mysql').get('first'), 'one')
+    assert.equal(incrementsOnly.getMap('mysql').get('second'), 'two')
+    incrementsOnly.destroy()
+
+    const assertIncrementsRetained = async (): Promise<void> => {
+      const rows = await database.queryRows<{ updates: string; snapshots: string }>(
+        `select (select count(*) from yjs_document_updates where document_id = d.id) as updates,
+          (select count(*) from yjs_document_snapshots where document_id = d.id) as snapshots
+         from documents d where collaboration_key = ?`, [documentKey],
+      )
+      assert.equal(Number(rows[0]?.updates), 2)
+      assert.equal(Number(rows[0]?.snapshots), 0)
+    }
+    const uploadFailure = createMySqlCollaborationPersistence(database, {
+      snapshots: { ...snapshots, async save() { throw new Error('Injected snapshot upload failure') } },
+    })
+    await assert.rejects(uploadFailure.compact(documentKey), /Injected snapshot upload/)
+    await assertIncrementsRetained()
+    await uploadFailure.close()
+
+    // Even after successful S3 upload, a metadata transaction failure must not
+    // delete durable increments or publish a broken snapshot reference.
+    const metadataFailure = createMySqlCollaborationPersistence({
+      ...database,
+      async getConnection() {
+        const connection = await database.getConnection()
+        return {
+          ...connection,
+          async execute(sql, values) {
+            if (sql.includes('insert into yjs_document_snapshots')) throw new Error('Injected snapshot metadata failure')
+            return connection.execute(sql, values)
+          },
+        }
+      },
+    }, { snapshots })
+    await assert.rejects(metadataFailure.compact(documentKey), /Injected snapshot metadata/)
+    await assertIncrementsRetained()
+    await metadataFailure.close()
+
     await firstPersistence.compact(documentKey)
     const compactedUpdate = await concurrentPersistence.load(documentKey)
     assert.ok(compactedUpdate)
@@ -181,6 +223,11 @@ async function verify(): Promise<void> {
     assert.equal(compactedDocument.getMap('mysql').get('first'), 'one')
     assert.equal(compactedDocument.getMap('mysql').get('second'), 'two')
     compactedDocument.destroy()
+    const unreadableBase = createMySqlCollaborationPersistence(database, {
+      snapshots: { ...snapshots, async load() { throw new Error('Injected missing base snapshot') } },
+    })
+    await assert.rejects(unreadableBase.load(documentKey), /Injected missing base snapshot/)
+    await unreadableBase.close()
     await firstPersistence.close()
     await concurrentPersistence.close()
 

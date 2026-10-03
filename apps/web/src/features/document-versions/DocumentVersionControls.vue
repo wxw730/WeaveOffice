@@ -54,6 +54,7 @@ const DocumentVersionViewer = defineAsyncComponent(
 )
 
 const props = defineProps<{
+  disabled?: boolean
   uiMode?: EditorUiMode
   documentId: string
   documentTitle: string
@@ -128,13 +129,15 @@ async function loadVersions(): Promise<void> {
 }
 
 async function openVersions(): Promise<void> {
+  if (props.disabled) return
   drawerVisible.value = true
   await loadVersions()
 }
 
 async function saveCurrentVersion(): Promise<void> {
-  if (!canSave.value || saving.value || previewVisible.value) return
+  if (props.disabled || !canSave.value || saving.value || previewVisible.value) return
   const snapshot = await props.getSnapshot()
+  if (props.disabled) return
   if (!snapshot) {
     ElMessage.warning('文档仍在加载，请稍后再保存。')
     return
@@ -174,7 +177,7 @@ async function preview(version: DocumentVersion): Promise<void> {
 }
 
 async function restore(version: DocumentVersion): Promise<void> {
-  if (!isOwner.value || restoringId.value) return
+  if (props.disabled || !isOwner.value || restoringId.value) return
   try {
     await ElMessageBox.confirm(
       `确定将当前文档切换到 ${formatDate(version.createdAt)} 保存的版本吗？切换前的当前内容不会自动生成版本。`,
@@ -189,6 +192,7 @@ async function restore(version: DocumentVersion): Promise<void> {
     return
   }
 
+  if (props.disabled) return
   restoringId.value = version.id
   try {
     const generation = await restoreDocumentVersion(
@@ -263,12 +267,12 @@ onBeforeUnmount(() =>
       type="primary"
       size="small"
       :loading="saving"
-      :disabled="saving"
+      :disabled="disabled || saving"
       @click="saveCurrentVersion"
     >
       保存
     </el-button>
-    <el-button size="small" @click="openVersions">
+    <el-button size="small" :disabled="disabled" @click="openVersions">
       查看版本
     </el-button>
   </div>
@@ -302,6 +306,7 @@ onBeforeUnmount(() =>
               type="primary"
               plain
               :loading="restoringId === version.id"
+              :disabled="disabled"
               @click="restore(version)"
             >
               切换到此版本

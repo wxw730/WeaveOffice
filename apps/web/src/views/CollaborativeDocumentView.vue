@@ -9,6 +9,8 @@ import 'element-plus/es/components/result/style/css'
 import 'element-plus/es/components/skeleton/style/css'
 
 import RoomIdleExitDialog from '../components/RoomIdleExitDialog.vue'
+import PersistenceSuspensionNotice from '../components/PersistenceSuspensionNotice.vue'
+import { usePersistenceSuspension } from '../lib/use-persistence-suspension'
 import DetailExportAction from '../components/DetailExportAction.vue'
 import { useDetailViewport } from '../lib/use-detail-viewport'
 import '../styles/editor-detail-page.css'
@@ -46,6 +48,7 @@ const roomActive = ref(true)
 const roomIdleDialogVisible = ref(false)
 const roomSessionVersion = ref(0)
 const standaloneDocument = ref<{
+  recoverPersistence(): void
   createVersionSnapshot(): Uint8Array | null
 } | null>(null)
 const awarenessSnapshot = ref<CollaborationAwarenessSnapshot>({
@@ -156,8 +159,11 @@ async function loadDocument(): Promise<void> {
   }
 }
 
+const persistenceSuspension = usePersistenceSuspension(roomIdleTimeout, () => window.location.reload())
+const { status: persistenceStatus, paused: persistencePaused } = persistenceSuspension
+
 async function handleExport(): Promise<void> {
-  if (exporting.value || !access.value) return
+  if (persistencePaused.value || exporting.value || !access.value) return
   exporting.value = true
   errorMessage.close()
 
@@ -167,6 +173,7 @@ async function handleExport(): Promise<void> {
       access.value.document.title,
       shareToken.value,
     )
+    if (persistencePaused.value) return
     const url = URL.createObjectURL(file.blob)
     const link = document.createElement('a')
     link.href = url
@@ -188,6 +195,7 @@ async function handleExport(): Promise<void> {
 watch(
   [documentId, shareToken],
   () => {
+    persistenceSuspension.reset()
     roomIdleDialogVisible.value = false
     roomSessionVersion.value += 1
     roomActive.value = true
@@ -232,6 +240,7 @@ onBeforeUnmount(() => {
           document-type="document"
           :get-snapshot="() => standaloneDocument?.createVersionSnapshot() ?? null"
           :role="access.role"
+          :disabled="persistencePaused"
           :share-token="shareToken"
           :user="{ id: access.user.userId, name: access.user.userName }"
           @restored="reloadRestoredRoom"
@@ -240,13 +249,19 @@ onBeforeUnmount(() => {
           v-if="access"
           :compact="compact"
           :exporting="exporting"
-          :disabled="exporting"
+          :disabled="persistencePaused || exporting"
           format="DOCX"
           @export="handleExport"
         />
       </div>
     </header>
 
+    <PersistenceSuspensionNotice
+      :status="persistenceStatus"
+      :connected="awarenessSnapshot.connectionStatus === 'connected'"
+      @recover="standaloneDocument?.recoverPersistence()"
+      @exit="handleRoomExit"
+    />
     <section v-if="loading" class="document-page__state">
       <el-skeleton :rows="8" animated />
     </section>
@@ -280,6 +295,7 @@ onBeforeUnmount(() => {
       :user="{ id: access.user.userId, name: access.user.userName }"
       @awareness-change="awarenessSnapshot = $event"
       @document-replaced="reloadRestoredRoom"
+      @persistence-status="persistenceSuspension.update"
     />
 
     <RoomIdleExitDialog

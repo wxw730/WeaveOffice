@@ -190,6 +190,7 @@ export interface StandaloneDocumentTestDriver {
 
 export interface StandaloneDocumentSession {
   readonly testDriver: StandaloneDocumentTestDriver
+  setEditingPaused(paused: boolean): Promise<void>
   dispose(): void
 }
 
@@ -229,6 +230,7 @@ export async function createStandaloneDocument(
     },
   })
   let univerAPI: FUniver | null = null
+  let editingPaused = false
   let adapter: ReturnType<typeof createUniverYjsDocumentAdapter> | null = null
   let awarenessAdapter: UniverDocumentAwarenessAdapter | null = null
   let undoManager: Y.UndoManager | null = null
@@ -671,15 +673,22 @@ export async function createStandaloneDocument(
       return true
     },
     redo() {
-      if (!options.readOnly) undoManager?.redo()
+      if (!options.readOnly && !editingPaused) undoManager?.redo()
     },
     undo() {
-      if (!options.readOnly) undoManager?.undo()
+      if (!options.readOnly && !editingPaused) undoManager?.undo()
     },
   }
 
   return {
     testDriver,
+    async setEditingPaused(paused) {
+      if (disposed || !univerAPI) return
+      editingPaused = paused
+      const editable = !options.readOnly && !paused
+      await univerAPI.getDocument(documentData.id)?.getPermission().setEditable(editable)
+      drawingManagerService?.setDrawingEditable(editable)
+    },
     dispose() {
       if (disposed) return
       disposed = true

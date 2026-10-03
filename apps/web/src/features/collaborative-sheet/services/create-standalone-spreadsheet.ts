@@ -193,6 +193,7 @@ import { detectEditorUiMode, type EditorUiMode } from '../../../lib/editor-ui-mo
 
 export interface StandaloneSpreadsheetSession {
   readonly testDriver: StandaloneSpreadsheetTestDriver
+  setEditingPaused(paused: boolean): void
   commitPendingEdits(): Promise<void>
   dispose(): void
 }
@@ -543,6 +544,7 @@ export async function createStandaloneSpreadsheet(
   })
 
   let univerAPI: FUniver | null = null
+  let editingPaused = false
   let adapter: UniverYjsAdapter | null = null
   let conditionalFormattingAdapter: UniverYjsConditionalFormattingAdapter | null =
     null
@@ -904,6 +906,7 @@ export async function createStandaloneSpreadsheet(
       )
       undoRedoAdapter = createUniverYjsUndoRedoAdapter({
         collaborativeUndoManager,
+        canUndoRedo: () => !options.readOnly && !editingPaused,
         shouldUseNativeUndoRedo: () =>
           filterAdapter?.isSharedModeEnabled() === false,
         univerAPI,
@@ -972,8 +975,8 @@ export async function createStandaloneSpreadsheet(
   }
 
   const testDriver: StandaloneSpreadsheetTestDriver = {
-    undoShared() { if (!options.readOnly) collaborativeUndoManager?.undo() },
-    redoShared() { if (!options.readOnly) collaborativeUndoManager?.redo() },
+    undoShared() { if (!options.readOnly && !editingPaused) collaborativeUndoManager?.undo() },
+    redoShared() { if (!options.readOnly && !editingPaused) collaborativeUndoManager?.redo() },
     stopUndoCapturing() { collaborativeUndoManager?.stopCapturing() },
     moveRows(sheetId, index, count, target) {
       const sheet = getSheet(sheetId)
@@ -1656,6 +1659,13 @@ export async function createStandaloneSpreadsheet(
 
   return {
     testDriver,
+    setEditingPaused(paused) {
+      editingPaused = paused
+      const editable = !options.readOnly && !paused
+      getWorkbook().setEditable(editable)
+      univer.__getInjector().get(IDrawingManagerService).setDrawingEditable(editable)
+      sheetDrawingService?.setDrawingEditable(editable)
+    },
     async commitPendingEdits() {
       const workbook = getWorkbook()
       if (workbook.isCellEditing()) {

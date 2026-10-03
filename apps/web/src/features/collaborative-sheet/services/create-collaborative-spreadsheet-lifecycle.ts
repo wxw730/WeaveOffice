@@ -1,4 +1,5 @@
 import type { IWorkbookData } from '@univerjs/core'
+import type { CollaborationPersistenceStatus } from '@weaveoffice/shared'
 import type { EditorUiMode } from '../../../lib/editor-ui-mode'
 
 import type {
@@ -41,6 +42,7 @@ export interface CreateCollaborativeSpreadsheetLifecycleOptions {
   ): void
   getCurrentGeneration?(): Promise<number>
   onDocumentReplaced?(): void
+  onPersistenceStatus?(status: CollaborationPersistenceStatus): void
   canManagePermissions?: boolean
   readOnly?: boolean
   shareToken?: string
@@ -61,6 +63,7 @@ export interface CollaborativeSpreadsheetLifecycle {
   readonly documentId: string
   readonly testDriver: CollaborativeSpreadsheetTestDriver
   createVersionSnapshot(): Promise<Uint8Array>
+  recoverPersistence(): void
   dispose(): void
 }
 
@@ -78,6 +81,7 @@ export async function createCollaborativeSpreadsheetLifecycle(
   let spreadsheetSession: StandaloneSpreadsheetSession | null = null
   let unsubscribeAwareness: (() => void) | null = null
   let finalized = false
+  let editingPaused = false
 
   const disposeCreatedResources = (): void => {
     const currentSpreadsheetSession = spreadsheetSession
@@ -109,6 +113,12 @@ export async function createCollaborativeSpreadsheetLifecycle(
         initialWorkbookData: options.initialWorkbookData,
         onInitialSyncStatus: options.onInitializationStatus,
         onDocumentReplaced: options.onDocumentReplaced,
+        onPersistenceStatus(status) {
+          if (finalized) return
+          editingPaused = status !== 'healthy'
+          spreadsheetSession?.setEditingPaused(editingPaused)
+          options.onPersistenceStatus?.(status)
+        },
         signal: options.signal,
         shareToken: options.shareToken,
         user: options.user,
@@ -143,6 +153,7 @@ export async function createCollaborativeSpreadsheetLifecycle(
     )
     options.signal?.throwIfAborted()
     options.onPerformanceMilestone?.('editor-ready')
+    if (editingPaused) spreadsheetSession.setEditingPaused(true)
 
     const activeCollaborationSession = collaborationSession
     const testDriver: CollaborativeSpreadsheetTestDriver = {
@@ -161,6 +172,7 @@ export async function createCollaborativeSpreadsheetLifecycle(
     return {
       documentId: options.documentId,
       testDriver,
+      recoverPersistence() { activeCollaborationSession.recoverPersistence() },
       async createVersionSnapshot() {
         await spreadsheetSession?.commitPendingEdits()
         return activeCollaborationSession.encodeSnapshot()

@@ -57,6 +57,7 @@ function createFakeCollaborationSession(
       },
     },
     disconnect() {},
+    recoverPersistence() { events.push('recover-persistence') },
     reconnect() {},
     waitForSync() {
       return Promise.resolve()
@@ -162,6 +163,7 @@ function createFakeSpreadsheetSession(events: string[]): StandaloneSpreadsheetSe
     async commitPendingEdits() {
       events.push('commit-pending-edits')
     },
+    setEditingPaused(paused) { events.push(`editing-paused:${paused}`) },
     dispose() {
       if (!disposed) {
         disposed = true
@@ -392,6 +394,33 @@ await verifyPerformanceMilestones()
 await verifyFailedSpreadsheetInitialization()
 await verifyAbortDuringCollaborationInitialization()
 await verifyAbortDuringSpreadsheetInitialization()
+
+// A paused newcomer must initialize read-only without replacing its Y.Doc;
+// notifications from a disposed session must never affect the next editor.
+const suspensionEvents: string[] = []
+let notifyStatus: NonNullable<import('../src/features/collaborative-sheet/collaboration').CreateWebsocketCollaborationSessionOptions['onPersistenceStatus']> = () => undefined
+const pausedLifecycle = await createCollaborativeSpreadsheetLifecycle({
+  ...createOptions({
+    async createCollaborationSession(options) {
+      notifyStatus = options.onPersistenceStatus!
+      notifyStatus('paused')
+      return createFakeCollaborationSession(suspensionEvents)
+    },
+    async createSpreadsheetSession() { return createFakeSpreadsheetSession(suspensionEvents) },
+  }, suspensionEvents),
+  onPersistenceStatus(status) { suspensionEvents.push(`persistence:${status}`) },
+})
+assert.ok(suspensionEvents.includes('editing-paused:true'))
+assert.ok(!suspensionEvents.includes('destroy-collaboration'))
+pausedLifecycle.recoverPersistence()
+assert.ok(suspensionEvents.includes('recover-persistence'))
+notifyStatus('recovering')
+notifyStatus('healthy')
+assert.ok(suspensionEvents.includes('editing-paused:false'))
+pausedLifecycle.dispose()
+const eventsAfterDisposal = [...suspensionEvents]
+notifyStatus('paused')
+assert.deepEqual(suspensionEvents, eventsAfterDisposal)
 
 console.log(
   'Collaborative lifecycle verification passed: success, failure cleanup, idempotent disposal, and initialization abort races.',

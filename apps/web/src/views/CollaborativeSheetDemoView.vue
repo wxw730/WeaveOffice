@@ -8,6 +8,8 @@ import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/message/style/css'
 
 import RoomIdleExitDialog from '../components/RoomIdleExitDialog.vue'
+import PersistenceSuspensionNotice from '../components/PersistenceSuspensionNotice.vue'
+import { usePersistenceSuspension } from '../lib/use-persistence-suspension'
 import DetailExportAction from '../components/DetailExportAction.vue'
 import { useDetailViewport } from '../lib/use-detail-viewport'
 import '../styles/editor-detail-page.css'
@@ -41,6 +43,7 @@ const errorMessage = useErrorMessage()
 const readOnly = ref(false)
 const documentRole = ref<DocumentMemberRole>('viewer')
 const spreadsheet = ref<{
+  recoverPersistence(): void
   createVersionSnapshot(): Promise<Uint8Array | null>
 } | null>(null)
 const roomActive = ref(true)
@@ -101,7 +104,11 @@ const reloadRestoredRoom = (): void => {
   roomIdleTimeout.restart()
 }
 
+const persistenceSuspension = usePersistenceSuspension(roomIdleTimeout, () => window.location.reload())
+const { status: persistenceStatus, paused: persistencePaused } = persistenceSuspension
+
 watch(documentId, () => {
+  persistenceSuspension.reset()
   documentTitle.value = ''
   errorMessage.close()
   readOnly.value = false
@@ -121,7 +128,7 @@ const handleDocumentTypeMismatch = async (): Promise<void> => {
 }
 
 const handleExport = async (): Promise<void> => {
-  if (exporting.value || !documentId.value || !documentTitle.value) return
+  if (persistencePaused.value || exporting.value || !documentId.value || !documentTitle.value) return
 
   exporting.value = true
   errorMessage.close()
@@ -132,6 +139,7 @@ const handleExport = async (): Promise<void> => {
       documentTitle.value,
       shareToken.value,
     )
+    if (persistencePaused.value) return
     const url = URL.createObjectURL(file.blob)
     const link = document.createElement('a')
     link.href = url
@@ -190,6 +198,7 @@ const handleExport = async (): Promise<void> => {
           document-type="spreadsheet"
           :get-snapshot="() => spreadsheet?.createVersionSnapshot() ?? null"
           :role="documentRole"
+          :disabled="persistencePaused"
           :share-token="shareToken"
           :user="currentUser ? { id: currentUser.userId, name: currentUser.userName } : undefined"
           @restored="reloadRestoredRoom"
@@ -197,7 +206,7 @@ const handleExport = async (): Promise<void> => {
         <DetailExportAction
           :compact="compact"
           :exporting="exporting"
-          :disabled="exporting || !documentTitle"
+          :disabled="persistencePaused || exporting || !documentTitle"
           format="XLSX"
           @export="handleExport"
         />
@@ -212,6 +221,12 @@ const handleExport = async (): Promise<void> => {
       :snapshot="awarenessSnapshot"
     />
 
+    <PersistenceSuspensionNotice
+      :status="persistenceStatus"
+      :connected="awarenessSnapshot.connectionStatus === 'connected'"
+      @recover="spreadsheet?.recoverPersistence()"
+      @exit="handleRoomExit"
+    />
     <StandaloneSpreadsheet
       v-if="roomActive"
       ref="spreadsheet"
@@ -226,6 +241,7 @@ const handleExport = async (): Promise<void> => {
       @read-only-change="readOnly = $event"
       @role-change="documentRole = $event"
       @document-replaced="reloadRestoredRoom"
+      @persistence-status="persistenceSuspension.update"
     />
 
     <RoomIdleExitDialog

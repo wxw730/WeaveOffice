@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { CollaborationPersistenceStatus } from '@weaveoffice/shared'
 import { ElButton, ElResult } from 'element-plus'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
@@ -34,11 +35,13 @@ const props = defineProps<{
   user?: CollaborationUserIdentity
 }>()
 const emit = defineEmits<{
+  (event: 'persistence-status', status: CollaborationPersistenceStatus): void
   (event: 'awareness-change', snapshot: CollaborationAwarenessSnapshot): void
   (event: 'document-replaced'): void
 }>()
 
 defineExpose({
+  recoverPersistence() { documentSession?.recoverPersistence() },
   createVersionSnapshot(): Uint8Array | null {
     return documentSession?.encodeSnapshot() ?? null
   },
@@ -48,6 +51,7 @@ const container = ref<HTMLDivElement | null>(null)
 const errorPresentation = ref<ErrorPresentation | null>(null)
 const syncStatus = ref<CollaborationInitialSyncStatus>('connecting')
 const initialized = ref(false)
+const editingPaused = ref(false)
 const loadingTitle = computed(() =>
   syncStatus.value === 'syncing'
     ? '正在同步在线文档…'
@@ -86,7 +90,7 @@ function reloadPage(): void {
 }
 
 function handleKeyboardShortcut(event: KeyboardEvent): void {
-  if (props.readOnly || !(event.ctrlKey || event.metaKey)) return
+  if (props.readOnly || editingPaused.value || !(event.ctrlKey || event.metaKey)) return
 
   const key = event.key.toLowerCase()
   const isUndo = key === 'z' && !event.shiftKey
@@ -126,6 +130,12 @@ onMounted(async () => {
       onDocumentReplaced() {
         emit('document-replaced')
       },
+      onPersistenceStatus(status) {
+        if (disposed) return
+        editingPaused.value = status !== 'healthy'
+        void editorSession?.setEditingPaused(editingPaused.value)
+        emit('persistence-status', status)
+      },
     })
     initializationController.signal.throwIfAborted()
     unsubscribeAwareness = documentSession.awareness.subscribe((snapshot) => {
@@ -145,6 +155,7 @@ onMounted(async () => {
       uiMode: props.uiMode,
       signal: initializationController.signal,
     })
+    if (editingPaused.value) await editorSession.setEditingPaused(true)
     if (import.meta.env.VITE_ENABLE_E2E_DRIVER === 'true') {
       window.__COLLABORATIVE_DOCUMENT_E2E__ = editorSession.testDriver
     }

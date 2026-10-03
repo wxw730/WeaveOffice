@@ -5,8 +5,6 @@ import { pathToFileURL } from 'node:url'
 import {
   docs,
   getYDoc,
-  setupWSConnection,
-  type WSSharedDoc,
 } from '@y/websocket-server/utils'
 import { WebSocketServer, type WebSocket } from 'ws'
 import * as Y from 'yjs'
@@ -47,7 +45,7 @@ import {
   prepareCollaborationDataDirectory,
   readCollaborationInternalToken,
 } from './config.js'
-import { setupReadOnlyWebSocketConnection } from './read-only-websocket-connection.js'
+import { setupGuardedWebSocketConnection, sendPersistenceStatus } from './read-only-websocket-connection.js'
 import { createSessionDocumentAuthorizer } from './session-document-authorizer.js'
 
 const DEFAULT_HOST = '0.0.0.0'
@@ -209,6 +207,7 @@ export function createCollaborationServer(
     options.idleRoomTimeoutMs ?? DEFAULT_IDLE_ROOM_TIMEOUT_MS
   const idleRoomTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const restoringRooms = new Set<string>()
+  const releasingRooms = new Map<string, Promise<void>>()
   const compactionThreshold =
     options.compactAfterUpdates ?? DEFAULT_COLLABORATION_COMPACTION_THRESHOLD
   const websocketCompression =
@@ -236,6 +235,11 @@ export function createCollaborationServer(
   const roomPersistence = options.persistence
     ? createCollaborationRoomPersistence(options.persistence, {
         compactAfterUpdates: compactionThreshold,
+        onStatusChange(roomName, document, status) {
+          if (docs.get(roomName) !== document) return
+          for (const websocket of document.conns.keys()) sendPersistenceStatus(document, websocket, status)
+          if (status === 'paused' && document.conns.size === 0) scheduleIdleRoomCleanup(roomName)
+        },
       })
     : null
   let closing = false
@@ -326,7 +330,10 @@ export function createCollaborationServer(
 
     if (request.method === 'GET' && request.url === '/ready') {
       const persistence = getPersistenceHealth()
-      const ready = !closing && persistence.status !== 'degraded'
+      // A room fault must not remove this sole replica from K8s routing and
+      // prevent manual recovery or other healthy rooms from being accessed.
+      // Persistence diagnostics remain visible in /health and this response.
+      const ready = !closing
 
       writeJson(response, ready ? 200 : 503, {
         status: ready ? 'ready' : 'not_ready',
@@ -367,6 +374,11 @@ export function createCollaborationServer(
           return
         }
 
+        if (roomPersistence.getStatus(roomName) !== 'healthy') {
+          writeJson(response, 409, { error: 'Recover persistence before restoring a version' })
+          return
+        }
+
         restoringRooms.add(roomName)
         try {
           const snapshot = await readBinaryBody(
@@ -386,6 +398,11 @@ export function createCollaborationServer(
           }
 
           clearIdleRoomTimer(roomName)
+          await releasingRooms.get(roomName)
+          if (roomPersistence.getStatus(roomName) !== 'healthy') {
+            writeJson(response, 409, { error: 'Recover persistence before restoring a version' })
+            return
+          }
           const document = docs.get(roomName)
           if (document) {
             for (const websocket of document.conns.keys()) {
@@ -418,6 +435,7 @@ export function createCollaborationServer(
           })
         } finally {
           restoringRooms.delete(roomName)
+          if (docs.get(roomName)?.conns.size === 0) scheduleIdleRoomCleanup(roomName)
         }
       })()
       return
@@ -449,18 +467,16 @@ export function createCollaborationServer(
   }
 
   const scheduleIdleRoomCleanup = (roomName: string): void => {
-    if (closing) {
+    if (closing || restoringRooms.has(roomName)) {
       return
     }
 
     clearIdleRoomTimer(roomName)
 
-    const timer = setTimeout(() => {
-      idleRoomTimers.delete(roomName)
+    const releaseEmptyRoom = (): void => {
       const document = docs.get(roomName)
-
-      if (document && document.conns.size === 0) {
-        void (async () => {
+      if (document && document.conns.size === 0 && !releasingRooms.has(roomName)) {
+        const release = Promise.resolve().then(async () => {
           const canRelease = roomPersistence
             ? await roomPersistence.release(roomName, document)
             : true
@@ -473,11 +489,22 @@ export function createCollaborationServer(
             document.destroy()
             docs.delete(roomName)
           }
-        })().catch((error: unknown) => {
+        }).catch((error: unknown) => {
           console.error(`Failed to persist idle room ${roomName}.`, error)
           scheduleIdleRoomCleanup(roomName)
+        }).finally(() => {
+          if (releasingRooms.get(roomName) === release) releasingRooms.delete(roomName)
         })
+        releasingRooms.set(roomName, release)
       }
+    }
+    if (roomPersistence && roomPersistence.getStatus(roomName) !== 'healthy') {
+      releaseEmptyRoom()
+      return
+    }
+    const timer = setTimeout(() => {
+      idleRoomTimers.delete(roomName)
+      releaseEmptyRoom()
     }, idleRoomTimeoutMs)
 
     timer.unref()
@@ -493,15 +520,31 @@ export function createCollaborationServer(
     clearIdleRoomTimer(roomName)
     const document = getYDoc(roomName, true)
 
-    if (canWrite) {
-      setupWSConnection(websocket, request, { docName: roomName, gc: true })
-    } else {
-      setupReadOnlyWebSocketConnection(
-        websocket,
-        request,
-        document as WSSharedDoc,
-      )
-    }
+    let recoveryRequestedAt = 0
+    sendPersistenceStatus(document, websocket, roomPersistence?.getStatus(roomName) ?? 'healthy')
+    setupGuardedWebSocketConnection(websocket, request, document, {
+      canWrite: () => canWrite && !restoringRooms.has(roomName) &&
+        (roomPersistence?.getStatus(roomName) ?? 'healthy') === 'healthy',
+      onRecover() {
+        if (!roomPersistence || closing || restoringRooms.has(roomName) || Date.now() - recoveryRequestedAt < 1000) return
+        recoveryRequestedAt = Date.now()
+        void (async () => {
+          const context = parseConnectionContext(request)
+          if (!context) return
+          const authorization = options.authorize ? await options.authorize(context) : true
+          if (!authorization || !document.conns.has(websocket) || docs.get(roomName) !== document || restoringRooms.has(roomName)) return
+          if (typeof authorization === 'object' && context.requestedGeneration !== undefined &&
+            authorization.collaborationGeneration !== context.requestedGeneration) return
+          await roomPersistence.recover(roomName, document)
+        })().catch(() => {
+          // Keep the room suspended; never disconnect users on a failed retry.
+        }).finally(() => {
+          if (document.conns.has(websocket) && docs.get(roomName) === document) {
+            sendPersistenceStatus(document, websocket, roomPersistence.getStatus(roomName))
+          }
+        })
+      },
+    })
 
     const compressionEnabled = websocket.extensions
       .split(',')
@@ -532,6 +575,7 @@ export function createCollaborationServer(
   }
 
   const preparePersistedRoom = async (roomName: string): Promise<void> => {
+    await releasingRooms.get(roomName)
     if (!roomPersistence) {
       return
     }
@@ -592,6 +636,10 @@ export function createCollaborationServer(
 
       clearIdleRoomTimer(context.roomName)
       await preparePersistedRoom(context.roomName)
+      if (closing || restoringRooms.has(context.roomName)) {
+        rejectUpgrade(socket, 503, 'Room Temporarily Unavailable')
+        return
+      }
 
       websocketServer.handleUpgrade(request, socket, head, (websocket) => {
         acceptConnection(websocket, request, context.roomName, canWrite)
@@ -645,6 +693,7 @@ export function createCollaborationServer(
           clearTimeout(timer)
         }
         idleRoomTimers.clear()
+        await Promise.all(releasingRooms.values())
 
         for (const websocket of websocketServer.clients) {
           websocket.terminate()
