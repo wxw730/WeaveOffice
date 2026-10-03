@@ -69,6 +69,17 @@ function sendExportError(
   error: SpreadsheetExportError | CollaborativeWorkbookDecodeError,
 ) {
   if (
+    error instanceof CollaborativeWorkbookDecodeError &&
+    error.code === 'COLLABORATIVE_WORKBOOK_VIEW_ACCESS_DENIED'
+  ) {
+    return reply.code(403).send({
+      error: {
+        code: 'XLSX_EXPORT_VIEW_ACCESS_DENIED',
+        message: error.message,
+      },
+    })
+  }
+  if (
     error instanceof SpreadsheetExportError &&
     (error.code === 'XLSX_EXPORT_CONTENT_EMPTY' ||
       error.code === 'XLSX_EXPORT_IMAGE_UNSUPPORTED')
@@ -217,22 +228,28 @@ export function registerExportRoutes(
       try {
         const result = await spreadsheetExporter.exportXlsx(
           request.params.collaborationKey,
-          files
-            ? {
-                async resolveImage(source) {
-                  const reference = parseDocumentFileSource(source)
-                  if (!reference) return undefined
-                  const image = await files.download(
-                    reference.fileId,
-                    access.document.id,
-                  )
-                  return {
-                    bytes: image.body,
-                    contentType: image.file.contentType,
+          {
+            readAccess: {
+              currentUserId: access.user.userId,
+              isOwner: access.role === 'owner',
+            },
+            ...(files
+              ? {
+                  async resolveImage(source) {
+                    const reference = parseDocumentFileSource(source)
+                    if (!reference) return undefined
+                    const image = await files.download(
+                      reference.fileId,
+                      access.document.id,
+                    )
+                    return {
+                      bytes: image.body,
+                      contentType: image.file.contentType,
+                    }
                   }
-                },
-              }
-            : undefined,
+                }
+              : {}),
+          },
         )
         const response = reply
           .header('cache-control', 'no-store')

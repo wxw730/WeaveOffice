@@ -383,6 +383,10 @@ async function verify(): Promise<void> {
   const spreadsheetExporter: SpreadsheetExporter = {
     async exportXlsx(collaborationKey, options) {
       assert.equal(collaborationKey, 'demo')
+      assert.deepEqual(options?.readAccess, {
+        currentUserId: user.userId,
+        isOwner: false,
+      })
       const resolved = await options?.resolveImage?.(
         `weaveoffice-file://${storedFile.id}/image.png`,
       )

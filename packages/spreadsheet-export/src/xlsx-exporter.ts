@@ -34,7 +34,10 @@ import type {
   SpreadsheetInterchangeSheetFeatures,
   SpreadsheetInterchangeSharedFilter,
 } from '@weaveoffice/shared'
-import { decodeCollaborativeWorkbookUpdateWithFeatures } from './collaborative-workbook-decoder.js'
+import {
+  decodeCollaborativeWorkbookUpdateWithFeatures,
+  type CollaborativeWorkbookReadAccess,
+} from './collaborative-workbook-decoder.js'
 
 const INVALID_SHEET_NAME_CHARACTERS = /[\\/*?:[\]]/gu
 const MAX_SHEET_NAME_LENGTH = 31
@@ -89,6 +92,8 @@ export interface ResolvedSpreadsheetImage {
 }
 
 export interface SpreadsheetExportOptions {
+  /** Required for user-facing exports; omitted only by trusted conversions. */
+  readAccess?: CollaborativeWorkbookReadAccess
   resolveImage?(
     source: string,
   ): Promise<ResolvedSpreadsheetImage | undefined>
@@ -1048,7 +1053,10 @@ export function createSpreadsheetExporter(
         )
       }
 
-      const decoded = decodeCollaborativeWorkbookUpdateWithFeatures(update)
+      const decoded = decodeCollaborativeWorkbookUpdateWithFeatures(
+        update,
+        options?.readAccess,
+      )
       return exportWorkbookToXlsxWithFeatures(
         decoded.workbook,
         decoded.features,

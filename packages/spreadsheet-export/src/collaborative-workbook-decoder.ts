@@ -13,8 +13,10 @@ import * as Y from 'yjs'
 
 import {
   CURRENT_COLLABORATION_SCHEMA_VERSION,
+  isCollaborativeSpreadsheetPermissionRule,
   readSpreadsheetDimensionOrder,
   readSpreadsheetSheetHidden,
+  resolveSpreadsheetProtectedRangeReadAccess,
   type CollaborativeSpreadsheetFilterColumn,
   type CollaborativeSpreadsheetFilterRange,
   type CollaborativeSpreadsheetDataValidationRule,
@@ -42,6 +44,7 @@ const SHEET_SHARED_FILTER_KEY = 'sharedFilter'
 const SHEET_NOTES_KEY = 'notes'
 const SHEET_DRAWINGS_KEY = 'drawings'
 const SHEET_DATA_VALIDATIONS_KEY = 'dataValidations'
+const SHEET_PERMISSION_RULES_KEY = 'permissionRules'
 const SHARED_FILTER_CRITERIA_KEY = 'criteria'
 const SHARED_FILTER_RANGE_KEY = 'range'
 
@@ -67,6 +70,7 @@ interface CollaborativeFreezeData {
 export type CollaborativeWorkbookDecodeErrorCode =
   | 'COLLABORATIVE_WORKBOOK_CORRUPT'
   | 'COLLABORATIVE_WORKBOOK_SCHEMA_UNSUPPORTED'
+  | 'COLLABORATIVE_WORKBOOK_VIEW_ACCESS_DENIED'
 
 export class CollaborativeWorkbookDecodeError extends Error {
   readonly code: CollaborativeWorkbookDecodeErrorCode
@@ -81,6 +85,12 @@ export class CollaborativeWorkbookDecodeError extends Error {
 export interface DecodedCollaborativeWorkbook {
   workbook: IWorkbookData
   features: SpreadsheetInterchangeFeatures
+}
+
+/** Must come from server-side document authorization, never client input. */
+export interface CollaborativeWorkbookReadAccess {
+  currentUserId: string
+  isOwner: boolean
 }
 
 function cloneValue<T>(value: T): T {
@@ -141,6 +151,64 @@ function toIndexRange(
     startColumn > endColumn
     ? undefined
     : { startRow, endRow, startColumn, endColumn }
+}
+
+function assertWorksheetReadAccess(
+  root: Y.Map<unknown>,
+  schemaVersion: number,
+  access: CollaborativeWorkbookReadAccess,
+): void {
+  // Protection was introduced in v9; older sheets may legitimately lack a map.
+  if (schemaVersion < 9 && root.get(SHEET_PERMISSION_RULES_KEY) === undefined) {
+    return
+  }
+  const rules = getMap<unknown>(root, SHEET_PERMISSION_RULES_KEY)
+  let rowIndexes: ReadonlyMap<string, number> | undefined
+  let columnIndexes: ReadonlyMap<string, number> | undefined
+
+  for (const storedRule of rules.values()) {
+    const rule = storedRule instanceof Y.Map
+      ? Object.fromEntries(storedRule.entries())
+      : undefined
+    if (!isCollaborativeSpreadsheetPermissionRule(rule)) {
+      // Do not silently skip an unreadable protection rule and export its data.
+      throw new CollaborativeWorkbookDecodeError(
+        'COLLABORATIVE_WORKBOOK_CORRUPT',
+        '工作表查看权限数据不完整，无法安全导出。',
+      )
+    }
+    const { canView } = resolveSpreadsheetProtectedRangeReadAccess({
+      allowCopy: false,
+      canManage: access.isOwner,
+      currentUserId: access.currentUserId,
+      editSubjects: rule.editSubjects,
+      viewMode: rule.viewMode,
+      viewSubjects: rule.viewSubjects,
+    })
+    if (canView) continue
+
+    if (rule.unitType === 'range') {
+      rowIndexes ??= new Map(
+        readSpreadsheetDimensionOrder(root, 'row').map((id, index) => [id, index]),
+      )
+      columnIndexes ??= new Map(
+        readSpreadsheetDimensionOrder(root, 'column').map((id, index) => [id, index]),
+      )
+      // Match native rendering: ranges whose stable boundaries no longer exist
+      // (for example, deleted rows) do not protect any exported cell.
+      const currentRowIndexes = rowIndexes
+      const currentColumnIndexes = columnIndexes
+      if (!rule.ranges.some((range) =>
+        toIndexRange(range, currentRowIndexes, currentColumnIndexes),
+      )) {
+        continue
+      }
+    }
+    throw new CollaborativeWorkbookDecodeError(
+      'COLLABORATIVE_WORKBOOK_VIEW_ACCESS_DENIED',
+      '当前表格包含你无权查看的工作表或单元格，无法导出。',
+    )
+  }
 }
 
 function toFreeze(
@@ -430,6 +498,7 @@ function decodeWorksheetFeatures(
 
 export function decodeCollaborativeWorkbookUpdateWithFeatures(
   update: Uint8Array,
+  readAccess?: CollaborativeWorkbookReadAccess,
 ): DecodedCollaborativeWorkbook {
   const document = new Y.Doc()
 
@@ -468,6 +537,15 @@ export function decodeCollaborativeWorkbookUpdateWithFeatures(
     ]
     const sheets: IWorkbookData['sheets'] = {}
     const featureSheets: SpreadsheetInterchangeFeatures['sheets'] = {}
+
+    // Check every sheet, including hidden and fallback-order sheets, before
+    // decoding content or resolving images. Export uses this same Y.Doc/load.
+    if (readAccess) {
+      for (const sheetId of sheetOrder) {
+        const root = sheetRoots.get(sheetId)
+        if (root) assertWorksheetReadAccess(root, schemaVersion, readAccess)
+      }
+    }
 
     for (const sheetId of sheetOrder) {
       const root = sheetRoots.get(sheetId)

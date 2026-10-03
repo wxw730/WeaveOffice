@@ -23,6 +23,10 @@ const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
     title: '无法打开文档',
     message: '文档已被删除、移入回收站，或你没有访问权限。',
   },
+  XLSX_EXPORT_VIEW_ACCESS_DENIED: {
+    title: '无法导出表格',
+    message: '当前表格包含你无权查看的工作表或单元格，无法导出。',
+  },
   DOCUMENT_DELETE_DENIED: {
     title: '永久删除失败',
     message: '只有文档所有者可以永久删除回收站中的文档。',

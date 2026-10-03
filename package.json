@@ -36,7 +36,7 @@
     "verify:collaboration": "tsx apps/collaboration/test/verify-collaboration.ts",
     "verify:collaboration-metrics": "tsx packages/collaboration-core/test/verify-collaboration-document-metrics.ts",
     "verify:snapshot-migration": "node --import tsx packages/collaboration-core/test/verify-collaboration-snapshot-migration.ts",
-    "verify:api": "tsx apps/api/test/verify-api.ts",
+    "verify:api": "tsx apps/api/test/verify-api.ts && tsx apps/api/test/verify-xlsx-export-permissions.ts",
     "verify:authentication": "node --env-file=.env --import tsx apps/collaboration/test/verify-authentication.ts",
     "verify:database": "node --env-file=.env --import tsx apps/api/test/verify-database.ts",
     "verify:documents": "node --env-file=.env --import tsx apps/api/test/verify-documents.ts",

@@ -2,6 +2,11 @@ import assert from 'node:assert/strict'
 
 import type { ICollaborator, UnitRole } from '@univerjs/protocol'
 import type { CollaborativeSpreadsheetPermissionRule } from '@weaveoffice/shared'
+import {
+  ApiError,
+  getApiErrorPresentation,
+  toErrorPresentation,
+} from '../src/lib/api-client.js'
 
 import { resolveSpreadsheetProtectedRangeReadAccess } from '../src/features/collaborative-sheet/adapters/spreadsheet-permission-access.js'
 import {
@@ -126,6 +131,22 @@ assert.deepEqual(
     viewSubjects: permissionRule.viewSubjects,
   }),
   { canCopy: false, canView: true },
+)
+
+const exportDeniedPresentation = {
+  title: '无法导出表格',
+  message: '当前表格包含你无权查看的工作表或单元格，无法导出。',
+}
+assert.deepEqual(
+  getApiErrorPresentation('XLSX_EXPORT_VIEW_ACCESS_DENIED', 403),
+  exportDeniedPresentation,
+)
+assert.deepEqual(
+  toErrorPresentation(
+    new ApiError(403, 'XLSX_EXPORT_VIEW_ACCESS_DENIED', 'internal details'),
+    { title: '导出失败', message: '生成文件失败。' },
+  ),
+  exportDeniedPresentation,
 )
 
 console.log(
