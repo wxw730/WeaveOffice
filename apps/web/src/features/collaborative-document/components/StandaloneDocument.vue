@@ -45,7 +45,7 @@ const emit = defineEmits<{
 defineExpose({
   recoverPersistence() { documentSession?.recoverPersistence() },
   createVersionSnapshot(): Uint8Array | null {
-    return documentSession?.encodeSnapshot() ?? null
+    return errorPresentation.value ? null : documentSession?.encodeSnapshot() ?? null
   },
 })
 
@@ -136,7 +136,7 @@ onMounted(async () => {
       },
       onPersistenceStatus(status) {
         if (disposed) return
-        editingPaused.value = status !== 'healthy'
+        editingPaused.value = status !== 'healthy' || errorPresentation.value !== null
         void editorSession?.setEditingPaused(editingPaused.value)
         emit('persistence-status', status)
       },
@@ -158,6 +158,17 @@ onMounted(async () => {
       readOnly: props.readOnly,
       uiMode: props.uiMode,
       signal: initializationController.signal,
+      onMetadataError(error) {
+        if (disposed) return
+        editingPaused.value = true
+        const presentation = toErrorPresentation(error, {
+          title: '文档编辑已暂停', message: error.message,
+        })
+        errorPresentation.value = {
+          title: presentation.title,
+          message: `${presentation.message} 本次未保存的修改不会继续同步，请重新加载恢复已保存内容。`,
+        }
+      },
     })
     if (editingPaused.value) await editorSession.setEditingPaused(true)
     if (import.meta.env.VITE_ENABLE_E2E_DRIVER === 'true') {

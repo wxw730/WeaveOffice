@@ -17,6 +17,7 @@ import {
 import type { FileService } from '@weaveoffice/files'
 import {
   DOCX_MIME_TYPE,
+  DocumentListsMetadataError,
   parseDocumentFileSource,
   XLSX_MIME_TYPE,
 } from '@weaveoffice/shared'
@@ -111,8 +112,13 @@ function sendExportError(
 
 function sendDocumentExportError(
   reply: ApiReply,
-  error: DocumentExportError | CollaborativeDocumentDecodeError,
+  error: DocumentExportError | CollaborativeDocumentDecodeError | DocumentListsMetadataError,
 ) {
+  if (error instanceof DocumentListsMetadataError) {
+    return reply.code(error.code === 'DOCUMENT_LISTS_TOO_LARGE' ? 413 : 409).send({
+      error: { code: error.code, message: error.message },
+    })
+  }
   if (
     error instanceof DocumentExportError &&
     (error.code === 'DOCX_EXPORT_CONTENT_EMPTY' ||
@@ -335,7 +341,8 @@ export function registerExportRoutes(
       } catch (error) {
         if (
           error instanceof DocumentExportError ||
-          error instanceof CollaborativeDocumentDecodeError
+          error instanceof CollaborativeDocumentDecodeError ||
+          error instanceof DocumentListsMetadataError
         ) {
           return sendDocumentExportError(reply, error)
         }

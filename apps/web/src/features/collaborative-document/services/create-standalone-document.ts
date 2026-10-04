@@ -72,6 +72,7 @@ import {
   UniverMobileUIPlugin,
 } from '@univerjs/ui'
 import * as Y from 'yjs'
+import { type DocumentListsMetadataError, validateDocumentLists } from '@weaveoffice/shared'
 
 import DesignZhCN from '@univerjs/design/locale/zh-CN'
 import DocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN'
@@ -128,6 +129,7 @@ function registerHeaderFooterInsertMenu(univer: Univer): void {
 }
 
 export interface StandaloneDocumentOptions {
+  onMetadataError?(error: DocumentListsMetadataError): void
   uiMode?: EditorUiMode
   awareness?: CollaborationAwareness
   collaborativeDocument: LocalCollaborativeDocument
@@ -200,6 +202,11 @@ export async function createStandaloneDocument(
   options: StandaloneDocumentOptions,
 ): Promise<StandaloneDocumentSession> {
   options.signal?.throwIfAborted()
+  validateDocumentLists(documentData.lists)
+  for (const segment of [
+    ...Object.values(documentData.headers ?? {}),
+    ...Object.values(documentData.footers ?? {}),
+  ]) validateDocumentLists(segment.lists)
   const mobile = (options.uiMode ?? detectEditorUiMode()) === 'mobile'
   container.dataset.editorUiMode = mobile ? 'mobile' : 'desktop'
 
@@ -231,6 +238,7 @@ export async function createStandaloneDocument(
   })
   let univerAPI: FUniver | null = null
   let editingPaused = false
+  let metadataFailed = false
   let adapter: ReturnType<typeof createUniverYjsDocumentAdapter> | null = null
   let awarenessAdapter: UniverDocumentAwarenessAdapter | null = null
   let undoManager: Y.UndoManager | null = null
@@ -324,6 +332,13 @@ export async function createStandaloneDocument(
       drawingManagerService,
       imageStorage: options.imageStorage,
       univerAPI,
+      onMetadataError(error) {
+        metadataFailed = true
+        editingPaused = true
+        drawingManagerService?.setDrawingEditable(false)
+        void univerAPI?.getDocument(documentData.id)?.getPermission().setEditable(false)
+        options.onMetadataError?.(error)
+      },
     })
     if (options.awareness) {
       awarenessAdapter = new UniverDocumentAwarenessAdapter({
@@ -381,6 +396,7 @@ export async function createStandaloneDocument(
     if (!document) throw new Error('无法读取当前在线文档。')
     return document
   }
+  const canEdit = () => !options.readOnly && !editingPaused && !metadataFailed
   const testDriver: StandaloneDocumentTestDriver = {
     setSelection(startOffset, endOffset, segmentId = '', segmentPage = 0) {
       const manager = univer.__getInjector().get(DocSelectionManagerService)
@@ -400,7 +416,7 @@ export async function createStandaloneDocument(
       ) ?? []).map(({ startOffset, endOffset }) => ({ startOffset, endOffset }))
     },
     appendText(text) {
-      if (options.readOnly) return Promise.resolve(false)
+      if (!canEdit()) return Promise.resolve(false)
       const document = getDocument()
       const insertionOffset = Math.max(
         0,
@@ -409,12 +425,12 @@ export async function createStandaloneDocument(
       return Promise.resolve(document.insertText(insertionOffset, text))
     },
     applyBold(startOffset, endOffset) {
-      if (options.readOnly || !univerAPI) return Promise.resolve(false)
+      if (!canEdit() || !univerAPI) return Promise.resolve(false)
       getDocument().setSelection(startOffset, endOffset)
       return univerAPI.executeCommand(SetInlineFormatBoldCommand.id)
     },
     applyHeading(startOffset, endOffset, heading) {
-      if (options.readOnly || !univerAPI) return Promise.resolve(false)
+      if (!canEdit() || !univerAPI) return Promise.resolve(false)
       return univerAPI.executeCommand(SetParagraphNamedStyleCommand.id, {
         value:
           heading === 'heading1'
@@ -430,7 +446,7 @@ export async function createStandaloneDocument(
       })
     },
     applyList(startOffset, endOffset, list) {
-      if (options.readOnly || !univerAPI) return Promise.resolve(false)
+      if (!canEdit() || !univerAPI) return Promise.resolve(false)
       return univerAPI.executeCommand(ListOperationCommand.id, {
         listType:
           list === 'bullet'
@@ -446,14 +462,14 @@ export async function createStandaloneDocument(
       })
     },
     centerParagraph(startOffset, endOffset) {
-      if (options.readOnly || !univerAPI) return Promise.resolve(false)
+      if (!canEdit() || !univerAPI) return Promise.resolve(false)
       getDocument().setSelection(startOffset, endOffset)
       return univerAPI.executeCommand(AlignOperationCommand.id, {
         alignType: HorizontalAlign.CENTER,
       })
     },
     createTable(offset, rowCount, colCount) {
-      if (options.readOnly || !univerAPI) return Promise.resolve(false)
+      if (!canEdit() || !univerAPI) return Promise.resolve(false)
       getDocument().setSelection(offset, offset)
       return univerAPI.executeCommand(CreateDocTableCommand.id, {
         rowCount,
@@ -461,21 +477,21 @@ export async function createStandaloneDocument(
       })
     },
     insertTableColumnRight(offset) {
-      if (options.readOnly || !univerAPI) return Promise.resolve(false)
+      if (!canEdit() || !univerAPI) return Promise.resolve(false)
       getDocument().setSelection(offset, offset)
       return univerAPI.executeCommand(DocTableInsertColumnRightCommand.id)
     },
     insertTableRowBelow(offset) {
-      if (options.readOnly || !univerAPI) return Promise.resolve(false)
+      if (!canEdit() || !univerAPI) return Promise.resolve(false)
       getDocument().setSelection(offset, offset)
       return univerAPI.executeCommand(DocTableInsertRowBellowCommand.id)
     },
     insertText(offset, text) {
-      if (options.readOnly) return Promise.resolve(false)
+      if (!canEdit()) return Promise.resolve(false)
       return Promise.resolve(getDocument().insertText(offset, text))
     },
     insertSegmentText(segmentId, offset, text) {
-      if (options.readOnly) return Promise.resolve(false)
+      if (!canEdit()) return Promise.resolve(false)
       return Promise.resolve(
         getDocument().insertText(offset, text, segmentId),
       )
@@ -509,14 +525,14 @@ export async function createStandaloneDocument(
       return structuredClone(getDocument().save().drawings ?? {})
     },
     ensureHeader() {
-      if (options.readOnly) return ''
+      if (!canEdit()) return ''
       return (
         getDocument().getSection(0)?.ensureHeader() ??
         getDocument().ensurePageHeader()
       )
     },
     ensureFooter() {
-      if (options.readOnly) return ''
+      if (!canEdit()) return ''
       return (
         getDocument().getSection(0)?.ensureFooter() ??
         getDocument().ensurePageFooter()
@@ -589,7 +605,7 @@ export async function createStandaloneDocument(
       )
     },
     async insertImage(offset, source, width, height) {
-      if (options.readOnly || !univerAPI) return ''
+      if (!canEdit() || !univerAPI) return ''
       const drawingId = createUuidV4()
       const snapshot = getDocument().save()
       const drawing = {
@@ -653,7 +669,7 @@ export async function createStandaloneDocument(
       return inserted ? drawingId : ''
     },
     async resizeImage(drawingId, width, height) {
-      if (options.readOnly || !drawingManagerService) return false
+      if (!canEdit() || !drawingManagerService) return false
       const drawing = getDocument().save().drawings?.[drawingId]
       if (!drawing) return false
       const resizedDrawing = {
@@ -673,10 +689,10 @@ export async function createStandaloneDocument(
       return true
     },
     redo() {
-      if (!options.readOnly && !editingPaused) undoManager?.redo()
+      if (canEdit()) undoManager?.redo()
     },
     undo() {
-      if (!options.readOnly && !editingPaused) undoManager?.undo()
+      if (canEdit()) undoManager?.undo()
     },
   }
 
@@ -685,7 +701,7 @@ export async function createStandaloneDocument(
     async setEditingPaused(paused) {
       if (disposed || !univerAPI) return
       editingPaused = paused
-      const editable = !options.readOnly && !paused
+      const editable = !options.readOnly && !paused && !metadataFailed
       await univerAPI.getDocument(documentData.id)?.getPermission().setEditable(editable)
       drawingManagerService?.setDrawingEditable(editable)
     },

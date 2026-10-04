@@ -26,6 +26,7 @@ import {
   type SpreadsheetImporter,
   type SpreadsheetImportedImageFile,
 } from '@weaveoffice/spreadsheet-import'
+import { DocumentListsMetadataError } from '@weaveoffice/shared'
 
 interface ImportXlsxQuery {
   fileName: string
@@ -151,11 +152,12 @@ function sendAuthenticationRequired(reply: ApiReply) {
 
 function sendDocumentImportError(
   reply: ApiReply,
-  error: DocumentImportError,
+  error: DocumentImportError | DocumentListsMetadataError,
 ) {
   const status =
     error.code === 'DOCX_FILE_TOO_LARGE' ||
-    error.code === 'DOCX_DOCUMENT_TOO_LARGE'
+    error.code === 'DOCX_DOCUMENT_TOO_LARGE' ||
+    error.code === 'DOCUMENT_LISTS_TOO_LARGE'
       ? 413
       : 400
 
@@ -453,7 +455,7 @@ export function registerImportRoutes(
             },
           })
         } catch (error) {
-          if (error instanceof DocumentImportError) {
+          if (error instanceof DocumentImportError || error instanceof DocumentListsMetadataError) {
             return sendDocumentImportError(reply, error)
           }
           if (error instanceof FileServiceError) {

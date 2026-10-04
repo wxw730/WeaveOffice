@@ -15,6 +15,7 @@ import {
   type IRichTextEditingMutationParams,
 } from '@univerjs/docs'
 import type * as Y from 'yjs'
+import { DocumentListsMetadataError } from '@weaveoffice/shared'
 
 import type { LocalCollaborativeDocument } from '../collaboration/local-collaborative-document'
 import {
@@ -146,6 +147,7 @@ export interface UniverYjsDocumentAdapterOptions {
   documentId: string
   drawingManagerService?: IDrawingManagerService
   imageStorage?: DocumentImageStorageContext
+  onMetadataError?(error: DocumentListsMetadataError): void
   univerAPI: FUniver
 }
 
@@ -185,6 +187,7 @@ export class UniverYjsDocumentAdapter {
   private localDrawingSyncScheduled = false
   private readonly pendingDrawingUpdates = new Map<string, IDrawingParam>()
   private disposed = false
+  private metadataFailed = false
   private readonly drawingSubscriptions: Array<{ unsubscribe(): void }> = []
 
   constructor(private readonly options: UniverYjsDocumentAdapterOptions) {
@@ -222,7 +225,7 @@ export class UniverYjsDocumentAdapter {
       options.univerAPI.Event.CommandExecuted,
       (command) => {
         if (command.id !== RichTextEditingMutation.id) return
-        this.captureLocalMutation(command.params)
+        this.runWithMetadataGuard(() => this.captureLocalMutation(command.params))
       },
     )
     if (options.drawingManagerService) {
@@ -254,6 +257,22 @@ export class UniverYjsDocumentAdapter {
 
   isApplyingRemoteState(): boolean {
     return this.applyingRemoteChanges > 0
+  }
+
+  private runWithMetadataGuard(operation: () => void): void {
+    if (this.disposed || this.metadataFailed) return
+    try {
+      operation()
+    } catch (error) {
+      if (!(error instanceof DocumentListsMetadataError)) throw error
+      this.metadataFailed = true
+      this.pendingDrawingUpdates.clear()
+      // The native mutation may already have executed locally. Stop all
+      // subsequent writes/replay and let the host pause editing and report it.
+      // Never reconcile a stale/empty list dictionary back into Yjs.
+      if (!this.options.onMetadataError) throw error
+      this.options.onMetadataError(error)
+    }
   }
 
   dispose(): void {
@@ -301,6 +320,7 @@ export class UniverYjsDocumentAdapter {
   }
 
   private scheduleLocalDrawingSync(drawings: IDrawingParam[] = []): void {
+    if (this.disposed || this.metadataFailed) return
     drawings.forEach((drawing) => {
       this.pendingDrawingUpdates.set(drawing.drawingId, drawing)
     })
@@ -314,46 +334,51 @@ export class UniverYjsDocumentAdapter {
     this.localDrawingSyncScheduled = true
     queueMicrotask(() => {
       this.localDrawingSyncScheduled = false
-      if (this.disposed || this.applyingRemoteChanges > 0) return
-      const snapshot = this.getSnapshot()
-      if (!snapshot) return
-      const nextDrawings = structuredClone(snapshot.drawings ?? {})
-      for (const [drawingId, drawingUpdate] of this.pendingDrawingUpdates) {
-        const currentDrawing = nextDrawings[drawingId]
-        if (!currentDrawing) continue
-        nextDrawings[drawingId] = {
-          ...currentDrawing,
-          ...structuredClone(drawingUpdate),
-        }
-      }
-      this.pendingDrawingUpdates.clear()
-      const nextSnapshot = { ...snapshot, drawings: nextDrawings }
-
-      if (!valuesEqual(snapshot.drawings ?? {}, nextDrawings)) {
-        const action = JSONX.getInstance().replaceOp(
-          ['drawings'],
-          snapshot.drawings ?? {},
-          nextDrawings,
-        )
-        if (action) {
-          this.applyingRemoteChanges += 1
-          try {
-            this.executeRemoteMutation(action)
-          } finally {
-            this.applyingRemoteChanges -= 1
-          }
-        }
-      }
-      this.options.collaborativeDocument.applyDocumentData(
-        this.prepareSnapshotForPersistence(nextSnapshot),
-        this.localOrigin,
-      )
+      if (this.disposed || this.metadataFailed || this.applyingRemoteChanges > 0) return
+      this.runWithMetadataGuard(() => this.syncLocalDrawings())
     })
+  }
+
+  private syncLocalDrawings(): void {
+    const snapshot = this.getSnapshot()
+    if (!snapshot) return
+    const nextDrawings = structuredClone(snapshot.drawings ?? {})
+    for (const [drawingId, drawingUpdate] of this.pendingDrawingUpdates) {
+      const currentDrawing = nextDrawings[drawingId]
+      if (!currentDrawing) continue
+      nextDrawings[drawingId] = {
+        ...currentDrawing,
+        ...structuredClone(drawingUpdate),
+      }
+    }
+    this.pendingDrawingUpdates.clear()
+    const nextSnapshot = { ...snapshot, drawings: nextDrawings }
+
+    if (!valuesEqual(snapshot.drawings ?? {}, nextDrawings)) {
+      const action = JSONX.getInstance().replaceOp(
+        ['drawings'],
+        snapshot.drawings ?? {},
+        nextDrawings,
+      )
+      if (action) {
+        this.applyingRemoteChanges += 1
+        try {
+          this.executeRemoteMutation(action)
+        } finally {
+          this.applyingRemoteChanges -= 1
+        }
+      }
+    }
+    this.options.collaborativeDocument.applyDocumentData(
+      this.prepareSnapshotForPersistence(nextSnapshot),
+      this.localOrigin,
+    )
   }
 
   private scheduleRemoteSync(transaction: Y.Transaction): void {
     if (
       this.disposed ||
+      this.metadataFailed ||
       transaction.origin === this.localOrigin ||
       this.remoteSyncScheduled
     ) {
@@ -363,7 +388,7 @@ export class UniverYjsDocumentAdapter {
     this.remoteSyncScheduled = true
     queueMicrotask(() => {
       this.remoteSyncScheduled = false
-      if (!this.disposed) this.applyRemoteState()
+      this.runWithMetadataGuard(() => this.applyRemoteState())
     })
   }
 

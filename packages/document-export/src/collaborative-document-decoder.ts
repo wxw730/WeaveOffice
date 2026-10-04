@@ -42,6 +42,9 @@ import {
   DOCUMENT_TABLE_END_TOKEN,
   DOCUMENT_TABLE_START_TOKEN,
   DOCUMENT_TABLES_KEY,
+  DocumentListsMetadataError,
+  parseDocumentLists,
+  validateDocumentLists,
 } from '@weaveoffice/shared'
 import * as Y from 'yjs'
 
@@ -340,6 +343,7 @@ function readReferenceSegments<T extends DocumentReferenceSegment>(
       ? (parsedData as Omit<T, 'body'>)
       : undefined
     if (!(content instanceof Y.Text) || !data) continue
+    validateDocumentLists(data.lists)
     result[segmentId] = {
       ...data,
       body: createBody(content),
@@ -371,7 +375,7 @@ export function decodeCollaborativeDocumentUpdate(
     }
 
     const properties = document.getMap<unknown>(DOCUMENT_PROPERTIES_KEY)
-    const lists = parseAttribute<DocumentLists>(
+    const lists = parseDocumentLists<DocumentLists>(
       properties.get(DOCUMENT_LISTS_KEY),
     )
     const documentStyle = parseAttribute<IDocumentStyle>(
@@ -391,7 +395,7 @@ export function decodeCollaborativeDocumentUpdate(
         documentFlavor:
           documentStyle?.documentFlavor ?? DOCUMENT_FLAVOR_TRADITIONAL,
       },
-      lists: lists ?? {},
+      lists,
       tableSource: readTables(
         document.getMap<Y.Map<unknown>>(DOCUMENT_TABLES_KEY),
       ),
@@ -414,7 +418,7 @@ export function decodeCollaborativeDocumentUpdate(
         : [],
     }
   } catch (error) {
-    if (error instanceof CollaborativeDocumentDecodeError) throw error
+    if (error instanceof CollaborativeDocumentDecodeError || error instanceof DocumentListsMetadataError) throw error
     throw new CollaborativeDocumentDecodeError(
       'COLLABORATIVE_DOCUMENT_CORRUPT',
       '协作文档数据损坏，无法生成 DOCX。',

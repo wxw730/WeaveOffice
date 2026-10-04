@@ -14,6 +14,7 @@ import type {
 import type { CollaborationPersistence } from '@weaveoffice/collaboration-core'
 import {
   DOCUMENT_CUSTOM_BLOCK_TOKEN,
+  validateDocumentLists,
 } from '@weaveoffice/shared'
 import JSZip from 'jszip'
 
@@ -953,6 +954,11 @@ export async function exportDocumentToDocx(
   document: IDocumentData,
   options: DocumentExportOptions = {},
 ): Promise<Uint8Array> {
+  validateDocumentLists(document.lists)
+  for (const segment of [
+    ...Object.values(document.headers ?? {}),
+    ...Object.values(document.footers ?? {}),
+  ]) validateDocumentLists(segment.lists)
   if (!document.body?.dataStream) {
     throw new DocumentExportError(
       'DOCX_EXPORT_CONTENT_EMPTY',

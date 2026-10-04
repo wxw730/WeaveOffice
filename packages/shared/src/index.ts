@@ -1,6 +1,7 @@
 export * from './collaboration-room.js'
 export * from './collaborative-style.js'
 export * from './collaborative-document-schema.js'
+export * from './document-list-metadata.js'
 export * from './document-import-contract.js'
 export * from './document-file-source.js'
 export * from './document-type.js'

@@ -33,6 +33,7 @@ import type {
 import {
   createDocumentFileSource,
   MAX_DOCX_FILE_SIZE_BYTES,
+  validateDocumentLists,
   type DocumentImportStats,
 } from '@weaveoffice/shared'
 import { XMLParser } from 'fast-xml-parser'
@@ -2080,6 +2081,10 @@ export function createDocxImporter(): DocumentImporter {
       document.headers = headers
       document.footers = footers
       document.headerFooterDrawingsOrder = headerFooterDrawingOrder
+      validateDocumentLists(document.lists)
+      for (const segment of [
+        ...Object.values(headers), ...Object.values(footers),
+      ]) validateDocumentLists(segment.lists)
       if (stats.imageCount > MAX_IMAGES) {
         throw new DocumentImportError(
           'DOCX_DOCUMENT_TOO_LARGE',

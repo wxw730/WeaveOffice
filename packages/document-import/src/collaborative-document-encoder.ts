@@ -34,6 +34,8 @@ import {
   DOCUMENT_SEGMENT_DATA_KEY,
   DOCUMENT_TABLE_ATTRIBUTE,
   DOCUMENT_TABLES_KEY,
+  serializeDocumentLists,
+  validateDocumentLists,
 } from '@weaveoffice/shared'
 import * as Y from 'yjs'
 
@@ -242,6 +244,13 @@ function setReferenceSegments(
 export function encodeInitialDocumentUpdate(
   documentData: IDocumentData,
 ): Uint8Array {
+  const serializedLists = serializeDocumentLists(
+    normalizeJsonValue(documentData.lists),
+  )
+  for (const segment of [
+    ...Object.values(documentData.headers ?? {}),
+    ...Object.values(documentData.footers ?? {}),
+  ]) validateDocumentLists(segment.lists)
   const document = new Y.Doc()
   const meta = document.getMap<unknown>(DOCUMENT_META_KEY)
   const content = document.getText(DOCUMENT_CONTENT_KEY)
@@ -262,7 +271,7 @@ export function encodeInitialDocumentUpdate(
     insertFormattedContent(content, body)
     properties.set(
       DOCUMENT_LISTS_KEY,
-      JSON.stringify(normalizeJsonValue(documentData.lists ?? {})),
+      serializedLists,
     )
     properties.set(
       DOCUMENT_DOCUMENT_STYLE_KEY,

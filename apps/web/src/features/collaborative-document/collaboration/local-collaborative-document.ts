@@ -41,6 +41,9 @@ import {
   DOCUMENT_TABLE_END_TOKEN as TABLE_END_TOKEN,
   DOCUMENT_TABLE_START_TOKEN as TABLE_START_TOKEN,
   DOCUMENT_TABLES_KEY,
+  parseDocumentLists,
+  serializeDocumentLists,
+  validateDocumentLists,
 } from '@weaveoffice/shared'
 import * as Y from 'yjs'
 
@@ -687,6 +690,7 @@ function readReferenceSegments<T extends DocumentReferenceSegment>(
       ? (parsedData as Omit<T, 'body'>)
       : undefined
     if (!(content instanceof Y.Text) || !data) continue
+    validateDocumentLists(data.lists)
 
     result[segmentId] = {
       ...data,
@@ -863,6 +867,16 @@ export function createLocalCollaborativeDocument(
     }
     const nextDataStream = normalizeDataStream(body.dataStream)
 
+    // Yjs transactions do not roll back on exceptions. Validate all lists
+    // before touching text, formatting, tables or any other shared state.
+    const serializedLists = serializeDocumentLists(
+      normalizeJsonValue(documentData.lists),
+    )
+    for (const segment of [
+      ...Object.values(documentData.headers ?? {}),
+      ...Object.values(documentData.footers ?? {}),
+    ]) validateDocumentLists(segment.lists)
+
     document.transact(() => {
       const difference = findTextDifference(content.toString(), nextDataStream)
       if (difference) {
@@ -875,8 +889,6 @@ export function createLocalCollaborativeDocument(
       }
       reconcileFormatting(content, { ...body, dataStream: nextDataStream })
 
-      const lists = documentData.lists ?? {}
-      const serializedLists = JSON.stringify(normalizeJsonValue(lists))
       if (properties.get(DOCUMENT_LISTS_KEY) !== serializedLists) {
         properties.set(DOCUMENT_LISTS_KEY, serializedLists)
       }
@@ -927,6 +939,15 @@ export function createLocalCollaborativeDocument(
       if (destroyed || isInitialized()) return
       const hasExistingContent = content.length > 0
 
+      // Do not mark a rejected initial snapshot as successfully initialized.
+      if (!hasExistingContent) {
+        validateDocumentLists(initialDocument.lists)
+        for (const segment of [
+          ...Object.values(initialDocument.headers ?? {}),
+          ...Object.values(initialDocument.footers ?? {}),
+        ]) validateDocumentLists(segment.lists)
+      }
+
       document.transact(() => {
         if (isInitialized()) return
         meta.set(SCHEMA_VERSION_KEY, DOCUMENT_SCHEMA_VERSION)
@@ -945,7 +966,7 @@ export function createLocalCollaborativeDocument(
     applyDocumentData,
     toDocumentData(initialDocument) {
       const serializedLists = properties.get(DOCUMENT_LISTS_KEY)
-      const parsedLists = parseAttribute<DocumentLists>(serializedLists)
+      const parsedLists = parseDocumentLists<DocumentLists>(serializedLists)
       const parsedDocumentStyle = parseAttribute<IDocumentData['documentStyle']>(
         properties.get(DOCUMENT_DOCUMENT_STYLE_KEY),
       )
@@ -964,7 +985,7 @@ export function createLocalCollaborativeDocument(
             DOCUMENT_FLAVOR_TRADITIONAL,
         },
         body: createBody(content),
-        lists: parsedLists ?? {},
+        lists: parsedLists,
         tableSource: readTables(tables),
         drawings: readDrawings(drawings),
         drawingsOrder: drawingOrder.toArray(),

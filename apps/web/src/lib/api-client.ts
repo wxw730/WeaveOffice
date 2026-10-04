@@ -1,3 +1,5 @@
+import { DocumentListsMetadataError } from '@weaveoffice/shared'
+
 interface ApiErrorResponse {
   error?: {
     code?: string
@@ -11,6 +13,14 @@ export interface ErrorPresentation {
 }
 
 const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
+  DOCUMENT_LISTS_TOO_LARGE: {
+    title: '文档列表规则过多',
+    message: '文档的编号或项目符号规则超过当前限制，已停止本次操作以避免丢失格式。请精简原文件后重新导入，或联系管理员。',
+  },
+  DOCUMENT_LISTS_INVALID: {
+    title: '文档列表数据异常',
+    message: '编号或项目符号规则无法读取，已停止本次操作以避免覆盖原数据。请联系管理员，或从原文件重新导入。',
+  },
   COLLABORATION_ACCESS_REFRESH_FAILED: {
     title: '操作已保存，协作权限更新未完成',
     message: '请刷新列表确认当前状态，勿重复操作。请联系管理员检查 API 到协作服务的内部连接。',
@@ -237,6 +247,9 @@ export function toErrorPresentation(
   error: unknown,
   fallback: ErrorPresentation,
 ): ErrorPresentation {
+  if (error instanceof DocumentListsMetadataError) {
+    return getApiErrorPresentation(error.code, 0)
+  }
   return error instanceof ApiError
     ? getApiErrorPresentation(error.code, error.status)
     : fallback
