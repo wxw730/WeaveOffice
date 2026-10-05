@@ -29,15 +29,30 @@ const props = defineProps<{
 
 const container = ref<HTMLDivElement | null>(null)
 const error = ref(false)
+const initializationController = new AbortController()
+let disposed = false
+let initializing = false
+let snapshotDocument: Y.Doc | null = null
 let session: StandaloneDocumentSession | null = null
 let collaborativeDocument: ReturnType<typeof createLocalCollaborativeDocument> | null = null
 
+function disposeResources(): void {
+  session?.dispose()
+  session = null
+  collaborativeDocument?.destroy()
+  collaborativeDocument = null
+  snapshotDocument?.destroy()
+  snapshotDocument = null
+}
+
 onMounted(async () => {
-  if (!container.value) return
+  if (!container.value || disposed) return
+  initializing = true
   try {
-    const document = new Y.Doc()
-    Y.applyUpdate(document, props.snapshot)
-    collaborativeDocument = createLocalCollaborativeDocument(document)
+    snapshotDocument = new Y.Doc()
+    Y.applyUpdate(snapshotDocument, props.snapshot)
+    collaborativeDocument = createLocalCollaborativeDocument(snapshotDocument)
+    snapshotDocument = null // The collaborative model now owns the Y.Doc.
     if (!collaborativeDocument.isInitialized()) {
       throw new Error('Document snapshot is not initialized.')
     }
@@ -45,7 +60,7 @@ onMounted(async () => {
       props.documentId,
       props.documentTitle,
     )
-    session = await createStandaloneDocument(
+    const createdSession = await createStandaloneDocument(
       container.value,
       collaborativeDocument.toDocumentData(initialDocument),
       {
@@ -55,20 +70,31 @@ onMounted(async () => {
           shareToken: props.shareToken,
         },
         readOnly: true,
+        signal: initializationController.signal,
         uiMode: props.uiMode,
       },
     )
+    if (disposed || initializationController.signal.aborted) {
+      createdSession.dispose()
+      return
+    }
+    session = createdSession
   } catch (reason) {
-    console.error('Failed to render document version.', reason)
-    error.value = true
+    if (!disposed) {
+      console.error('Failed to render document version.', reason)
+      error.value = true
+    }
+  } finally {
+    initializing = false
+    if (disposed || error.value) disposeResources()
   }
 })
 
 onBeforeUnmount(() => {
-  session?.dispose()
-  session = null
-  collaborativeDocument?.destroy()
-  collaborativeDocument = null
+  disposed = true
+  initializationController.abort()
+  // Keep the model alive until the pending factory has finished disposing.
+  if (!initializing) disposeResources()
 })
 </script>
 

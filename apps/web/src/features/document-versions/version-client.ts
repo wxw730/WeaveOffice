@@ -64,9 +64,11 @@ export async function getDocumentVersionSnapshot(
   collaborationKey: string,
   versionId: string,
   shareToken?: string,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const response = await requestApi(
     nestedVersionPath(collaborationKey, versionId, '/content', shareToken),
+    { signal },
   )
   if (!response.ok) throw await readApiError(response)
   return new Uint8Array(await response.arrayBuffer())

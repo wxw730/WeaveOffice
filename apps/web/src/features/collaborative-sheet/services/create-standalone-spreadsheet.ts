@@ -925,6 +925,7 @@ export async function createStandaloneSpreadsheet(
     if (readOnlyPolicy.disableSelection) {
       await disableReadOnlySelection()
     }
+    options.signal?.throwIfAborted()
   } catch (error) {
     clearReadonlySelectionSubscription()
     awarenessAdapter?.dispose()

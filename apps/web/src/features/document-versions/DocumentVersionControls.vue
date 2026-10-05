@@ -19,6 +19,7 @@ import {
   onMounted,
   ref,
   shallowRef,
+  watch,
 } from 'vue'
 
 import 'element-plus/es/components/base/style/css'
@@ -78,6 +79,24 @@ const previewVersion = ref<DocumentVersion | null>(null)
 const previewLoadingId = ref<string | null>(null)
 const restoringId = ref<string | null>(null)
 const deletingId = ref<string | null>(null)
+let disposed = false
+let previewController: AbortController | null = null
+
+function cancelPreviewLoad(): void {
+  previewController?.abort()
+  previewController = null
+  previewLoadingId.value = null
+}
+
+watch(drawerVisible, (visible) => {
+  if (!visible) cancelPreviewLoad()
+}, { flush: 'sync' })
+
+watch(() => props.documentId, () => {
+  cancelPreviewLoad()
+  previewSnapshot.value = null
+  previewVersion.value = null
+}, { flush: 'sync' })
 
 const canSave = computed(() => props.role !== 'viewer')
 const isOwner = computed(() => props.role === 'owner')
@@ -85,6 +104,7 @@ const previewVisible = computed({
   get: () => previewSnapshot.value !== null,
   set: (visible: boolean) => {
     if (!visible) {
+      cancelPreviewLoad()
       previewSnapshot.value = null
       previewVersion.value = null
     }
@@ -135,44 +155,69 @@ async function openVersions(): Promise<void> {
 }
 
 async function saveCurrentVersion(): Promise<void> {
-  if (props.disabled || !canSave.value || saving.value || previewVisible.value) return
-  const snapshot = await props.getSnapshot()
-  if (props.disabled) return
-  if (!snapshot) {
-    ElMessage.warning('文档仍在加载，请稍后再保存。')
-    return
-  }
-
+  if (disposed || props.disabled || !canSave.value || saving.value || previewVisible.value) return
   saving.value = true
+  const documentId = props.documentId
+  const shareToken = props.shareToken
   try {
+    // This also commits the current spreadsheet edit before encoding its snapshot.
+    const snapshot = await props.getSnapshot()
+    if (
+      disposed || props.documentId !== documentId || props.disabled ||
+      !canSave.value || previewVisible.value
+    ) return
+    if (!snapshot) {
+      ElMessage.warning('文档仍在加载，请稍后再保存。')
+      return
+    }
     const version = await createDocumentVersion(
-      props.documentId,
+      documentId,
       snapshot,
-      props.shareToken,
+      shareToken,
     )
+    if (disposed || props.documentId !== documentId) return
     versions.value = [version, ...versions.value.filter(({ id }) => id !== version.id)]
     ElMessage.success('当前内容已保存为新版本。')
   } catch (error) {
-    showFailure(error, '保存版本失败', '暂时无法保存当前版本，请稍后重试。')
+    if (!disposed && props.documentId === documentId) {
+      showFailure(error, '保存版本失败', '暂时无法保存当前版本，请稍后重试。')
+    }
   } finally {
     saving.value = false
   }
 }
 
 async function preview(version: DocumentVersion): Promise<void> {
-  if (previewLoadingId.value) return
+  if (disposed || !drawerVisible.value || previewLoadingId.value) return
+  const controller = new AbortController()
+  previewController = controller
+  const documentId = props.documentId
   previewLoadingId.value = version.id
   try {
-    previewSnapshot.value = await getDocumentVersionSnapshot(
-      props.documentId,
+    const snapshot = await getDocumentVersionSnapshot(
+      documentId,
       version.id,
       props.shareToken,
+      controller.signal,
     )
+    if (
+      disposed || controller.signal.aborted || previewController !== controller ||
+      props.documentId !== documentId || !drawerVisible.value
+    ) return
+    previewSnapshot.value = snapshot
     previewVersion.value = version
   } catch (error) {
-    showFailure(error, '版本预览失败', '暂时无法读取该版本内容，请稍后重试。')
+    if (
+      !disposed && !controller.signal.aborted && previewController === controller &&
+      props.documentId === documentId
+    ) {
+      showFailure(error, '版本预览失败', '暂时无法读取该版本内容，请稍后重试。')
+    }
   } finally {
-    previewLoadingId.value = null
+    if (previewController === controller) {
+      previewController = null
+      previewLoadingId.value = null
+    }
   }
 }
 
@@ -255,9 +300,11 @@ function handleSaveShortcut(event: KeyboardEvent): void {
 }
 
 onMounted(() => window.addEventListener('keydown', handleSaveShortcut, true))
-onBeforeUnmount(() =>
-  window.removeEventListener('keydown', handleSaveShortcut, true),
-)
+onBeforeUnmount(() => {
+  disposed = true
+  cancelPreviewLoad()
+  window.removeEventListener('keydown', handleSaveShortcut, true)
+})
 </script>
 
 <template>

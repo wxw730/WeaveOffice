@@ -16,7 +16,6 @@ import {
 import { Subject, type Observable } from 'rxjs'
 
 import { ApiError, readApiError, requestApi } from '../../lib/api-client'
-import { createUuidV4 } from '../../lib/random-uuid.js'
 import {
   documentFilePath,
   type DocumentImageStorageContext,
@@ -93,18 +92,6 @@ async function uploadDocumentImage(
   return ((await response.json()) as UploadedDocumentImageResponse).file
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onerror = () => reject(new Error('Unable to read image file.'))
-    reader.onload = () => {
-      if (typeof reader.result === 'string') resolve(reader.result)
-      else reject(new Error('Unable to read image file.'))
-    }
-    reader.readAsDataURL(file)
-  })
-}
-
 function uploadStatusFromError(error: unknown): ImageUploadStatusType {
   if (error instanceof ApiError) {
     if (error.code === 'FILE_TOO_LARGE') {
@@ -151,24 +138,7 @@ export class DocumentImageIoService implements IImageIoServiceContract {
     }
 
     try {
-      let uploaded: UploadedDocumentImage
-      try {
-        uploaded = await uploadDocumentImage(this.context, imageFile)
-      } catch (error) {
-        // Object storage is optional in lightweight deployments. If the file
-        // route is not installed, retain Univer's former Base64 behavior.
-        if (error instanceof ApiError && error.status === 404) {
-          const source = await readFileAsDataUrl(imageFile)
-          return {
-            imageId: createUuidV4(),
-            imageSourceType: ImageSourceType.BASE64,
-            source,
-            base64Cache: source,
-            status: ImageUploadStatusType.SUCCUSS,
-          }
-        }
-        throw error
-      }
+      const uploaded = await uploadDocumentImage(this.context, imageFile)
       const source = createDocumentFileSource(
         uploaded.id,
         fileExtension(uploaded),

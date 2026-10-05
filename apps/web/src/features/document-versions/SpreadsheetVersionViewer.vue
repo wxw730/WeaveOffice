@@ -27,17 +27,38 @@ const props = defineProps<{
 
 const container = ref<HTMLDivElement | null>(null)
 const error = ref(false)
+const initializationController = new AbortController()
+let disposed = false
+let initializing = false
+let snapshotDocument: Y.Doc | null = null
 let session: StandaloneSpreadsheetSession | null = null
 let workbook: ReturnType<typeof createLocalCollaborativeWorkbook> | null = null
 
+function disposeResources(): void {
+  if (
+    session &&
+    window.__SPREADSHEET_VERSION_PREVIEW_E2E__ === session.testDriver
+  ) {
+    delete window.__SPREADSHEET_VERSION_PREVIEW_E2E__
+  }
+  session?.dispose()
+  session = null
+  workbook?.destroy()
+  workbook = null
+  snapshotDocument?.destroy()
+  snapshotDocument = null
+}
+
 onMounted(async () => {
-  if (!container.value) return
+  if (!container.value || disposed) return
+  initializing = true
   try {
-    const document = new Y.Doc()
-    Y.applyUpdate(document, props.snapshot)
-    workbook = createLocalCollaborativeWorkbook(undefined, document)
+    snapshotDocument = new Y.Doc()
+    Y.applyUpdate(snapshotDocument, props.snapshot)
+    workbook = createLocalCollaborativeWorkbook(undefined, snapshotDocument)
+    snapshotDocument = null // The workbook now owns the Y.Doc.
     if (!workbook.isInitialized()) throw new Error('Spreadsheet snapshot is not initialized.')
-    session = await createStandaloneSpreadsheet(
+    const createdSession = await createStandaloneSpreadsheet(
       container.value,
       workbook.toWorkbookData(),
       {
@@ -50,31 +71,36 @@ onMounted(async () => {
           shareToken: props.shareToken,
         },
         readOnly: true,
+        signal: initializationController.signal,
         uiMode: props.uiMode,
         user: props.user,
         viewAllProtectedRanges: props.role === 'owner',
       },
     )
+    if (disposed || initializationController.signal.aborted) {
+      createdSession.dispose()
+      return
+    }
+    session = createdSession
     if (import.meta.env.VITE_ENABLE_E2E_DRIVER === 'true') {
       window.__SPREADSHEET_VERSION_PREVIEW_E2E__ = session.testDriver
     }
   } catch (reason) {
-    console.error('Failed to render spreadsheet version.', reason)
-    error.value = true
+    if (!disposed) {
+      console.error('Failed to render spreadsheet version.', reason)
+      error.value = true
+    }
+  } finally {
+    initializing = false
+    if (disposed || error.value) disposeResources()
   }
 })
 
 onBeforeUnmount(() => {
-  if (
-    session &&
-    window.__SPREADSHEET_VERSION_PREVIEW_E2E__ === session.testDriver
-  ) {
-    delete window.__SPREADSHEET_VERSION_PREVIEW_E2E__
-  }
-  session?.dispose()
-  session = null
-  workbook?.destroy()
-  workbook = null
+  disposed = true
+  initializationController.abort()
+  // Keep the model alive until the pending factory has finished disposing.
+  if (!initializing) disposeResources()
 })
 </script>
 

@@ -1,5 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
 
+// Univer's image service rejects with its native numeric-string status codes.
+const uploadErrors = { image: '4', size: '1', type: '2' } as const
+
 declare global {
   interface Window {
     __DOCUMENT_IMAGE_REFRESH_TEST__?: {
@@ -18,7 +21,7 @@ declare global {
   }
 }
 
-test('editor image service stores a token-free reference and preserves optional-storage fallback', async ({
+test('editor image service stores a token-free reference and rejects missing upload routes', async ({
   page,
 }) => {
   let uploadedByteLength = 0
@@ -210,11 +213,17 @@ test('editor image service stores a token-free reference and preserves optional-
     const fallbackService = new imageModule.DocumentImageIoService({
       collaborationKey: 'fallback-document',
     })
-    const fallback = await fallbackService.saveImage(image)
-    fallbackService.dispose()
+    let fallbackError = ''
+    try {
+      await fallbackService.saveImage(image)
+    } catch (error) {
+      fallbackError = error instanceof Error ? error.message : String(error)
+    } finally {
+      fallbackService.dispose()
+    }
 
     return {
-      fallbackSource: fallback?.source ?? '',
+      fallbackError,
       pastedSource: pasted?.source ?? '',
       pastedSourceType: pasted?.imageSourceType ?? '',
       pasteHookDisposed,
@@ -266,7 +275,62 @@ test('editor image service stores a token-free reference and preserves optional-
     '/api/v1/documents/runtime-document/files/12345678-1234-4123-8123-123456789abc',
   )
   expect(result.legacyBase64CacheSource).not.toContain('weaveoffice-file:')
-  expect(result.fallbackSource).toMatch(/^data:image\/png;base64,/u)
+  expect(result.fallbackError).toBe(uploadErrors.image)
+})
+
+test('AUD-12: upload failures never return Base64 success; normal retry and legacy reads still work', async ({ page }) => {
+  const responses: Record<string, { status: number; code?: string; html?: boolean }> = {
+    missing: { status: 404, code: 'NOT_FOUND' },
+    document: { status: 404, code: 'DOCUMENT_NOT_FOUND' },
+    proxy: { status: 404, html: true },
+    denied: { status: 403, code: 'FORBIDDEN' },
+    unavailable: { status: 500, code: 'INTERNAL_ERROR' },
+    tooLarge: { status: 413, code: 'FILE_TOO_LARGE' },
+    unsupported: { status: 415, code: 'FILE_CONTENT_TYPE_UNSUPPORTED' },
+  }
+  await page.route('**/api/v1/documents/**/files?*', async route => {
+    const document = /\/documents\/([^/]+)\/files/u.exec(route.request().url())?.[1] ?? ''
+    if (document === 'offline') return route.abort('failed')
+    const response = responses[document]
+    if (response) return route.fulfill({
+      status: response.status,
+      contentType: response.html ? 'text/html' : 'application/json',
+      body: response.html ? '<h1>Not Found</h1>' : JSON.stringify({ error: { code: response.code } }),
+    })
+    return route.fulfill({ status: 201, json: { file: {
+      id: '12345678-1234-4123-8123-123456789abc', originalName: 'retry.png', contentType: 'image/png',
+    } } })
+  })
+  await page.goto('/login')
+  const result = await page.evaluate(async () => {
+    const path = '/src/features/documents/document-image-service.ts'
+    const { DocumentImageIoService } = await import(path) as typeof import('../apps/web/src/features/documents/document-image-service.js')
+    const image = new File([new Uint8Array([1])], 'retry.png', { type: 'image/png' })
+    const failures: Record<string, { message: string; pending: number }> = {}
+    for (const key of ['missing', 'document', 'proxy', 'denied', 'unavailable', 'offline', 'tooLarge', 'unsupported']) {
+      const service = new DocumentImageIoService({ collaborationKey: key })
+      let pending = -1
+      const subscription = service.change$.subscribe(count => { pending = count })
+      service.setWaitCount(1)
+      try { await service.saveImage(image); failures[key] = { message: 'UNEXPECTED_SUCCESS', pending } }
+      catch (error) { failures[key] = { message: error instanceof Error ? error.message : String(error), pending } }
+      finally { subscription.unsubscribe(); service.dispose() }
+    }
+    const service = new DocumentImageIoService({ collaborationKey: 'retry' })
+    const uploaded = await service.saveImage(image)
+    const legacySource = 'data:image/png;base64,iVBORw0KGgo='
+    const legacyCache = service.getImageSourceCache(legacySource, 'BASE64' as Parameters<typeof service.getImageSourceCache>[1])
+    service.dispose()
+    return { failures, source: uploaded?.source, type: uploaded?.imageSourceType, legacySource: legacyCache?.src }
+  })
+  for (const key of ['missing', 'document', 'proxy', 'denied', 'unavailable', 'offline']) {
+    expect(result.failures[key]).toEqual({ message: uploadErrors.image, pending: 0 })
+  }
+  expect(result.failures.tooLarge).toEqual({ message: uploadErrors.size, pending: 0 })
+  expect(result.failures.unsupported).toEqual({ message: uploadErrors.type, pending: 0 })
+  expect(result.type).toBe('UUID')
+  expect(result.source).toBe('weaveoffice-file://12345678-1234-4123-8123-123456789abc/image.png')
+  expect(result.legacySource).toBe('data:image/png;base64,iVBORw0KGgo=')
 })
 
 async function verifyStoredWordImages({ page }: { page: Page }): Promise<void> {
