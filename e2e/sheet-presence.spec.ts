@@ -188,3 +188,92 @@ test('mobile native sheet selections and same-account browser connections retain
     expect(errors).toEqual([])
   } finally { await context.close(); await b.close() }
 })
+
+test('AUD-PRESENCE: stationary peer highlights remain visible while the receiver edits a cell', async ({ browser }, testInfo) => {
+  const a = await browser.newPage()
+  const b = await browser.newPage()
+  const room = `sheet-presence-editing-${randomUUID()}`
+  try {
+    await mount(a, room, 'Alice')
+    await mount(b, room, 'Bob')
+    await selectRange(a, 'C4:D5')
+    await expectHighlight(b, 3, 2, 4, 3)
+    await clickCell(b, 'G8')
+    await expectHighlight(b, 3, 2, 4, 3)
+    await b.keyboard.press('F2')
+    await expect.poll(() => b.evaluate(() => document.activeElement?.getAttribute('contenteditable'))).toBe('true')
+    const state = {
+      awareness: await peerSelections(b), highlights: await nativeHighlights(b),
+      focus: await b.evaluate(() => ({ tag: document.activeElement?.tagName,
+        editable: document.activeElement?.getAttribute('contenteditable') })),
+    }
+    expect(state.awareness).toContainEqual(expect.objectContaining({
+      selectedSheetId: 'sheet-1',
+      selections: [{ startRow: 3, startColumn: 2, endRow: 4, endColumn: 3 }],
+    }))
+    await testInfo.attach('receiver-editing-view', { body: await b.screenshot(), contentType: 'image/png' })
+    await b.keyboard.type('Observer123')
+    await b.keyboard.press('Enter')
+    await expect.poll(() => a.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getCellValue('sheet-1', 7, 6))).toBe('Observer123')
+    await expectHighlight(b, 3, 2, 4, 3)
+    const afterCommit = { awareness: await peerSelections(b), highlights: await nativeHighlights(b) }
+    await selectRange(a, 'C6')
+    await expectHighlight(b, 5, 2)
+    const afterPeerMoves = await nativeHighlights(b)
+    await testInfo.attach('receiver-editing-state', { body: JSON.stringify({ duringEditing: state, afterCommit, afterPeerMoves }, null, 2), contentType: 'application/json' })
+    console.log('AUD-PRESENCE-01 evidence:', JSON.stringify({ duringEditing: state, afterCommit, afterPeerMoves }))
+    // Only the rendering assertion is a known failure. Setup, synchronization
+    // and recovery failures must still fail the test normally.
+    test.fail(true, 'AUD-PRESENCE-01: native cell-edit visibility operations clear all peer mark shapes.')
+    expect(state.highlights).toEqual([expect.objectContaining({
+      range: { startRow: 3, startColumn: 2, endRow: 4, endColumn: 3 }, rendered: true,
+    })])
+  } finally { await a.close(); await b.close() }
+})
+
+test('AUD-PRESENCE: three browsers keep independent peer selections and clear only the departing peer', async ({ browser }) => {
+  const pages = await Promise.all([browser.newPage(), browser.newPage(), browser.newPage()])
+  const [a, b, c] = pages as [Page, Page, Page]
+  const room = `sheet-presence-three-${randomUUID()}`
+  try {
+    await mount(a, room, 'Alice')
+    await mount(b, room, 'Bob')
+    await mount(c, room, 'Charlie')
+    await selectRange(a, 'B3')
+    await selectRange(b, 'G8')
+    await expect.poll(() => nativeHighlights(c).then(items => items.map(item => item.range).sort((left, right) => left.startRow - right.startRow)))
+      .toEqual([
+        { startRow: 2, endRow: 2, startColumn: 1, endColumn: 1 },
+        { startRow: 7, endRow: 7, startColumn: 6, endColumn: 6 },
+      ])
+    await a.close()
+    await expectHighlight(c, 7, 6)
+    await expect.poll(() => c.evaluate(() => window.__SHEET_PRESENCE_TEST__!.collaboration.awareness.getSnapshot().connections.length)).toBe(2)
+    await b.close()
+    await expect.poll(() => nativeHighlights(c)).toEqual([])
+  } finally { await Promise.all(pages.map(page => page.close())) }
+})
+
+test('AUD-PRESENCE: peer highlights match the native selection after row insertion and removal', async ({ browser }, testInfo) => {
+  const a = await browser.newPage()
+  const b = await browser.newPage()
+  const room = `sheet-presence-structure-${randomUUID()}`
+  try {
+    await mount(a, room, 'Alice')
+    await mount(b, room, 'Bob')
+    await selectRange(a, 'C8')
+    await expectHighlight(b, 7, 2)
+    await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.insertRows('sheet-1', 2, 2))
+    await expect.poll(() => a.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getRowCount('sheet-1')))
+      .toBe(await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getRowCount('sheet-1')))
+    const actual = await a.evaluate(() => {
+      const range = window.__SHEET_PRESENCE_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!.getSelection()!.getActiveRange()!.getRange()
+      return { startRow: range.startRow, startColumn: range.startColumn }
+    })
+    await testInfo.attach('after-row-insertion', { body: JSON.stringify({ actual,
+      awareness: await peerSelections(b), highlights: await nativeHighlights(b) }, null, 2), contentType: 'application/json' })
+    await expectHighlight(b, actual.startRow, actual.startColumn)
+    await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.deleteRows('sheet-1', 2, 2))
+    await expectHighlight(b, 7, 2)
+  } finally { await a.close(); await b.close() }
+})
