@@ -46,11 +46,13 @@ const loading = ref(true)
 const errorPresentation = ref<ErrorPresentation | null>(null)
 const errorMessage = useErrorMessage()
 const exporting = ref(false)
+let exportController: AbortController | undefined
 const roomActive = ref(true)
 const roomIdleDialogVisible = ref(false)
 const roomSessionVersion = ref(0)
 const standaloneDocument = ref<{
   recoverPersistence(): void
+  prepareExport(): Promise<string>
   createVersionSnapshot(): Uint8Array | null
 } | null>(null)
 const awarenessSnapshot = ref<CollaborationAwarenessSnapshot>({
@@ -168,14 +170,24 @@ async function handleExport(): Promise<void> {
   if (persistencePaused.value || exporting.value || !access.value) return
   exporting.value = true
   errorMessage.close()
+  const exportingDocumentId = documentId.value
+  const exportingTitle = access.value.document.title
+  const exportingShare = shareToken.value
+  const controller = new AbortController()
+  exportController = controller
 
   try {
+    if (!standaloneDocument.value) throw new Error('文档尚未就绪。')
+    const ticket = await standaloneDocument.value.prepareExport()
+    if (!roomActive.value || persistencePaused.value || documentId.value !== exportingDocumentId) return
     const file = await exportDocxDocument(
-      documentId.value,
-      access.value.document.title,
-      shareToken.value,
+      exportingDocumentId,
+      exportingTitle,
+      exportingShare,
+      ticket,
+      controller.signal,
     )
-    if (persistencePaused.value) return
+    if (!roomActive.value || persistencePaused.value || documentId.value !== exportingDocumentId) return
     const url = URL.createObjectURL(file.blob)
     const link = document.createElement('a')
     link.href = url
@@ -185,11 +197,13 @@ async function handleExport(): Promise<void> {
     link.remove()
     URL.revokeObjectURL(url)
   } catch (error) {
+    if (controller.signal.aborted) return
     errorMessage.show(toErrorPresentation(error, {
       title: '导出失败',
       message: '暂时无法生成 DOCX 文件，请稍后重试。',
     }))
   } finally {
+    if (exportController === controller) exportController = undefined
     exporting.value = false
   }
 }
@@ -197,6 +211,7 @@ async function handleExport(): Promise<void> {
 watch(
   [documentId, shareToken],
   () => {
+    exportController?.abort()
     persistenceSuspension.reset()
     roomIdleDialogVisible.value = false
     roomSessionVersion.value += 1
@@ -208,6 +223,7 @@ watch(
   { immediate: true },
 )
 onBeforeUnmount(() => {
+  exportController?.abort()
   requestSequence += 1
 })
 </script>

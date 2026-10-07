@@ -27,6 +27,8 @@ import {
   type SpreadsheetImportedImageFile,
 } from '@weaveoffice/spreadsheet-import'
 import { DocumentListsMetadataError } from '@weaveoffice/shared'
+import { OfficeConversionError } from '@weaveoffice/shared'
+import type { OfficeConversionClient, ConvertedImport, ConversionImage } from '@weaveoffice/office-conversion'
 
 interface ImportXlsxQuery {
   fileName: string
@@ -198,7 +200,7 @@ async function storeOfficeImport(
     contentType: string
     documentId: string
     fileName: string
-    imageFiles: readonly (
+    imageFiles: readonly (ConversionImage
       | DocumentImportedImageFile
       | SpreadsheetImportedImageFile
     )[]
@@ -278,6 +280,9 @@ function sendImportStorageError(reply: ApiReply, error: FileServiceError) {
 }
 
 export interface RegisterImportRoutesOptions {
+  admission?: () => (() => void) | undefined
+  conversion?: OfficeConversionClient
+  maximumInputBytes?: number
   authentication: AuthenticationService
   documents: DocumentService
   spreadsheetImporter?: SpreadsheetImporter
@@ -295,18 +300,20 @@ export function registerImportRoutes(
     spreadsheetImporter,
     documentImporter,
     files,
+    conversion,
   } = options
 
-  if (spreadsheetImporter) {
+  if (spreadsheetImporter || conversion) {
     server.addContentTypeParser(
       XLSX_MIME_TYPE,
-      { parseAs: 'buffer', bodyLimit: MAX_XLSX_FILE_SIZE_BYTES },
+      { parseAs: 'buffer', bodyLimit: options.maximumInputBytes ?? MAX_XLSX_FILE_SIZE_BYTES },
       (_request, body, done) => done(null, body),
     )
 
     server.post<{ Body: Buffer; Querystring: ImportXlsxQuery }>(
       '/api/v1/imports/xlsx',
       {
+        admission: options.admission,
         schema: {
           querystring: {
             type: 'object',
@@ -337,23 +344,22 @@ export function registerImportRoutes(
         }
 
         try {
-          const imported = await spreadsheetImporter.importXlsx(request.body, {
-            fileName: request.query.fileName,
-          })
+          const imported: ConvertedImport = conversion
+            ? await conversion.importOffice('xlsx', request.body, request.query.fileName, request.signal)
+            : await (async () => {
+              const result = await spreadsheetImporter!.importXlsx(request.body, { fileName: request.query.fileName })
+              return { title: result.workbook.name, initialUpdate: encodeInitialWorkbookUpdate(result.workbook, result.features), imageFiles: result.imageFiles, stats: { ...result.stats }, warnings: result.warnings }
+            })()
           if (imported.imageFiles.length > 0 && !files) {
             throw new FileServiceError(
               'FILE_CONTENT_UNAVAILABLE',
               '该 XLSX 包含图片，但对象存储尚未配置。',
             )
           }
-          const initialUpdate = encodeInitialWorkbookUpdate(
-            imported.workbook,
-            imported.features,
-          )
           const document = await documents.create(
             user.userId,
-            { title: imported.workbook.name, type: 'spreadsheet' },
-            initialUpdate,
+            { title: imported.title, type: 'spreadsheet' },
+            imported.initialUpdate,
           )
           if (files) {
             await storeOfficeImport(server, files, documents, {
@@ -371,6 +377,7 @@ export function registerImportRoutes(
             import: { ...imported.stats, warnings: imported.warnings },
           })
         } catch (error) {
+          if (error instanceof OfficeConversionError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } })
           if (error instanceof SpreadsheetImportError) {
             return sendImportError(reply, error)
           }
@@ -383,16 +390,17 @@ export function registerImportRoutes(
     )
   }
 
-  if (documentImporter) {
+  if (documentImporter || conversion) {
     server.addContentTypeParser(
       DOCX_MIME_TYPE,
-      { parseAs: 'buffer', bodyLimit: MAX_DOCX_FILE_SIZE_BYTES },
+      { parseAs: 'buffer', bodyLimit: options.maximumInputBytes ?? MAX_DOCX_FILE_SIZE_BYTES },
       (_request, body, done) => done(null, body),
     )
 
     server.post<{ Body: Buffer; Querystring: ImportDocxQuery }>(
       '/api/v1/imports/docx',
       {
+        admission: options.admission,
         schema: {
           querystring: {
             type: 'object',
@@ -421,20 +429,22 @@ export function registerImportRoutes(
         if (!user) return sendAuthenticationRequired(reply)
 
         try {
-          const imported = await documentImporter.importDocx(request.body, {
-            fileName: request.query.fileName,
-          })
+          const imported: ConvertedImport = conversion
+            ? await conversion.importOffice('docx', request.body, request.query.fileName, request.signal)
+            : await (async () => {
+              const result = await documentImporter!.importDocx(request.body, { fileName: request.query.fileName })
+              return { title: result.document.title ?? '导入的文档', initialUpdate: encodeInitialDocumentUpdate(result.document), imageFiles: result.imageFiles, stats: { ...result.stats }, warnings: result.warnings }
+            })()
           if (imported.imageFiles.length > 0 && !files) {
             throw new FileServiceError(
               'FILE_CONTENT_UNAVAILABLE',
               '该 DOCX 包含图片，但对象存储尚未配置。',
             )
           }
-          const initialUpdate = encodeInitialDocumentUpdate(imported.document)
           const document = await documents.create(
             user.userId,
-            { title: imported.document.title ?? '导入的文档', type: 'document' },
-            initialUpdate,
+            { title: imported.title, type: 'document' },
+            imported.initialUpdate,
           )
           if (files) {
             await storeOfficeImport(server, files, documents, {
@@ -455,6 +465,7 @@ export function registerImportRoutes(
             },
           })
         } catch (error) {
+          if (error instanceof OfficeConversionError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } })
           if (error instanceof DocumentImportError || error instanceof DocumentListsMetadataError) {
             return sendDocumentImportError(reply, error)
           }

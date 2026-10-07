@@ -31,6 +31,7 @@ export interface WebsocketDocumentSession {
   readonly collaborativeDocument: LocalCollaborativeDocument
   readonly awareness: CollaborationAwareness
   recoverPersistence(): void
+  prepareExport(): Promise<string>
   encodeSnapshot(): Uint8Array
   destroy(): void
 }
@@ -196,6 +197,7 @@ export async function createWebsocketDocumentSession(
       collaborativeDocument,
       awareness,
       recoverPersistence: persistenceController.recover,
+      prepareExport: persistenceController.prepareExport,
       encodeSnapshot() {
         return Y.encodeStateAsUpdate(collaborativeDocument.document)
       },

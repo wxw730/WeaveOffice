@@ -1,8 +1,8 @@
 # WeaveOffice 镜像容器化部署
 
-最后更新：2026-09-14
+最后更新：2026-10-05
 
-本文档描述当前单副本容器化基线。应用构建为三个独立镜像，MySQL 8 和 S3 兼容对象存储作为
+本文档描述当前单副本容器化基线。应用构建为四个独立镜像，MySQL 8 和 S3 兼容对象存储作为
 外部基础设施使用，不在应用 Compose 中启动。
 
 ## 1. 部署拓扑
@@ -18,34 +18,39 @@ Browser
 weaveoffice-api
   ├── MySQL 8
   ├── QingStor / S3
-  └── collaboration:1234（版本切换内部调用）
+  ├── collaboration:1234（版本切换、导出保存确认快照）
+  └── conversion:3001（独立 XLSX/DOCX 转换）
+
+weaveoffice-conversion
+  └── api:3000（短期签名图片回调，不直连 MySQL/S3）
 
 weaveoffice-collaboration
   ├── MySQL 8（Yjs 增量）
   └── QingStor / S3（Yjs 自动快照）
 ```
 
-当前三个应用均为一个副本。Web 和 API 后续可以独立增加副本；Collaboration 在 Redis/Valkey
+当前四个应用均为一个副本。Web、API 和 Conversion 后续可以独立增加副本；Collaboration 在 Redis/Valkey
 跨实例广播完成前必须保持一个副本，不能通过 Compose `--scale` 扩容。
 
 对于测试服务器或小型单机环境，可以叠加 `compose.standalone.yaml`，形成 Web、API、
-Collaboration、MySQL、MinIO 各一个副本的完整栈。正式内网若已有 MySQL 和青云对象存储，继续只用
+Collaboration、Conversion、MySQL、MinIO 各一个副本的完整栈。正式内网若已有 MySQL 和青云对象存储，继续只用
 基础 `compose.yaml`，不要启动 standalone 数据服务。
 
 ## 2. 容器文件
 
-- 根目录 `Dockerfile`：一个多阶段构建文件，输出 `web`、`api`、`collaboration` 三个目标。
+- 根目录 `Dockerfile`：输出 `web`、`api`、`collaboration`、`conversion` 四个目标。
 - `.dockerignore`：排除 Git、密钥、本地依赖、测试报告和构建结果。
 - `deploy/container/nginx.conf`：静态资源、gzip、SPA、API 和 WebSocket 反向代理。
-- `deploy/container/compose.yaml`：三个单副本服务、健康检查、安全限制和日志轮转。
+- `deploy/container/compose.yaml`：四个单副本服务、健康检查、安全限制和日志轮转。
 - `deploy/container/compose.local.yaml`：复用宿主机 MySQL/MinIO 的本地验收覆盖配置。
 - `deploy/container/compose.standalone.yaml`：单机完整栈，可选启动 MySQL 8.4 与 MinIO。
 - `deploy/container/runtime-config.json`：浏览器可见且可独立挂载的运行时配置。
 - `deploy/container/compose.env.example`：镜像地址、版本和宿主机监听端口。
 - `deploy/container/weaveoffice.env.example`：服务端数据库、对象存储和协作配置模板。
+- `deploy/kubernetes/config/conversion.env.example`：转换专用配置，复制为 `deploy/container/conversion.env`。
 - `deploy/container/compose.internal-ca.yaml.example`：内网对象存储使用私有 CA 时的可选覆盖文件。
 
-Web 镜像使用非 root Nginx 并监听 8080；API 和 Collaboration 使用 Node 的 `node` 用户。三个
+Web 镜像使用非 root Nginx 并监听 8080；其余服务使用 Node 的 `node` 用户。四个
 服务均启用只读根文件系统、`no-new-privileges`、能力删除、临时 `/tmp` 和日志轮转。
 
 ## 3. 前置条件
@@ -67,7 +72,9 @@ Web 镜像使用非 root Nginx 并监听 8080；API 和 Collaboration 使用 Nod
 cd deploy/container
 cp compose.env.example .env
 cp weaveoffice.env.example weaveoffice.env
+cp ../kubernetes/config/conversion.env.example conversion.env
 chmod 600 weaveoffice.env
+chmod 600 conversion.env
 ```
 
 `.env` 只控制 Compose 自身：
@@ -78,6 +85,7 @@ WEAVEOFFICE_IMAGE_TAG=2026.09.14-1
 WEAVEOFFICE_BIND_ADDRESS=0.0.0.0
 WEAVEOFFICE_HTTP_PORT=8080
 WEAVEOFFICE_ENV_FILE=./weaveoffice.env
+WEAVEOFFICE_CONVERSION_ENV_FILE=./conversion.env
 ```
 
 `weaveoffice.env` 注入 API 和 Collaboration，至少修改以下内容：
@@ -87,6 +95,8 @@ NODE_ENV=production
 SESSION_COOKIE_SECURE=true
 
 COLLABORATION_INTERNAL_TOKEN=使用密码工具生成的长随机值
+CONVERSION_INTERNAL_URL=http://conversion:3001
+CONVERSION_INTERNAL_TOKEN=与conversion.env相同的长随机值
 COLLABORATION_PERSISTENCE=mysql
 COLLABORATION_COMPACT_AFTER_UPDATES=500
 COLLABORATION_WEBSOCKET_COMPRESSION_ENABLED=true
@@ -113,6 +123,11 @@ OBJECT_STORAGE_FORCE_PATH_STYLE=true
 - `SESSION_COOKIE_SECURE=true` 要求用户通过 HTTPS 访问；本机纯 HTTP 验收时暂时设为 `false`。
 - API 与 Collaboration 必须使用相同的数据库、Bucket、对象存储密钥和内部令牌。
 - 每个服务都会建立自己的 MySQL 连接池；当前两个服务各配置 10，最大连接预算约为 20。
+
+`conversion.env` 只配置转换内部 token、API 回调地址和资源预算，不含 MySQL/S3 凭据。
+`CONVERSION_API_INTERNAL_URL=http://api:3000`；转换 token 必须与 `weaveoffice.env` 一致。
+默认执行并发 1、等待数 0、60 秒期限；Compose 为转换容器配置 2 CPU/2 Gi。
+配置项、资源调节和导出保存确认见[独立转换服务](office-conversion-service.md)。
 
 `runtime-config.json` 可以在不重新构建 Web 镜像的情况下修改：
 
@@ -145,7 +160,7 @@ export WEAVEOFFICE_QINGSTOR_CA_FILE=/etc/pki/qingstor-ca.pem
 docker compose -f compose.yaml -f compose.internal-ca.yaml <command>
 ```
 
-## 5. 本机构建三个镜像
+## 5. 本机构建四个镜像
 
 ### 5.1 复用宿主机 MySQL 和 MinIO
 
@@ -175,10 +190,11 @@ docker compose -f compose.yaml -f compose.local.yaml <command>
 docker build --target web -t weaveoffice/web:local .
 docker build --target api -t weaveoffice/api:local .
 docker build --target collaboration -t weaveoffice/collaboration:local .
+docker build --target conversion -t weaveoffice/conversion:local .
 ```
 
 Dockerfile 在共享阶段执行前端与服务端类型检查。Web 运行镜像只包含 Nginx 和 `dist/web`；首版
-API/Collaboration 镜像继续使用项目当前已验证的 `tsx` 运行入口，因此包含工作区源码和依赖。
+API/Collaboration/Conversion 镜像继续使用项目当前已验证的 `tsx` 运行入口，因此包含工作区源码和依赖。
 后续可以单独增加服务端 JS 打包与依赖裁剪，不影响本次部署接口。
 
 在 Apple Silicon 等 ARM 机器为 x86_64 服务器构建时，应使用 Buildx 指定平台：
@@ -190,6 +206,8 @@ docker buildx build --platform linux/amd64 --target api \
   -t registry.internal.example.com/office/weaveoffice/api:2026.09.14-1 --push .
 docker buildx build --platform linux/amd64 --target collaboration \
   -t registry.internal.example.com/office/weaveoffice/collaboration:2026.09.14-1 --push .
+docker buildx build --platform linux/amd64 --target conversion \
+  -t registry.internal.example.com/office/weaveoffice/conversion:2026.09.14-1 --push .
 ```
 
 也可以在 `deploy/container` 中使用配置好的镜像名执行：
@@ -199,7 +217,7 @@ docker compose build
 docker compose push
 ```
 
-不要使用 `latest` 作为正式发布的唯一标签；使用版本号或 Git commit，并保持三个镜像标签一致。
+不要使用 `latest` 作为正式发布的唯一标签；使用版本号或 Git commit，并保持四个镜像标签一致。
 
 ### 5.3 单机完整栈
 
@@ -293,6 +311,7 @@ docker compose up -d --no-build --remove-orphans
 
 ```bash
 docker compose logs -f --tail=200 web api collaboration
+docker compose logs -f --tail=200 conversion
 ```
 
 默认入口为：
@@ -313,13 +332,15 @@ curl --fail http://127.0.0.1:8080/healthz
 curl --fail http://127.0.0.1:8080/api/v1/status
 ```
 
-API 和 Collaboration 未发布宿主机端口，可以从容器网络内部检查：
+API、Collaboration 和 Conversion 未发布宿主机端口，可以从容器网络内部检查：
 
 ```bash
 docker compose exec api \
   node -e "fetch('http://127.0.0.1:3000/ready').then(async r => { console.log(r.status, await r.text()) })"
 docker compose exec collaboration \
   node -e "fetch('http://127.0.0.1:1234/ready').then(async r => { console.log(r.status, await r.text()) })"
+docker compose exec conversion \
+  node -e "fetch('http://127.0.0.1:3001/ready').then(async r => { console.log(r.status, await r.text()) })"
 ```
 
 上线至少验证：
@@ -341,6 +362,8 @@ docker compose exec collaboration \
 docker compose up -d --force-recreate api collaboration
 ```
 
+修改 `conversion.env` 后重新创建 Conversion；转换 token 改动需要同时更新 API。
+
 修改 `runtime-config.json` 后文件会立即通过只读挂载更新，用户刷新浏览器即可生效。修改
 `nginx.conf` 或应用代码则需要重新构建对应镜像。
 
@@ -358,8 +381,8 @@ Collaboration 的停止宽限期为 60 秒，用于房间更新持久化和最�
 升级步骤：
 
 1. 备份 MySQL 和 QingStor。
-2. 拉取三个相同版本标签的镜像。
-3. 使用新 API 镜像运行一次 Migration。
+2. 拉取四个相同版本标签的镜像。
+3. 有 Schema 变化才运行 Migration；增加转换服务不需要新 DDL。
 4. `docker compose up -d --no-build --remove-orphans`。
 5. 检查健康状态、日志和核心业务验收项。
 
@@ -368,8 +391,8 @@ Collaboration 的停止宽限期为 60 秒，用于房间更新持久化和最�
 
 ## 12. 当前边界
 
-- 三个服务当前固定为一个副本。
+- 四个服务初始各一个副本；转换可独立扩容，每副本预算独立，不提供全局任务调度。
 - Collaboration 尚未接入 Redis/Valkey 跨实例广播，不能水平扩容。
 - Compose 不负责 MySQL、QingStor、TLS 证书、备份和监控基础设施。
-- API/Collaboration 首版镜像尚未做生产依赖裁剪，功能正确性优先；镜像瘦身作为后续优化。
+- 服务端首版镜像沿用工作区 `tsx` 运行方式；生产依赖进一步裁剪作为后续优化。
 - 普通附件 UI、导出文件归档和孤儿对象定时清理仍按路线图后续实现。

@@ -10,6 +10,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/package.json
 COPY apps/collaboration/package.json apps/collaboration/package.json
+COPY apps/conversion/package.json apps/conversion/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY packages/auth/package.json packages/auth/package.json
 COPY packages/collaboration-core/package.json packages/collaboration-core/package.json
@@ -20,6 +21,7 @@ COPY packages/document-versions/package.json packages/document-versions/package.
 COPY packages/documents/package.json packages/documents/package.json
 COPY packages/files/package.json packages/files/package.json
 COPY packages/object-storage/package.json packages/object-storage/package.json
+COPY packages/office-conversion/package.json packages/office-conversion/package.json
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/sharing/package.json packages/sharing/package.json
 COPY packages/spreadsheet-export/package.json packages/spreadsheet-export/package.json
@@ -92,3 +94,12 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:1234/ready').then((response) => { if (!response.ok) process.exit(1) }).catch(() => process.exit(1))"]
 
 CMD ["node", "--env-file-if-exists=/etc/weaveoffice/server.env", "--import", "tsx", "apps/collaboration/src/main.ts"]
+
+FROM verified AS conversion
+
+ENV NODE_ENV=production CONVERSION_HOST=0.0.0.0 CONVERSION_PORT=3001
+USER node
+EXPOSE 3001
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:3001/ready').then((response) => { if (!response.ok) process.exit(1) }).catch(() => process.exit(1))"]
+CMD ["node", "--env-file-if-exists=/etc/weaveoffice/conversion.env", "--import", "tsx", "apps/conversion/src/main.ts"]

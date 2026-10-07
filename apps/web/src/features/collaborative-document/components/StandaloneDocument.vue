@@ -44,6 +44,13 @@ const emit = defineEmits<{
 
 defineExpose({
   recoverPersistence() { documentSession?.recoverPersistence() },
+  async prepareExport(): Promise<string> {
+    if (!documentSession || !initialized.value || editingPaused.value || composing.value) throw new Error('文档尚未就绪，或正在输入，请完成输入后导出。')
+    // Native document edits are synchronous. Let command microtasks finish first.
+    await Promise.resolve()
+    if (!documentSession || disposed) throw new Error('文档已关闭。')
+    return documentSession.prepareExport()
+  },
   createVersionSnapshot(): Uint8Array | null {
     return errorPresentation.value ? null : documentSession?.encodeSnapshot() ?? null
   },
@@ -67,6 +74,7 @@ let documentSession: Awaited<
 let editorSession: StandaloneDocumentSession | null = null
 let unsubscribeAwareness: (() => void) | null = null
 let disposed = false
+const composing = ref(false)
 
 function dispose(): void {
   if (disposed) return
@@ -194,6 +202,8 @@ onBeforeUnmount(() => {
   <section class="standalone-document">
     <div
       ref="container"
+      @compositionstart.capture="composing = true"
+      @compositionend.capture="composing = false"
       class="standalone-document__host"
       :class="{ 'standalone-document__host--readonly': readOnly }"
       @keydown.capture="handleKeyboardShortcut"

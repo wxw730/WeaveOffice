@@ -1,18 +1,20 @@
 import type { IDisposable, IRange } from '@univerjs/core'
 import type { FUniver } from '@univerjs/core/facade'
 import type { FWorksheet } from '@univerjs/sheets/facade'
+import type { SheetsSelectionsService } from '@univerjs/sheets'
 
 import {
   toCollaborationSelection,
   type CollaborationAwareness,
   type CollaborationPresence,
   type CollaborationSelection,
-} from '../collaboration'
+} from '../collaboration/collaboration-awareness'
 
 export interface UniverAwarenessAdapterOptions {
   awareness: CollaborationAwareness
   univerAPI: FUniver
   workbookId: string
+  selectionsService: Pick<SheetsSelectionsService, 'selectionChanged$'>
 }
 
 function hexToTransparentColor(hex: string, alpha: number): string {
@@ -58,19 +60,22 @@ export class UniverAwarenessAdapter {
   private disposed = false
 
   constructor(private readonly options: UniverAwarenessAdapterOptions) {
-    this.selectionChangedListener = options.univerAPI.addEvent(
-      options.univerAPI.Event.SelectionChanged,
-      (event) => {
-        if (event.workbook.getId() !== options.workbookId) {
-          return
-        }
+    // In Univer 1.0.3 the UI Facade SelectionChanged event may never be wired
+    // during editor initialization. Subscribe to the native selection model,
+    // which is shared by desktop/mobile, mouse, keyboard and Facade operations.
+    const selectionSubscription = options.selectionsService.selectionChanged$.subscribe(
+      (selections) => {
+        const workbook = options.univerAPI.getActiveWorkbook()
+        const activeSheet = workbook?.getActiveSheet()
+        if (workbook?.getId() !== options.workbookId || !activeSheet) return
 
         this.updateLocalLocation(
-          event.worksheet.getSheetId(),
-          event.selections,
+          activeSheet.getSheetId(),
+          selections?.map((selection) => selection.range) ?? [],
         )
       },
     )
+    this.selectionChangedListener = { dispose: () => selectionSubscription.unsubscribe() }
     this.activeSheetChangedListener = options.univerAPI.addEvent(
       options.univerAPI.Event.ActiveSheetChanged,
       (event) => {

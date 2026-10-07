@@ -30,13 +30,14 @@ Awareness、WebSocket/Y.Doc 的顺序释放，而且重复清理是安全的。
 
 ## 仓库结构
 
-项目使用单仓库 npm workspaces，运行时拆成三个独立应用：
+项目使用单仓库 npm workspaces，运行时拆成四个独立应用：
 
 ```text
 apps/
 ├── web/                    Vue 3、Univer 和 Yjs 客户端
 ├── api/                    Express 业务 API
-└── collaboration/          Yjs WebSocket 协作服务
+├── collaboration/          Yjs WebSocket 协作服务
+└── conversion/             XLSX/DOCX 独立转换服务（内部 3001）
 packages/
 ├── auth/                   账号、Cookie 会话和文档鉴权
 ├── database/               MySQL 8、原生 SQL 和版本化迁移
@@ -45,10 +46,13 @@ packages/
 ├── collaboration-core/     Yjs 持久化和房间生命周期
 ├── spreadsheet-import/     XLSX 转换和初始 Yjs 更新编码
 ├── spreadsheet-export/     Yjs 解码和 XLSX 文件生成
+├── document-import/        DOCX 转换和初始 Yjs 更新编码
+├── document-export/        DOCX 文件生成
+├── office-conversion/      二进制转换协议、客户端、配置和资源预算
 └── shared/                 前后端共享的稳定协议
 ```
 
-三个应用共用根目录 `package-lock.json`，但源代码、启动入口和测试已经分离。详细依赖边界见
+四个应用共用根目录 `package-lock.json`，但源代码、启动入口和测试已经分离。详细依赖边界见
 [仓库架构说明](docs/repository-architecture.md)。
 
 ## 本地启动
@@ -127,12 +131,22 @@ MySQL 正常时 `/ready` 返回 `database: connected`；未配置或不可用时
 
 首页支持上传不超过 20 MB 的 `.xlsx` 文件并创建新的协作表格。首版导入工作表、值、公式、基础
 样式、数字格式、边框、合并区域、隐藏状态、冻结区域、行高和列宽；文档元数据、所有者成员关系
-和首个 Yjs 更新会在 MySQL 同一个事务中保存。当前暂不导入 Excel 浮动图片，包含图片时会
-给出明确提示。上传接口为 `POST /api/v1/imports/xlsx?fileName=...`，请求体使用 XLSX 原始二进制。
-表格页面同时提供“导出 XLSX”，服务端通过当前会话或分享令牌鉴权，从 MySQL 恢复 Yjs 内容
-后生成下载文件。导出范围与首版导入对齐；公式只保存表达式，并要求 Excel 打开时重新计算。
+和首个 Yjs 更新会在 MySQL 同一个事务中保存。支持的 Excel 浮动图片和 Word 图片直接写入对象
+存储，纯样式空白格保留。上传接口为 `POST /api/v1/imports/xlsx?fileName=...`，请求体使用 XLSX
+原始二进制。XLSX/DOCX 转换在独立服务的有限并发子进程中执行，超限整份拒绝、不裁剪样式。
+详情页导出前先通过原协作连接冻结当前快照并等待其 MySQL 增量保存确认，再鉴权、转换、下载；
+不会因保存尚未完成而回退导出旧内容。XLSX 公式保存表达式，Excel 打开时重新计算。
 
-终端三启动前端：
+终端三启动转换服务（必需用于导入/导出，不影响普通编辑）：
+
+```bash
+npm run dev:conversion
+```
+
+开发默认内部 token 与 `.env.example` 一致；自定义后需为 API 和转换服务配置相同值。
+转换服务不自动加载含数据库凭据的根 `.env`。详见[转换配置、部署与保存确认](docs/office-conversion-service.md)。
+
+终端四启动前端：
 
 ```bash
 npm run dev:web
@@ -201,7 +215,7 @@ WebSocket 压缩阈值不是非负整数，或者 WebSocket 压缩开关不是 `
 `/collaboration`，这样浏览器才会自动把 `HttpOnly` 会话 Cookie 用于 WebSocket 握手。生产环境
 Cookie 会自动增加 `Secure`；服务端只保存会话令牌的 SHA-256 摘要，密码使用带随机盐的 scrypt。
 
-项目已经提供 Web、API、Collaboration 三个单副本镜像目标及 Docker Compose 基线。完整构建、
+项目已经提供 Web、API、Collaboration、Conversion 四个单副本镜像目标及 Docker Compose 基线。完整构建、
 配置、迁移、启动、验收和升级步骤见[镜像容器化部署](docs/container-deployment.md)。
 
 本地开发直接连接安装在主机上的 MySQL 8，默认地址是 `127.0.0.1:3306`，项目数据库为
@@ -222,6 +236,7 @@ npm run verify:authentication
 npm run verify:database
 npm run verify:documents
 npm run verify:imports
+npm run verify:conversion
 npm run verify:shares
 npm run verify:mysql-persistence
 npm run inventory:univer:verify

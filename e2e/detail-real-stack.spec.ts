@@ -6,8 +6,66 @@ import { createMySqlDatabase, readDatabaseConfig } from '@weaveoffice/database'
 import { createS3ObjectStorage, readOptionalObjectStorageConfig } from '@weaveoffice/object-storage'
 import { importXlsxWorkbook } from '@weaveoffice/spreadsheet-import'
 import { createDocxImporter } from '@weaveoffice/document-import'
+import JSZip from 'jszip'
+import { DOCX_MIME_TYPE, XLSX_MIME_TYPE } from '@weaveoffice/shared'
 
 test.skip(process.env.WEAVE_AUTH_E2E !== 'true', 'Run with playwright.detail-regression.config.ts and WEAVE_AUTH_E2E=true')
+
+for (const type of ['spreadsheet', 'document'] as const) {
+  test(`conversion service ${type}: import images into S3, edit, peers, refresh and confirmed export`, async ({ browser, baseURL }) => {
+    loadEnvFile('.env')
+    const suffix = randomUUID().slice(0, 8)
+    const ids = [`conversion-owner-${suffix}`, `conversion-peer-${suffix}`]
+    const contexts = await Promise.all(ids.map(() => browser.newContext({ baseURL })))
+    const [owner, peer] = contexts as [BrowserContext, BrowserContext]
+    const [a, b] = await Promise.all(contexts.map(context => context.newPage())) as [Page, Page]
+    const errors: string[] = []
+    for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+    try {
+      await register(owner, ids[0]!); await register(peer, ids[1]!)
+      const name = type === 'spreadsheet' ? '09-详情页回归-样式公式图片.xlsx' : '09-详情页回归-高亮表格页眉图片.docx'
+      const bytes = await readFile(new URL(`../${type === 'spreadsheet' ? 'excel' : 'word'}-demo/${name}`, import.meta.url))
+      const imported = await owner.request.post(`/api/v1/imports/${type === 'spreadsheet' ? 'xlsx' : 'docx'}?fileName=${encodeURIComponent(name)}`, {
+        data: bytes, headers: { 'content-type': type === 'spreadsheet' ? XLSX_MIME_TYPE : DOCX_MIME_TYPE },
+      })
+      expect(imported.status()).toBe(201)
+      const id = (await imported.json() as { document: { id: string } }).document.id
+      expect((await owner.request.post(`/api/v1/documents/${id}/members`, { data: { userId: ids[1], role: 'editor' } })).status()).toBe(201)
+      for (const page of [a, b]) { await page.goto(`/${type === 'spreadsheet' ? 'collaborative-sheet' : 'collaborative-document'}/${id}`); await loaded(page, type) }
+      const marker = `confirmed-conversion-${suffix}`
+      if (type === 'spreadsheet') {
+        await a.evaluate(marker => { const d = window.__COLLABORATIVE_SHEET_E2E__!; d.setCellValue(d.getSheetIds()[0]!, 9, 0, marker) }, marker)
+        const value = () => b.evaluate(() => { const d = window.__COLLABORATIVE_SHEET_E2E__!; return d.getCellValue(d.getSheetIds()[0]!, 9, 0) })
+        await expect.poll(value).toBe(marker)
+      } else {
+        await a.evaluate(marker => window.__COLLABORATIVE_DOCUMENT_E2E__!.appendText(marker), marker)
+        await expect.poll(async () => String(await text(b, type))).toContain(marker)
+      }
+      for (const page of [a, b]) { await page.reload(); await loaded(page, type) }
+      // Binary export resolves images through the actual API/file authorization path.
+      const downloadPromise = a.waitForEvent('download')
+      await a.getByRole('button', { name: type === 'spreadsheet' ? '导出 XLSX' : '导出 DOCX', exact: true }).click()
+      const download = await downloadPromise
+      const exported = await readFile((await download.path())!)
+      const zip = await JSZip.loadAsync(exported)
+      expect(Object.keys(zip.files).filter(path => /^(xl|word)\/media\/[^/]+$/u.test(path)).length).toBeGreaterThan(0)
+      if (type === 'spreadsheet') {
+        const result = await importXlsxWorkbook(exported, { fileName: 'verified.xlsx' })
+        expect(result.imageFiles.length).toBeGreaterThan(0)
+        expect(result.workbook.sheets[result.workbook.sheetOrder[0]!]!.cellData?.[9]?.[0]?.v).toBe(marker)
+      } else {
+        const result = await createDocxImporter().importDocx(exported, { fileName: 'verified.docx' })
+        expect(result.imageFiles.length).toBeGreaterThan(0)
+        expect(result.document.body?.dataStream).toContain(marker)
+        expect(Object.keys(result.document.headers ?? {}).length).toBeGreaterThan(0)
+      }
+      expect(errors).toEqual([])
+    } finally {
+      try { for (const context of contexts) await context.close().catch(() => undefined) }
+      finally { await cleanup(ids) }
+    }
+  })
+}
 
 async function register(context: BrowserContext, userId: string): Promise<void> {
   const response = await context.request.post('/api/v1/auth/register', { data: {

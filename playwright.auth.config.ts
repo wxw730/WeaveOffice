@@ -18,12 +18,21 @@ export default defineConfig({
   },
   webServer: [
     {
+      command: 'node --import tsx apps/conversion/src/main.ts',
+      env: { ...process.env, CONVERSION_HOST: '127.0.0.1', CONVERSION_PORT: '3101', CONVERSION_API_INTERNAL_URL: 'http://127.0.0.1:3100', CONVERSION_INTERNAL_TOKEN: 'conversion-real-stack-test-token' },
+      reuseExistingServer: false,
+      timeout: 120_000,
+      url: 'http://127.0.0.1:3101/ready',
+    },
+    {
       command: 'node --env-file=.env --import tsx apps/api/src/main.ts',
       env: {
         ...process.env,
         API_HOST: '127.0.0.1',
         API_PORT: '3100',
         COLLABORATION_INTERNAL_URL: 'http://127.0.0.1:1334',
+        CONVERSION_INTERNAL_URL: 'http://127.0.0.1:3101',
+        CONVERSION_INTERNAL_TOKEN: 'conversion-real-stack-test-token',
       },
       reuseExistingServer: false,
       timeout: 120_000,

@@ -38,6 +38,7 @@ import {
   MoveRangeCommand,
   AUTO_FILL_APPLY_TYPE,
   SELECTIONS_ENABLED,
+  SheetsSelectionsService,
   SheetPermissionInitController,
   UniverSheetsPlugin,
   WorksheetProtectionRuleModel,
@@ -919,6 +920,7 @@ export async function createStandaloneSpreadsheet(
         awareness: options.collaborationAwareness,
         univerAPI,
         workbookId: workbookData.id,
+        selectionsService: univer.__getInjector().get(SheetsSelectionsService),
       })
     }
 

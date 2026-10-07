@@ -8,6 +8,7 @@ import type { ObjectStorage } from '@weaveoffice/object-storage'
 import type { DocumentShareService } from '@weaveoffice/sharing'
 import type { SpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
 import type { SpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
+import { packFrame, CONVERSION_CONTENT_TYPE, type OfficeConversionClient } from '@weaveoffice/office-conversion'
 import type { CollaborationAccessRefresher, CollaborationDocumentRestorer } from '../collaboration-admin-client.js'
 import { createExpressApiServer, type ApiServer } from './api-server.js'
 import { registerAuthRoutes } from './auth-routes.js'
@@ -68,6 +69,10 @@ const apiStatusResponseSchema = {
 } as const
 
 export interface CreateApiServerOptions {
+  conversion?: OfficeConversionClient
+  maximumImportBytes?: number
+  maximumConversionRequests?: number
+  exportSnapshot?: (documentId: string, ticket: string, userId: string, generation: number) => Promise<Uint8Array>
   accessRefresher?: CollaborationAccessRefresher
   authentication?: AuthenticationService
   database?: ApiDatabaseDependency
@@ -96,6 +101,14 @@ export function createApiServer(
   const database = options.database
   const objectStorage = options.objectStorage
   const server = createExpressApiServer(options.logger ?? false)
+  const maxRequests = options.maximumConversionRequests ?? 2
+  if (!Number.isSafeInteger(maxRequests) || maxRequests < 1 || maxRequests > 100) throw new TypeError('maximumConversionRequests must be between 1 and 100.')
+  let conversionRequests = 0
+  const conversionAdmission = options.conversion ? () => {
+    if (conversionRequests >= maxRequests) return undefined
+    conversionRequests++
+    return () => { conversionRequests-- }
+  } : undefined
 
   if (database) {
     server.addHook('onClose', async () => {
@@ -170,13 +183,16 @@ export function createApiServer(
         accessRefresher: options.accessRefresher,
       })
 
-      if (options.spreadsheetImporter || options.documentImporter) {
+      if (options.spreadsheetImporter || options.documentImporter || options.conversion) {
         registerImportRoutes(server, {
           authentication: options.authentication,
           documents: options.documents,
           files: options.files,
           spreadsheetImporter: options.spreadsheetImporter,
           documentImporter: options.documentImporter,
+          conversion: options.conversion,
+          maximumInputBytes: options.maximumImportBytes,
+          admission: conversionAdmission,
         })
       }
     }
@@ -203,15 +219,26 @@ export function createApiServer(
       })
     }
 
-    if (options.spreadsheetExporter || options.documentExporter) {
+    if (options.spreadsheetExporter || options.documentExporter || options.conversion) {
       registerExportRoutes(server, {
         authentication: options.authentication,
         documentExporter: options.documentExporter,
         files: options.files,
         spreadsheetExporter: options.spreadsheetExporter,
+        conversion: options.conversion,
+        exportSnapshot: options.exportSnapshot,
+        admission: conversionAdmission,
       })
     }
   }
+
+  if (options.conversion) server.get<{ Params: { jobId: string; fileId: string } }>(
+    '/internal/conversion/images/:jobId/:fileId', {}, async (request, reply) => {
+      const image = await options.conversion!.resolveImage(request.headers.authorization, request.params.jobId, request.params.fileId)
+      if (!image) return reply.code(403).send({ error: { code: 'CONVERSION_IMAGE_ACCESS_DENIED', message: '图片访问被拒绝或任务已结束。' } })
+      return reply.type(CONVERSION_CONTENT_TYPE).header('cache-control', 'no-store').send(packFrame({ contentType: image.contentType }, [image.bytes]))
+    },
+  )
 
   server.finalize()
 

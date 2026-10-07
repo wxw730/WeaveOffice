@@ -9,5 +9,7 @@ test-results
 .env.*
 !.env.example
 deploy/container/weaveoffice.env
+deploy/container/conversion.env
+deploy/kubernetes/config/conversion.env
 deploy/kubernetes/config/server.env
 deploy/kubernetes/config/*.pem

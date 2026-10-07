@@ -16,6 +16,7 @@
   "include": [
     "apps/api/**/*.ts",
     "apps/collaboration/**/*.ts",
+    "apps/conversion/**/*.ts",
     "packages/**/*.ts",
     "scripts/**/*.ts"
   ]

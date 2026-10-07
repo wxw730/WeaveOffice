@@ -33,6 +33,7 @@ export interface WebsocketCollaborationSession {
   readonly workbook: LocalCollaborativeWorkbook
   readonly awareness: CollaborationAwareness
   recoverPersistence(): void
+  prepareExport(): Promise<string>
   encodeSnapshot(): Uint8Array
   disconnect(): void
   reconnect(): void
@@ -240,6 +241,7 @@ export async function createWebsocketCollaborationSession(
       workbook,
       awareness,
       recoverPersistence: persistenceController.recover,
+      prepareExport: persistenceController.prepareExport,
       encodeSnapshot() {
         return Y.encodeStateAsUpdate(workbook.document)
       },

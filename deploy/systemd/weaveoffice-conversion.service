@@ -1,0 +1,22 @@
+[Unit]
+Description=WeaveOffice Office conversion service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=weaveoffice
+Group=weaveoffice
+WorkingDirectory=/opt/weaveoffice/app
+EnvironmentFile=/etc/weaveoffice/conversion.env
+ExecStart=/usr/bin/node --import tsx apps/conversion/src/main.ts
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+KillMode=control-group
+NoNewPrivileges=true
+PrivateTmp=true
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

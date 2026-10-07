@@ -2,16 +2,10 @@ import { pathToFileURL } from 'node:url'
 
 import { createMySqlAuthenticationService } from '@weaveoffice/auth'
 import {
-  createMySqlCollaborationPersistence,
-  createObjectStorageCollaborationSnapshotStore,
-} from '@weaveoffice/collaboration-core'
-import {
   createMySqlDatabase,
   readDatabaseConfig,
 } from '@weaveoffice/database'
 import { createMySqlDocumentService } from '@weaveoffice/documents'
-import { createDocumentExporter } from '@weaveoffice/document-export'
-import { createDocxImporter } from '@weaveoffice/document-import'
 import { createMySqlDocumentVersionService } from '@weaveoffice/document-versions'
 import {
   createFileService,
@@ -22,11 +16,10 @@ import {
   readOptionalObjectStorageConfig,
 } from '@weaveoffice/object-storage'
 import { createMySqlDocumentShareService } from '@weaveoffice/sharing'
-import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
-import { createSpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
+import { createOfficeConversionClient, readConversionToken, readInteger } from '@weaveoffice/office-conversion'
 
 import { readApiServerRuntimeConfig } from './config.js'
-import { createCollaborationAccessRefresher, createCollaborationDocumentRestorer } from './collaboration-admin-client.js'
+import { createCollaborationAccessRefresher, createCollaborationDocumentRestorer, createCollaborationExportSnapshotLoader } from './collaboration-admin-client.js'
 import { createApiServer } from './routes/index.js'
 
 async function startFromCommandLine(): Promise<void> {
@@ -47,15 +40,18 @@ async function startFromCommandLine(): Promise<void> {
   })
   const authentication = createMySqlAuthenticationService(database)
   const documents = createMySqlDocumentService(database)
-  const documentImporter = createDocxImporter()
   const shares = createMySqlDocumentShareService(database)
-  const spreadsheetImporter = createSpreadsheetImporter()
-  const exportPersistence = createMySqlCollaborationPersistence(database, {
-    closeDatabaseOnClose: false,
-    snapshots: createObjectStorageCollaborationSnapshotStore(objectStorage),
+  const conversion = createOfficeConversionClient({
+    baseUrl: process.env.CONVERSION_INTERNAL_URL || 'http://127.0.0.1:3001',
+    token: readConversionToken(process.env),
+    timeoutMs: readInteger(process.env.CONVERSION_REQUEST_TIMEOUT_MS, 70_000, 'CONVERSION_REQUEST_TIMEOUT_MS'),
+    maxResponseBytes: readInteger(process.env.CONVERSION_MAX_OUTPUT_BYTES, 128 * 1024 * 1024, 'CONVERSION_MAX_OUTPUT_BYTES'),
+    imageSigningToken: config.collaborationInternalToken,
+    async resolveJobImage(documentId, fileId) {
+      const image = await files.download(fileId, documentId)
+      return { bytes: image.body, contentType: image.file.contentType }
+    },
   })
-  const documentExporter = createDocumentExporter(exportPersistence)
-  const spreadsheetExporter = createSpreadsheetExporter(exportPersistence)
   const versions = createMySqlDocumentVersionService(database, files)
   const versionRestorer = createCollaborationDocumentRestorer({
     baseUrl: config.collaborationInternalUrl,
@@ -69,13 +65,13 @@ async function startFromCommandLine(): Promise<void> {
     authentication,
     database,
     documents,
-    documentImporter,
-    documentExporter,
+    conversion,
+    maximumImportBytes: readInteger(process.env.CONVERSION_MAX_INPUT_BYTES, 20 * 1024 * 1024, 'CONVERSION_MAX_INPUT_BYTES'),
+    maximumConversionRequests: readInteger(process.env.CONVERSION_MAX_API_REQUESTS, 2, 'CONVERSION_MAX_API_REQUESTS', 1, 100),
+    exportSnapshot: createCollaborationExportSnapshotLoader({ baseUrl: config.collaborationInternalUrl, token: config.collaborationInternalToken }),
     files,
     objectStorage,
     shares,
-    spreadsheetImporter,
-    spreadsheetExporter,
     versionRestorer,
     versions,
     logger: true,

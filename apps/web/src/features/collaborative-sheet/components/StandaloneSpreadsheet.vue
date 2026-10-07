@@ -50,6 +50,10 @@ const emit = defineEmits<{
 
 defineExpose({
   recoverPersistence() { lifecycle?.recoverPersistence() },
+  async prepareExport(): Promise<string> {
+    if (!lifecycle) throw new Error('表格尚未就绪。')
+    return lifecycle.prepareExport()
+  },
   async createVersionSnapshot(): Promise<Uint8Array | null> {
     return (await lifecycle?.createVersionSnapshot()) ?? null
   },

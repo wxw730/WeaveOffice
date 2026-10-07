@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
 import { pathToFileURL } from 'node:url'
+import { randomUUID } from 'node:crypto'
 
 import {
   docs,
@@ -47,7 +48,7 @@ import {
   prepareCollaborationDataDirectory,
   readCollaborationInternalToken,
 } from './config.js'
-import { setupGuardedWebSocketConnection, sendPersistenceStatus, closeGuardedConnection } from './read-only-websocket-connection.js'
+import { setupGuardedWebSocketConnection, sendPersistenceStatus, closeGuardedConnection, sendExportConfirmation } from './read-only-websocket-connection.js'
 import { createSessionDocumentAuthorizer } from './session-document-authorizer.js'
 import { createConnectionAccessController, isCollaborationAccessRefresh } from './connection-access-controller.js'
 
@@ -265,6 +266,12 @@ export function createCollaborationServer(
     TransportConnectionSample
   >()
   const websocketRooms = new WeakMap<WebSocket, string>()
+  const exportTickets = new Map<string, { documentId: string; userId: string; generation: number; snapshot: Uint8Array; expiresAt: number }>()
+  let exportBytes = 0, pendingExports = 0
+  const deleteExportTicket = (ticket: string) => { const entry = exportTickets.get(ticket); if (entry) exportBytes -= entry.snapshot.byteLength; exportTickets.delete(ticket) }
+  const pruneExportTickets = () => { for (const [ticket, entry] of exportTickets) if (entry.expiresAt <= Date.now()) deleteExportTicket(ticket) }
+  const exportTimer = setInterval(pruneExportTickets, 5_000)
+  exportTimer.unref()
   const connectionAccess = createConnectionAccessController(options.authorize, (websocket, code, reason) => {
     const roomName = websocketRooms.get(websocket)
     const document = roomName ? docs.get(roomName) : undefined
@@ -394,6 +401,18 @@ export function createCollaborationServer(
           writeJson(response, 503, { error: 'Access refresh failed' })
         }
       })().catch(() => writeJson(response, 500, { error: 'Access refresh failed' }))
+      return
+    }
+    const exportMatch = requestUrl.pathname.match(/^\/internal\/exports\/([0-9a-f-]{36})$/u)
+    if (request.method === 'GET' && exportMatch) {
+      if (!options.internalToken || request.headers.authorization !== `Bearer ${options.internalToken}`) { writeJson(response, 401, { error: 'Unauthorized' }); return }
+      pruneExportTickets()
+      const ticket = exportMatch[1]!
+      const entry = exportTickets.get(ticket)
+      if (!entry || entry.documentId !== requestUrl.searchParams.get('documentId') || entry.userId !== requestUrl.searchParams.get('userId') || String(entry.generation) !== requestUrl.searchParams.get('generation') || restoringRooms.has(createCollaborationRoomName(entry.documentId))) { writeJson(response, 409, { error: 'Export confirmation expired or changed' }); return }
+      deleteExportTicket(ticket)
+      response.writeHead(200, { 'content-type': 'application/vnd.weaveoffice.yjs-update', 'cache-control': 'no-store' })
+      response.end(entry.snapshot)
       return
     }
     const restoreMatch = requestUrl.pathname.match(
@@ -580,10 +599,38 @@ export function createCollaborationServer(
     }
 
     let recoveryRequestedAt = 0
+    let exportPending = false
     sendPersistenceStatus(document, websocket, roomPersistence?.getStatus(roomName) ?? 'healthy')
     setupGuardedWebSocketConnection(websocket, request, document, {
       canWrite: () => access.canWrite() && !restoringRooms.has(roomName) &&
         (roomPersistence?.getStatus(roomName) ?? 'healthy') === 'healthy',
+      onExport(requestId) {
+        pruneExportTickets()
+        if (exportPending || pendingExports + exportTickets.size >= 8 || exportBytes >= 128 * 1024 * 1024 || !access.isActive() || closing || restoringRooms.has(roomName)) {
+          sendExportConfirmation(document, websocket, requestId, '', '文档正在处理其他操作，请稍后再导出。')
+          return
+        }
+        exportPending = true
+        pendingExports++
+        let reservedBytes = 0
+        void (async () => {
+          const captured = roomPersistence ? roomPersistence.captureExport(roomName, document) : { snapshot: Y.encodeStateAsUpdate(document), saved: Promise.resolve() }
+          // Rejections must be observed even when the byte budget rejects first.
+          void captured.saved.catch(() => {})
+          if (captured.snapshot.byteLength + exportBytes > 128 * 1024 * 1024) throw new Error('Export snapshot budget exceeded.')
+          reservedBytes = captured.snapshot.byteLength
+          exportBytes += reservedBytes
+          // Attach rejection handling before any further asynchronous work.
+          await captured.saved
+          const grant = await connectionAccess.check(context)
+          if (!grant || !access.isActive() || closing || restoringRooms.has(roomName) || docs.get(roomName) !== document || !document.conns.has(websocket) || roomPersistence && roomPersistence.getStatus(roomName) !== 'healthy') throw new Error('Export access or persistence changed.')
+          if (typeof grant === 'object' && context.requestedGeneration !== undefined && grant.collaborationGeneration !== context.requestedGeneration) throw new Error('Document generation changed.')
+          const ticket = randomUUID()
+          exportTickets.set(ticket, { documentId: context.documentId, userId: typeof grant === 'object' ? grant.userId ?? '' : '', generation: typeof grant === 'object' ? grant.collaborationGeneration ?? 1 : 1, snapshot: captured.snapshot, expiresAt: Date.now() + 30_000 })
+          reservedBytes = 0
+          sendExportConfirmation(document, websocket, requestId, ticket)
+        })().catch(() => sendExportConfirmation(document, websocket, requestId, '', '当前编辑尚未确认保存，或权限/版本已变化，请稍后重试。')).finally(() => { if (!closing) exportBytes -= reservedBytes; exportPending = false; pendingExports-- })
+      },
       onRecover() {
         if (!access.isActive() || !roomPersistence || closing || restoringRooms.has(roomName) || Date.now() - recoveryRequestedAt < 1000) return
         recoveryRequestedAt = Date.now()
@@ -754,6 +801,9 @@ export function createCollaborationServer(
     },
 
     close() {
+      clearInterval(exportTimer)
+      exportTickets.clear()
+      exportBytes = 0
       if (closePromise) {
         return closePromise
       }

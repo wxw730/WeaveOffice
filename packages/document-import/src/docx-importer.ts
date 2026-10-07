@@ -33,6 +33,8 @@ import type {
 import {
   createDocumentFileSource,
   MAX_DOCX_FILE_SIZE_BYTES,
+  DEFAULT_OFFICE_CONVERSION_LIMITS,
+  type OfficeConversionLimits,
   validateDocumentLists,
   type DocumentImportStats,
 } from '@weaveoffice/shared'
@@ -41,13 +43,6 @@ import JSZip from 'jszip'
 
 export { DOCX_MIME_TYPE, MAX_DOCX_FILE_SIZE_BYTES } from '@weaveoffice/shared'
 
-const MAX_DOCUMENT_XML_BYTES = 12 * 1024 * 1024
-const MAX_DOCUMENT_CHARACTERS = 2_000_000
-const MAX_PARAGRAPHS = 100_000
-const MAX_TABLES = 1_000
-const MAX_IMAGES = 200
-const MAX_EXTRACTED_IMAGE_BYTES = 20 * 1024 * 1024
-const MAX_SINGLE_IMAGE_BYTES = 10 * 1024 * 1024
 
 const FALSE = 0 as BooleanNumber
 const TRUE = 1 as BooleanNumber
@@ -121,6 +116,7 @@ interface DrawingReference {
 }
 
 interface ComposerOptions {
+  limits: Readonly<OfficeConversionLimits>
   documentId: string
   zip: JSZip
   relationships: Map<string, ImageRelationship>
@@ -361,11 +357,11 @@ function isZipFile(data: Uint8Array): boolean {
   )
 }
 
-function assertImportableFile(data: Uint8Array, fileName: string): void {
-  if (data.byteLength > MAX_DOCX_FILE_SIZE_BYTES) {
+function assertImportableFile(data: Uint8Array, fileName: string, maximum = MAX_DOCX_FILE_SIZE_BYTES): void {
+  if (data.byteLength > maximum) {
     throw new DocumentImportError(
       'DOCX_FILE_TOO_LARGE',
-      'DOCX 文件不能超过 20 MB。',
+      `DOCX 文件不能超过 ${Math.floor(maximum / 1024 / 1024)} MB。`,
     )
   }
   if (!fileName.toLowerCase().endsWith('.docx') || !isZipFile(data)) {
@@ -380,6 +376,7 @@ async function readZipText(
   zip: JSZip,
   filePath: string,
   required = false,
+  maximumBytes = DEFAULT_OFFICE_CONVERSION_LIMITS.maxXmlBytes,
 ): Promise<string | undefined> {
   const file = zip.file(filePath)
   if (!file) {
@@ -392,7 +389,7 @@ async function readZipText(
     return undefined
   }
   const value = await file.async('string')
-  if (value.length > MAX_DOCUMENT_XML_BYTES) {
+  if (Buffer.byteLength(value, 'utf8') > maximumBytes) {
     throw new DocumentImportError(
       'DOCX_DOCUMENT_TOO_LARGE',
       'DOCX 文档内容过大，暂时无法导入。',
@@ -1287,7 +1284,7 @@ class DocumentComposer {
 
   private appendText(text: string, style?: ITextStyle): void {
     if (!text) return
-    const remaining = MAX_DOCUMENT_CHARACTERS - this.dataStream.length
+    const remaining = this.options.limits.maxDocCharacters - this.dataStream.length
     if (remaining <= 0 || text.length > remaining) {
       throw new DocumentImportError(
         'DOCX_DOCUMENT_TOO_LARGE',
@@ -1353,10 +1350,10 @@ class DocumentComposer {
   }
 
   private async appendDrawing(reference: DrawingReference): Promise<void> {
-    if (this.drawingOrder.length >= MAX_IMAGES) {
+    if (this.drawingOrder.length >= this.options.limits.maxImages) {
       throw new DocumentImportError(
         'DOCX_DOCUMENT_TOO_LARGE',
-        `单个 DOCX 最多导入 ${MAX_IMAGES} 张图片。`,
+        `单个 DOCX 最多导入 ${this.options.limits.maxImages} 张图片。`,
       )
     }
     const relationship = this.options.relationships.get(reference.relationshipId)
@@ -1382,17 +1379,17 @@ class DocumentComposer {
         return
       }
       const bytes = await imageFile.async('uint8array')
-      if (bytes.byteLength > MAX_SINGLE_IMAGE_BYTES) {
+      if (bytes.byteLength > this.options.limits.maxImageBytes) {
         throw new DocumentImportError(
           'DOCX_DOCUMENT_TOO_LARGE',
-          'DOCX 中单张图片不能超过 10 MB。',
+          `DOCX 中单张图片不能超过 ${this.options.limits.maxImageBytes} 字节。`,
         )
       }
       this.extractedImageBytes += bytes.byteLength
-      if (this.extractedImageBytes > MAX_EXTRACTED_IMAGE_BYTES) {
+      if (this.extractedImageBytes > this.options.limits.maxImageTotalBytes) {
         throw new DocumentImportError(
           'DOCX_DOCUMENT_TOO_LARGE',
-          'DOCX 内图片总大小不能超过 20 MB。',
+          `DOCX 内图片总大小不能超过 ${this.options.limits.maxImageTotalBytes} 字节。`,
         )
       }
       importedImage = {
@@ -1451,10 +1448,10 @@ class DocumentComposer {
   }
 
   async appendParagraph(element: XmlElement): Promise<void> {
-    if (this.paragraphs.length >= MAX_PARAGRAPHS) {
+    if (this.paragraphs.length >= this.options.limits.maxDocParagraphs) {
       throw new DocumentImportError(
         'DOCX_DOCUMENT_TOO_LARGE',
-        `单个 DOCX 最多导入 ${MAX_PARAGRAPHS} 个段落。`,
+        `单个 DOCX 最多导入 ${this.options.limits.maxDocParagraphs} 个段落。`,
       )
     }
     const properties = child(element, 'w:pPr')
@@ -1571,10 +1568,10 @@ class DocumentComposer {
   }
 
   async appendTable(element: XmlElement): Promise<void> {
-    if (Object.keys(this.tableSource).length >= MAX_TABLES) {
+    if (Object.keys(this.tableSource).length >= this.options.limits.maxDocTables) {
       throw new DocumentImportError(
         'DOCX_DOCUMENT_TOO_LARGE',
-        `单个 DOCX 最多导入 ${MAX_TABLES} 个表格。`,
+        `单个 DOCX 最多导入 ${this.options.limits.maxDocTables} 个表格。`,
       )
     }
     const tableId = `table:${randomUUID()}`
@@ -1590,6 +1587,9 @@ class DocumentComposer {
       gridWidths.length,
       ...plannedRows.map((row) => row.columnCount),
     )
+    if (rowElements.length > this.options.limits.maxDocTableRows || maximumColumns > this.options.limits.maxDocTableColumns || rowElements.length * maximumColumns > this.options.limits.maxDocTableCells) {
+      throw new DocumentImportError('DOCX_DOCUMENT_TOO_LARGE', 'Word 表格行列或逻辑单元格超过资源限制。')
+    }
     const tableRows: ITableRow[] = []
     const tableProperties = child(element, 'w:tblPr')
     const tableStyle = this.options.styles.resolveTable(tableProperties)
@@ -1880,7 +1880,7 @@ async function importHeaderFooterPart(
     options.warnings.add(`部分${kind === 'header' ? '页眉' : '页脚'}路径无效，已跳过。`)
     return undefined
   }
-  const xml = await readZipText(options.zip, partPath)
+  const xml = await readZipText(options.zip, partPath, false, options.limits.maxXmlBytes)
   if (!xml) {
     options.warnings.add(`部分${kind === 'header' ? '页眉' : '页脚'}内容缺失，已跳过。`)
     return undefined
@@ -1892,7 +1892,7 @@ async function importHeaderFooterPart(
   }
 
   const relationships = parseRelationships(
-    await readZipText(options.zip, relationshipsPartPath(partPath)),
+    await readZipText(options.zip, relationshipsPartPath(partPath), false, options.limits.maxXmlBytes),
   )
   const composer = new DocumentComposer({ ...options, relationships })
   await composer.appendBody(root)
@@ -1931,10 +1931,10 @@ function headerFooterReferenceKey(
   return undefined
 }
 
-export function createDocxImporter(): DocumentImporter {
+export function createDocxImporter(limits: Readonly<OfficeConversionLimits> = { ...DEFAULT_OFFICE_CONVERSION_LIMITS, maxImages: 200, maxImageTotalBytes: 20 * 1024 * 1024 }): DocumentImporter {
   return {
     async importDocx(data, options) {
-      assertImportableFile(data, options.fileName)
+      assertImportableFile(data, options.fileName, limits.maxInputBytes)
       let zip: JSZip
       try {
         zip = await JSZip.loadAsync(data, { checkCRC32: true })
@@ -1961,13 +1961,13 @@ export function createDocxImporter(): DocumentImporter {
         coreXml,
       ] =
         await Promise.all([
-          readZipText(zip, 'word/document.xml', true),
-          readZipText(zip, 'word/_rels/document.xml.rels'),
-          readZipText(zip, 'word/numbering.xml'),
-          readZipText(zip, 'word/styles.xml'),
-          readZipText(zip, 'word/settings.xml'),
-          readZipText(zip, 'word/theme/theme1.xml'),
-          readZipText(zip, 'docProps/core.xml'),
+          readZipText(zip, 'word/document.xml', true, limits.maxXmlBytes),
+          readZipText(zip, 'word/_rels/document.xml.rels', false, limits.maxXmlBytes),
+          readZipText(zip, 'word/numbering.xml', false, limits.maxXmlBytes),
+          readZipText(zip, 'word/styles.xml', false, limits.maxXmlBytes),
+          readZipText(zip, 'word/settings.xml', false, limits.maxXmlBytes),
+          readZipText(zip, 'word/theme/theme1.xml', false, limits.maxXmlBytes),
+          readZipText(zip, 'docProps/core.xml', false, limits.maxXmlBytes),
         ])
       const roots = parseXml(documentXml ?? '')
       const body = findFirst(roots, 'w:body')
@@ -2002,6 +2002,7 @@ export function createDocxImporter(): DocumentImporter {
       const settings = parseDocumentSettings(settingsXml)
       const styles = parseDocumentStyles(stylesXml, theme)
       const composerOptions = {
+        limits,
         documentId,
         zip,
         numbering,
@@ -2085,19 +2086,20 @@ export function createDocxImporter(): DocumentImporter {
       for (const segment of [
         ...Object.values(headers), ...Object.values(footers),
       ]) validateDocumentLists(segment.lists)
-      if (stats.imageCount > MAX_IMAGES) {
+      if (stats.characterCount > limits.maxDocCharacters || stats.paragraphCount > limits.maxDocParagraphs || stats.tableCount > limits.maxDocTables) throw new DocumentImportError('DOCX_DOCUMENT_TOO_LARGE', '正文、页眉页脚累计内容超过资源限制。')
+      if (stats.imageCount > limits.maxImages) {
         throw new DocumentImportError(
           'DOCX_DOCUMENT_TOO_LARGE',
-          `单个 DOCX 最多导入 ${MAX_IMAGES} 张图片。`,
+          `单个 DOCX 最多导入 ${limits.maxImages} 张图片。`,
         )
       }
       if (
         imageFiles.reduce((total, image) => total + image.body.byteLength, 0) >
-        MAX_EXTRACTED_IMAGE_BYTES
+        limits.maxImageTotalBytes
       ) {
         throw new DocumentImportError(
           'DOCX_DOCUMENT_TOO_LARGE',
-          'DOCX 内图片总大小不能超过 20 MB。',
+          `DOCX 内图片总大小不能超过 ${limits.maxImageTotalBytes} 字节。`,
         )
       }
       return {

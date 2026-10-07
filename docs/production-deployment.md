@@ -13,9 +13,12 @@ Internet
 Express API + Collaboration Service
   └── MySQL 8 127.0.0.1:3306
   └── MinIO / S3 compatible object storage
+
+API → Conversion Service 127.0.0.1:3001
+Conversion → API 127.0.0.1:3000（图片回调，不直连 MySQL/S3）
 ```
 
-当前单机版不引入 Docker、Redis 或多实例。API、协作服务、MySQL 和 MinIO API 不向公网开放，
+当前单机版不引入 Docker、Redis 或多实例。API、协作、转换服务、MySQL 和 MinIO API 不向公网开放，
 腾讯云安全组只放行 SSH、HTTP 和 HTTPS。
 
 ## 1. 前置条件
@@ -92,6 +95,20 @@ sudo editor /etc/weaveoffice/weaveoffice.env
 同一环境文件，因此使用同一个内部令牌；`/internal` 不配置到 Nginx。MySQL 协作持久化、文档版本
 存档、稳定图片和原始导入文件都要求将 `OBJECT_STORAGE_ENABLED` 设置为 `true`。该文件不能提交到 Git。
 
+2026-10-05 起还须部署独立转换服务，导入/导出不在 API 进程执行。API 配置
+`CONVERSION_INTERNAL_URL=http://127.0.0.1:3001`、`CONVERSION_INTERNAL_TOKEN`，然后复制专用文件：
+
+```bash
+sudo cp deploy/kubernetes/config/conversion.env.example /etc/weaveoffice/conversion.env
+sudo chown root:weaveoffice /etc/weaveoffice/conversion.env
+sudo chmod 640 /etc/weaveoffice/conversion.env
+sudo editor /etc/weaveoffice/conversion.env
+```
+
+在专用文件中改为 `CONVERSION_HOST=127.0.0.1`、`CONVERSION_API_INTERNAL_URL=http://127.0.0.1:3000`，
+token 与 API 一致；不复制数据库/S3 凭据。转换预算、一次性导出保存确认及四服务回归见
+[独立转换服务](office-conversion-service.md)。本次不新增数据库迁移。
+
 执行迁移：
 
 ```bash
@@ -158,22 +175,24 @@ Kubernetes 中可使用 ConfigMap 以 `subPath` 挂载同一文件。Nginx 模�
 ```bash
 sudo cp deploy/systemd/weaveoffice-api.service /etc/systemd/system/
 sudo cp deploy/systemd/weaveoffice-collaboration.service /etc/systemd/system/
+sudo cp deploy/systemd/weaveoffice-conversion.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now weaveoffice-api weaveoffice-collaboration
+sudo systemctl enable --now weaveoffice-conversion weaveoffice-api weaveoffice-collaboration
 ```
 
 检查状态和本机就绪探针：
 
 ```bash
-sudo systemctl status weaveoffice-api weaveoffice-collaboration
+sudo systemctl status weaveoffice-conversion weaveoffice-api weaveoffice-collaboration
 curl --fail http://127.0.0.1:3000/ready
 curl --fail http://127.0.0.1:1234/ready
+curl --fail http://127.0.0.1:3001/ready
 ```
 
 查看日志：
 
 ```bash
-sudo journalctl -u weaveoffice-api -u weaveoffice-collaboration -f
+sudo journalctl -u weaveoffice-conversion -u weaveoffice-api -u weaveoffice-collaboration -f
 ```
 
 ## 7. 配置 Nginx 和 HTTPS
@@ -256,7 +275,7 @@ sudo -u weaveoffice /usr/bin/node \
   --import tsx \
   scripts/migrate-database.ts
 sudo -u weaveoffice npm run build
-sudo systemctl restart weaveoffice-api weaveoffice-collaboration
+sudo systemctl restart weaveoffice-conversion weaveoffice-api weaveoffice-collaboration
 sudo systemctl reload nginx
 ```
 

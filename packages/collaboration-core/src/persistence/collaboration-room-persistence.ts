@@ -4,6 +4,9 @@ import { parseCollaborationRoomName, type CollaborationPersistenceStatus } from 
 import type { CollaborationPersistence } from './collaboration-persistence.js'
 
 interface PersistedRoomState {
+  received: number
+  saved: number
+  waiters: Set<{ target: number; resolve(): void; reject(error: Error): void }>
   document: WSSharedDoc
   documentId: string
   initialization: Promise<void>
@@ -38,6 +41,7 @@ export interface CollaborationPersistenceHealth {
   compactionWarningRooms: number
 }
 export interface CollaborationRoomPersistence {
+  captureExport(roomName: string, document: WSSharedDoc, timeoutMs?: number): { snapshot: Uint8Array; saved: Promise<void> }
   prepare(roomName: string, document: WSSharedDoc): Promise<void>
   release(roomName: string, document: WSSharedDoc): Promise<boolean>
   getStatus(roomName: string): CollaborationPersistenceStatus
@@ -73,6 +77,7 @@ export function createCollaborationRoomPersistence(
   const setStatus = (roomName: string, state: PersistedRoomState, status: CollaborationPersistenceStatus): void => {
     if (state.discarded || state.status === status) return
     state.status = status
+    if (status !== 'healthy') for (const waiter of [...state.waiters]) waiter.reject(new Error('Document persistence is not healthy.'))
     options.onStatusChange?.(roomName, state.document, status)
   }
   const compactRoom = async (state: PersistedRoomState): Promise<void> => {
@@ -104,6 +109,8 @@ export function createCollaborationRoomPersistence(
         return // Retain the failed increment and all later increments, in order.
       }
       state.pendingIndex += 1
+      state.saved += 1
+      for (const waiter of [...state.waiters]) if (waiter.target <= state.saved) waiter.resolve()
       state.updatesSinceCompaction += 1
       if (compactionThreshold > 0 && state.updatesSinceCompaction >= compactionThreshold) await compactRoom(state)
     }
@@ -120,6 +127,7 @@ export function createCollaborationRoomPersistence(
     do { queue = state.persistenceQueue; await queue } while (queue !== state.persistenceQueue)
   }
   const detach = (roomName: string, state: PersistedRoomState): void => {
+    for (const waiter of [...state.waiters]) waiter.reject(new Error('Document room was released or replaced.'))
     state.discarded = true
     state.document.off('update', state.updateListener)
     if (state.status !== 'healthy' && state.pendingUpdates.length > state.pendingIndex) {
@@ -143,6 +151,7 @@ export function createCollaborationRoomPersistence(
       const documentId = parseCollaborationRoomName(roomName)
       if (!documentId) throw new TypeError(`Invalid collaboration room name: ${roomName}`)
       const state: PersistedRoomState = {
+        received: 0, saved: 0, waiters: new Set(),
         document, documentId,
         initialization: Promise.resolve(), persistenceQueue: Promise.resolve(), recovery: null,
         pendingUpdates: [], pendingIndex: 0, status: 'healthy', discarded: false,
@@ -150,6 +159,7 @@ export function createCollaborationRoomPersistence(
         updateListener(update) {
           if (state.discarded) return
           state.pendingUpdates.push(update)
+          state.received++
           if (state.status === 'healthy') state.persistenceQueue = state.persistenceQueue.then(() => drain(roomName, state))
         },
       }
@@ -165,6 +175,20 @@ export function createCollaborationRoomPersistence(
         }
       })()
       try { await state.initialization } catch (error) { detach(roomName, state); throw error }
+    },
+    captureExport(roomName, document, timeoutMs = 15_000) {
+      const state = roomStates.get(roomName)
+      if (!state || state.discarded || state.document !== document || state.status !== 'healthy') throw new Error('Document persistence is unavailable.')
+      const target = state.received
+      // Capture before yielding: subsequent edits must not change this export.
+      const snapshot = Y.encodeStateAsUpdate(document)
+      const saved = target <= state.saved ? Promise.resolve() : new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => waiter.reject(new Error('Export persistence confirmation timed out.')), timeoutMs)
+        const finish = (error?: Error) => { clearTimeout(timer); state.waiters.delete(waiter); error ? reject(error) : resolve() }
+        const waiter = { target, resolve: () => finish(), reject: (error: Error) => finish(error) }
+        state.waiters.add(waiter)
+      })
+      return { snapshot, saved }
     },
     getStatus(roomName) { return roomStates.get(roomName)?.status ?? 'healthy' },
     recover(roomName, document) {

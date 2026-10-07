@@ -1,0 +1,96 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: conversion
+  namespace: weaveoffice
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: weaveoffice
+      app.kubernetes.io/component: conversion
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: weaveoffice
+        app.kubernetes.io/component: conversion
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: conversion
+          image: weaveoffice/conversion:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3001
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: "1"
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: conversion-config
+              mountPath: /etc/weaveoffice/conversion.env
+              subPath: conversion.env
+              readOnly: true
+            - name: temporary-files
+              mountPath: /tmp
+      volumes:
+        - name: conversion-config
+          configMap:
+            name: weaveoffice-conversion
+            items:
+              - key: conversion.env
+                path: conversion.env
+        - name: temporary-files
+          emptyDir:
+            sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: conversion
+  namespace: weaveoffice
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: weaveoffice
+    app.kubernetes.io/component: conversion
+  ports:
+    - name: http
+      port: 3001
+      targetPort: http

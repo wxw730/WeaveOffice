@@ -15,6 +15,8 @@ import {
   type SpreadsheetExporter,
 } from '@weaveoffice/spreadsheet-export'
 import type { FileService } from '@weaveoffice/files'
+import type { OfficeConversionClient } from '@weaveoffice/office-conversion'
+import { OfficeConversionError } from '@weaveoffice/shared'
 import {
   DOCX_MIME_TYPE,
   DocumentListsMetadataError,
@@ -28,6 +30,7 @@ interface ExportParams {
 
 interface ExportQuery {
   shareToken?: string
+  exportTicket?: string
 }
 
 const errorResponseSchema = {
@@ -158,6 +161,9 @@ function createContentDisposition(
 }
 
 export interface RegisterExportRoutesOptions {
+  admission?: () => (() => void) | undefined
+  conversion?: OfficeConversionClient
+  exportSnapshot?: (documentId: string, ticket: string, userId: string, generation: number) => Promise<Uint8Array>
   authentication: AuthenticationService
   documentExporter?: DocumentExporter
   files?: FileService
@@ -168,9 +174,10 @@ export function registerExportRoutes(
   server: ApiServer,
   options: RegisterExportRoutesOptions,
 ): void {
-  const { authentication, documentExporter, files, spreadsheetExporter } = options
+  const { authentication, documentExporter, files, spreadsheetExporter, conversion } = options
 
   const routeOptions = {
+    admission: options.admission,
     schema: {
       params: {
         type: 'object',
@@ -188,6 +195,7 @@ export function registerExportRoutes(
         type: 'object',
         additionalProperties: false,
         properties: {
+          exportTicket: { type: 'string', minLength: 36, maxLength: 36 },
           shareToken: {
             type: 'string',
             minLength: 32,
@@ -204,7 +212,7 @@ export function registerExportRoutes(
     },
   } as const
 
-  if (spreadsheetExporter) server.get<{
+  if (spreadsheetExporter || conversion) server.get<{
     Params: ExportParams
     Querystring: ExportQuery
   }>(
@@ -232,16 +240,16 @@ export function registerExportRoutes(
       }
 
       try {
-        const result = await spreadsheetExporter.exportXlsx(
-          request.params.collaborationKey,
-          {
+        const exportOptions = {
+            documentId: access.document.id,
+            signal: request.signal,
             readAccess: {
               currentUserId: access.user.userId,
               isOwner: access.role === 'owner',
             },
             ...(files
               ? {
-                  async resolveImage(source) {
+                  async resolveImage(source: string) {
                     const reference = parseDocumentFileSource(source)
                     if (!reference) return undefined
                     const image = await files.download(
@@ -255,8 +263,10 @@ export function registerExportRoutes(
                   }
                 }
               : {}),
-          },
-        )
+          }
+        const result = conversion
+          ? await conversion.exportOffice('xlsx', await requireExportSnapshot(options, access, request.params.collaborationKey, request.query.exportTicket), exportOptions)
+          : await spreadsheetExporter!.exportXlsx(request.params.collaborationKey, exportOptions)
         const response = reply
           .header('cache-control', 'no-store')
           .header(
@@ -272,6 +282,7 @@ export function registerExportRoutes(
         }
         return response.send(Buffer.from(result.data))
       } catch (error) {
+        if (error instanceof OfficeConversionError) return sendConversionError(reply, error)
         if (
           error instanceof SpreadsheetExportError ||
           error instanceof CollaborativeWorkbookDecodeError
@@ -283,7 +294,7 @@ export function registerExportRoutes(
     },
   )
 
-  if (documentExporter) server.get<{
+  if (documentExporter || conversion) server.get<{
     Params: ExportParams
     Querystring: ExportQuery
   }>(
@@ -311,11 +322,11 @@ export function registerExportRoutes(
       }
 
       try {
-        const data = await documentExporter.exportDocx(
-          request.params.collaborationKey,
-          files
+        const exportOptions = files
             ? {
-                async resolveImage(source) {
+                documentId: access.document.id,
+                signal: request.signal,
+                async resolveImage(source: string) {
                   const reference = parseDocumentFileSource(source)
                   if (!reference) return undefined
                   const image = await files.download(
@@ -328,8 +339,10 @@ export function registerExportRoutes(
                   }
                 },
               }
-            : undefined,
-        )
+            : undefined
+        const data = conversion
+          ? (await conversion.exportOffice('docx', await requireExportSnapshot(options, access, request.params.collaborationKey, request.query.exportTicket), exportOptions)).data
+          : await documentExporter!.exportDocx(request.params.collaborationKey, exportOptions)
         return reply
           .header('cache-control', 'no-store')
           .header(
@@ -339,6 +352,7 @@ export function registerExportRoutes(
           .type(DOCX_MIME_TYPE)
           .send(Buffer.from(data))
       } catch (error) {
+        if (error instanceof OfficeConversionError) return sendConversionError(reply, error)
         if (
           error instanceof DocumentExportError ||
           error instanceof CollaborativeDocumentDecodeError ||
@@ -350,4 +364,13 @@ export function registerExportRoutes(
       }
     },
   )
+}
+
+function sendConversionError(reply: ApiReply, error: OfficeConversionError) {
+  const code = error.code === 'COLLABORATIVE_WORKBOOK_VIEW_ACCESS_DENIED' ? 'XLSX_EXPORT_VIEW_ACCESS_DENIED' : error.code
+  return reply.code(error.statusCode).send({ error: { code, message: error.message } })
+}
+async function requireExportSnapshot(options: RegisterExportRoutesOptions, access: { user: { userId: string }; document: { collaborationGeneration: number } }, documentId: string, ticket?: string) {
+  if (!ticket || !options.exportSnapshot) throw new OfficeConversionError('EXPORT_CONFIRMATION_REQUIRED', '请打开文档，确认当前内容保存后再导出。', 409)
+  return options.exportSnapshot(documentId, ticket, access.user.userId, access.document.collaborationGeneration)
 }

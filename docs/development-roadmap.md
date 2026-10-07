@@ -41,7 +41,8 @@ WeaveOffice 是开源实时协同办公套件，当前先完成协作电子表�
 | 主数据库 | MySQL 8 | 业务数据、Yjs 增量和自动快照元数据 |
 | 对象存储 | MinIO（本地）、S3 兼容服务（生产） | Yjs 自动快照、XLSX、DOCX、图片、附件和归档 |
 | 分布式中间件 | Valkey 或 Redis | 跨实例广播、缓存、限流和会话 |
-| 后台任务 | BullMQ | 导入导出、快照压缩和统计聚合 |
+| 文件转换 | 独立 Node 子进程服务 | XLSX/DOCX 转换与可配置资源预算；首版同步等待 |
+| 后台任务（后续） | BullMQ，另行评估 | 任务中心、快照压缩和统计聚合；当前不引入 Redis/队列表 |
 | 日志与监控 | Pino、Prometheus、OpenTelemetry | 日志、指标和链路追踪 |
 | 部署 | Docker Compose，后期 Kubernetes | 单机和集群部署 |
 
@@ -133,18 +134,21 @@ Vue / Univer / Yjs
                           ├────────────> S3 / MinIO：Yjs 自动快照正文
                           └────────────> Valkey / Redis 跨实例广播
 
-BullMQ Worker
-├── XLSX / DOCX 导入导出
-├── 快照压缩
-└── 统计聚合
+Conversion Service（已接入，API 内部调用）
+├── XLSX / DOCX 转换与初始 Yjs 编码（每任务子进程）
+└── 图片通过短期签名 API 回调读取
+
+后台任务队列（后续评估）：快照压缩、任务中心、统计聚合
 ```
 
-当前采用单仓库 npm workspaces，三个运行应用和共享能力已经物理拆分：
+当前采用单仓库 npm workspaces，四个运行应用和共享能力已经物理拆分：
 
 ```text
 apps/web                    Vue / Univer / Yjs 客户端
 apps/api                    Express 业务 API
 apps/collaboration          Yjs WebSocket 协作服务
+apps/conversion             独立 Office 转换服务
+packages/office-conversion  二进制协议、转换客户端、配置与资源预算
 packages/auth               账号、会话和文档鉴权
 packages/database           MySQL 8 / mysql2 / 原生 SQL Migration
 packages/documents          文档及成员领域服务
@@ -158,8 +162,8 @@ packages/object-storage     S3 兼容对象存储抽象和 MinIO 适配器
 packages/shared             跨端稳定协议与工具
 ```
 
-三个应用可以独立启动和部署，但继续共用一个 Git 仓库和根级锁文件。前端不能依赖后端包，API
-不能依赖协作应用；跨应用代码只能通过 `packages/` 复用。后续 Worker 作为第四个应用加入。
+四个应用可以独立启动和部署，继续共用 Git 仓库和根级锁文件。前端不能依赖后端包，API
+不能依赖其他应用源码；跨应用复用共享包，通过 HTTP 调用转换和协作内部接口。
 
 ## 5. 开发路线图
 
@@ -527,12 +531,17 @@ Univer OSS `1.0.2` 的表格/文档功能对标基线、协同与文件转换边
      快照并增加 `collaboration_generation`；旧页面必须重新加载，不能把切换前内容重新合并回来。
    - 详细规则与部署边界见 `docs/document-versioning.md`。
 
-### 阶段 F：后台任务 Worker
+### 阶段 F：独立转换与后续后台任务
 
-1. 新增独立的 `apps/worker` 应用并接入 BullMQ。
-2. 异步处理 XLSX/DOCX 导入导出、图片处理和缩略图生成。
-3. 执行 Yjs 快照压缩、失败重试、任务进度和错误记录。
-4. 为后续每日统计聚合提供可复用任务基础设施。
+1. 2026-10-05 首版独立 `apps/conversion`，保持点击后等待结果，不增加任务中心、Redis/BullMQ
+   或数据库任务表；API 保留鉴权、事务、文件存储与失败补偿。✓
+2. 落实 AUD-09：实际 ZIP/XML 字节、物理样式空白格、合并覆盖、Word 表格及图片预算配置化；
+   每任务子进程、有限并发/等待、超时/取消回收。超限整份拒绝，不裁剪空白样式或图片。✓
+3. 落实 AUD-11：原 WebSocket 顺序冻结快照并等待已接收 MySQL 增量保存；一次性导出票据绑定
+   身份和代际。XLSX 在该快照上沿用 AUD-01 全量查看权限校验，不回退旧数据库数据。✓
+4. Docker/Compose/K8s 第四个镜像与专用 `conversion.env` 已补齐，无 DDL 变化；转换可独立扩容，
+   当前仅每副本容量限制，无全局任务调度。部署与验收见[独立转换服务](office-conversion-service.md)。✓
+5. 任务进度、可恢复任务队列、缩略图、快照压缩和统计聚合后续另行评估，未在本次引入。
 
 ### 阶段 G：文档统计与审计日志
 
@@ -543,7 +552,7 @@ Univer OSS `1.0.2` 的表格/文档功能对标基线、协同与文件转换边
 
 ### 阶段 H：生产环境基础设施完善
 
-0. 建立 Web、API、Collaboration 三个独立镜像目标和单副本 Compose 部署基线；前端协作地址与
+0. 建立 Web、API、Collaboration、Conversion 四个独立镜像目标和单副本 Compose 部署基线；前端协作地址与
    空闲时间均支持通过挂载 `runtime-config.json` 跨环境配置，数据库迁移作为独立发布任务执行。✓
    - 已补充内网 Kubernetes 单副本部署清单、离线镜像导入流程、外挂 `server.env`、`nginx.conf`、
      前端运行时配置、QingStor 内部 CA 挂载方式和 MySQL v0007 完整初始化 DDL；不在集群内重复部署
@@ -611,6 +620,12 @@ Univer OSS `1.0.2` 的表格/文档功能对标基线、协同与文件转换边
 
 ## 6. 当前开发焦点
 
+2026-10-07：修复表格远端选区高亮。真实双浏览器复现原生选区已变化但 UI Facade
+`SelectionChanged` 未触发，改为订阅同一实例的原生 `SheetsSelectionsService.selectionChanged$`；
+保留 Awareness 协议、原生高亮绘制及销毁清理，不改 Word、导入导出或持久化，不新增补丁。
+选区专项、常规编辑/数字格式以及 Word 光标/输入回归通过；已有图片只读 Facade 返回值
+基线差异未扩大修复。仅本次修复更新 Web；详见[修复记录](./spreadsheet-presence-regression-fix.md)。
+
 2026-10-04：按用户选择落实 AUD-12 A、AUD-14 B、AUD-16 A。图片上传失败不再自动
 Base64 兜底，保留历史读取；Excel/Word 版本预览补齐下载与初始化取消、迟到结果保护及
 资源清理；版本保存锁提前到提交编辑/获取快照前，统一捕获错误并在 finally 解锁。
@@ -646,21 +661,22 @@ AUD-11 未落库窗口，不裁剪文件、不新增 Univer 补丁或 DDL。详�
 当前文档页。异常房间无人后丢弃未保存增量并释放内存；快照合并失败只告警、保留持久化增量，
 正常触发点在冷却后重试，不阻止空房间释放。没有新增数据库字段、依赖或 Univer 补丁。
 详见 [持久化异常处理与验收](./collaboration-persistence-recovery.md)。当前授权修复范围为
-AUD-01、AUD-02、AUD-03、AUD-04、AUD-05、AUD-12、AUD-14、AUD-16；其他审计项暂不修改。
+AUD-01、AUD-02、AUD-03、AUD-04、AUD-05、AUD-12、AUD-14、AUD-16；2026-10-05 独立转换阶段
+另完成 AUD-09、AUD-11（见阶段 F），其他审计项暂不修改。
 
 阶段 B，以及阶段 C 的鉴权、文档生命周期、成员权限、首版分享和 XLSX 核心导入导出已经完成。
 Express API、MySQL 持久化、Cookie 会话、成员管理、分享链接角色与有效期，以及成员/分享
 viewer 的 WebSocket 协议级只读已经落地。首页可上传 `.xlsx` 并创建持久化协作文档；表格页面
-可以从 MySQL 中的 Yjs 内容下载 XLSX。导入和导出转换器均为独立包，后续可以不改变 API
-契约地迁移到 Worker。按照当前产品范围，分享密码和取消分享暂缓。大文档空单元格写入治理与
+可以通过保存确认下载 XLSX。导入和导出转换器均为独立包，现已在第四个转换服务执行。
+按照当前产品范围，分享密码和取消分享暂缓。大文档空单元格写入治理与
 新文档共享样式字典、WebSocket/Yjs 初始同步压缩以及腾讯云公网大文档性能验收已经完成，旧测试
 数据不做迁移。Word/DOCX 阶段的文档类型协议、创建入口、列表展示、独立路由、基础文字 Yjs
 模型、Univer Docs 增量适配、双窗口同步、刷新恢复、权限和协同安全撤销已经完成；行内样式、
 段落样式、标题、对齐方式与列表的增量 Yjs 映射也已完成。Word 表格和图片的稳定 ID、正文锚点、
 位置尺寸、双窗口同步与刷新恢复已经完成。DOCX 首版导入和导出均已完成：正文、样式表继承、
 主题字体/颜色、常规富文本、段落、标题/对齐、列表、表格、内嵌图片、页眉页脚和水平分隔线能够在服务端与当前 Word
-Yjs 模型双向转换；导入图片直接写入对象存储，Yjs 不保存图片 Base64；导出始终读取
-MySQL 中的最新协同状态。表格排序、共享筛选、会话级个人筛选、单元格批注，以及 XLSX 对共享
+Yjs 模型双向转换；导入图片直接写入对象存储，Yjs 不保存图片 Base64；导出读取同一 WebSocket
+顺序确认且 MySQL 增量已保存的冻结快照，不读取尚未落库的旧状态。表格排序、共享筛选、会话级个人筛选、单元格批注，以及 XLSX 对共享
 筛选与批注正文的双向映射已经完成；表格工作表/范围保护已通过稳定 ID Yjs 规则和 Univer 原生
 权限点接入，只有当前所有者可以管理保护规则。Univer 原生数据验证已通过 Schema v11 独立规则
 Map 接入协同，数字、整数、文本长度、日期、复选框、固定单选和固定多选可同步并刷新恢复，XLSX

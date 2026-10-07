@@ -3,7 +3,7 @@
 本文档适用于以下环境：
 
 - Kubernetes 统一部署平台；
-- 只部署 Web、API、Collaboration 三个 WeaveOffice 镜像；
+- 部署 Web、API、Collaboration、Conversion 四个 WeaveOffice 镜像；
 - MySQL 8 和青云 QingStor S3 已由内网平台提供；
 - 构建机不能直接向内网拉取镜像，需要离线复制镜像包，或导入内网镜像仓库；
 - 内网部署人员只接收镜像、配置文件和 SQL，不需要项目源代码；
@@ -16,15 +16,19 @@ deploy/kubernetes/
 ├── weaveoffice-web.yaml
 ├── weaveoffice-api.yaml
 ├── weaveoffice-collaboration.yaml
+├── weaveoffice-conversion.yaml
 ├── config/
 │   ├── server.env.example
+│   ├── conversion.env.example
 │   └── runtime-config.json
 └── mysql/
     └── weaveoffice-schema-v0007.sql
 ```
 
-真正复制到内网的交付物只有三个镜像、`server.env`、`nginx.conf`、`runtime-config.json` 和 MySQL
-DDL；三份 YAML 只作为可视化平台字段和原生 Kubernetes 配置的参考，不要求把源码目录导入内网。
+真正复制到内网的交付物只有四个镜像、`server.env`、`conversion.env`、`nginx.conf`、
+`runtime-config.json` 和 MySQL DDL；四份 YAML 只作为可视化平台配置参考，不要求导入源码。
+本次增加独立转换服务不改变数据库 Schema，已建库无需重新执行 DDL。
+详细预算与保存确认见[独立转换服务](office-conversion-service.md)。
 
 ## 1. 部署边界
 
@@ -42,6 +46,9 @@ web:8080（Nginx + Vue 静态资源）
 api、collaboration
   ├─ MySQL 8（内网托管服务）
   └─ QingStor S3（内网对象存储）
+
+api → conversion:3001（转换）
+conversion → api:3000（短期签名图片回调，不直连 MySQL/S3）
 ```
 
 Web 镜像内的 Nginx 已经处理 REST 和 WebSocket 反向代理。因此内网 Ingress 只需把整个站点转发到
@@ -68,7 +75,7 @@ MySQL 和 QingStor 不需要 Kubernetes PVC；Pod 重建不会丢失业务数据
 发布策略。直接扩成多个副本会让同一房间落到不同 Y.Doc，导致实时状态不完整。Web 和 API 后续可以
 独立增加副本。
 
-## 3. 构建三个离线镜像
+## 3. 构建四个离线镜像
 
 在项目根目录执行。以下以 Kubernetes 节点为 `linux/amd64`、版本为 `0.1.0` 为例：
 
@@ -81,9 +88,11 @@ docker buildx build --platform linux/amd64 --target api \
 
 docker buildx build --platform linux/amd64 --target collaboration \
   --tag weaveoffice/collaboration:0.1.0 --load .
+docker buildx build --platform linux/amd64 --target conversion \
+  --tag weaveoffice/conversion:0.1.0 --load .
 ```
 
-构建过程会执行前端和服务端 TypeScript 检查。分别导出三个镜像：
+构建过程会执行前端和服务端 TypeScript 检查。分别导出四个镜像：
 
 ```bash
 docker save --output weaveoffice-web-0.1.0.tar \
@@ -92,9 +101,11 @@ docker save --output weaveoffice-api-0.1.0.tar \
   weaveoffice/api:0.1.0
 docker save --output weaveoffice-collaboration-0.1.0.tar \
   weaveoffice/collaboration:0.1.0
+docker save --output weaveoffice-conversion-0.1.0.tar \
+  weaveoffice/conversion:0.1.0
 ```
 
-有内网镜像仓库时，推荐导入后重新标记并推送到内网仓库，再把三份 YAML 中的 `image` 改成实际
+有内网镜像仓库时，推荐导入后重新标记并推送到内网仓库，再把四份 YAML 中的 `image` 改成实际
 仓库地址。没有仓库时，必须把镜像导入每一个可能调度 WeaveOffice Pod 的节点：
 
 ```bash
@@ -102,14 +113,16 @@ docker save --output weaveoffice-collaboration-0.1.0.tar \
 docker load --input weaveoffice-web-0.1.0.tar
 docker load --input weaveoffice-api-0.1.0.tar
 docker load --input weaveoffice-collaboration-0.1.0.tar
+docker load --input weaveoffice-conversion-0.1.0.tar
 
 # containerd runtime
 ctr --namespace k8s.io images import weaveoffice-web-0.1.0.tar
 ctr --namespace k8s.io images import weaveoffice-api-0.1.0.tar
 ctr --namespace k8s.io images import weaveoffice-collaboration-0.1.0.tar
+ctr --namespace k8s.io images import weaveoffice-conversion-0.1.0.tar
 ```
 
-清单默认使用 `imagePullPolicy: IfNotPresent`，适用于内网仓库或节点预加载。三个镜像必须使用同一个
+清单默认使用 `imagePullPolicy: IfNotPresent`，适用于内网仓库或节点预加载。四个镜像必须使用同一个
 版本号，避免前后端协议版本不一致。
 
 ## 4. 初始化 MySQL
@@ -192,6 +205,10 @@ Pod 模板不可原地修改。
 | `nginx.conf` | `deploy/container/nginx.conf` | Web：`/etc/nginx/nginx.conf` |
 | `runtime-config.json` | `deploy/kubernetes/config/runtime-config.json` | Web：`/usr/share/nginx/html/runtime-config.json` |
 
+另建 ConfigMap `weaveoffice-conversion`，Key `conversion.env`，内容取自
+`deploy/kubernetes/config/conversion.env.example`，只读绑定 Conversion 的
+`/etc/weaveoffice/conversion.env`。不把 `server.env` 挂到转换服务，不配置数据库/S3 凭据。
+
 上传前可以把 `server.env.example` 重命名为 `server.env`，也可以在可视化平台中直接把它保存为
 `server.env` 这个 Key。测试环境不使用 Secret，MySQL 密码和 QingStor Access Key 也直接放入这个
 ConfigMap 文件。
@@ -204,6 +221,8 @@ ConfigMap 文件。
 必须修改：
 
 - `COLLABORATION_INTERNAL_TOKEN`：至少 32 位随机值；API 与 Collaboration 必须一致。
+- `CONVERSION_INTERNAL_URL=http://conversion:3001`：改为实际内部 Service 名。
+- `CONVERSION_INTERNAL_TOKEN`：API 和 `conversion.env` 必须一致；生产替换占位符。
 - `DATABASE_URL`：内网 MySQL URL。用户名或密码中的 `@`、`:`、`/`、`#`、`%` 等保留字符必须
   URL 编码，不能使用 `localhost`。
 - `OBJECT_STORAGE_ENDPOINT`：Pod 可以访问的 QingStor S3 Endpoint。当前内网没有 HTTPS 时使用
@@ -216,6 +235,11 @@ ConfigMap 文件。
 API 和 Collaboration 镜像的默认启动命令会自动尝试读取 `/etc/weaveoffice/server.env`，所以可视化
 平台不需要改写 Entrypoint 或启动参数。文件没有挂载时，镜像仍兼容原来的环境变量注入方式。
 
+Conversion 的 Dockerfile 同样自带启动命令并读取 `/etc/weaveoffice/conversion.env`；文件中
+`CONVERSION_API_INTERNAL_URL=http://api:3000` 改为实际 API Service 名。默认 1 个并行转换、
+无排队、60 秒期限、子进程 heap 768 MiB；参考 Pod requests 1 CPU/512 Mi、limits 2 CPU/2 Gi。
+只开放 API→Conversion:3001、Conversion→API:3000 内部网络，不新增浏览器入口或 PVC。
+
 ### 5.2 Web 配置
 
 `webSocketUrl` 默认使用同源 `/collaboration`，无需写死域名；`roomIdleTimeoutMinutes` 是前端无操作
@@ -225,15 +249,16 @@ Nginx 主配置文件，不覆盖镜像自带的 `/etc/nginx/mime.types`。
 
 ## 6. 修改镜像地址
 
-分别修改以下三处：
+分别修改以下四份文件：
 
 ```text
 deploy/kubernetes/weaveoffice-web.yaml           weaveoffice/web:0.1.0
 deploy/kubernetes/weaveoffice-api.yaml           weaveoffice/api:0.1.0（Job 和 Deployment 两处）
 deploy/kubernetes/weaveoffice-collaboration.yaml weaveoffice/collaboration:0.1.0
+deploy/kubernetes/weaveoffice-conversion.yaml    weaveoffice/conversion:0.1.0
 ```
 
-如果镜像仓库需要认证，按内网规范创建 `imagePullSecret` 并加入三个 Pod 的
+如果镜像仓库需要认证，按内网规范创建 `imagePullSecret` 并加入四个 Pod 的
 `spec.imagePullSecrets`。不要把仓库密码直接写在 YAML 中。
 
 ## 7. 部署顺序
@@ -261,14 +286,16 @@ kubectl apply \
   --selector=app.kubernetes.io/component=api
 ```
 
-只有应用迁移成功或 DBA 确认 DDL 完成后，才启动 Collaboration 和 Web：
+只有应用迁移成功或 DBA 确认 DDL 完成后，才启动其余服务：
 
 ```bash
 kubectl apply --filename=deploy/kubernetes/weaveoffice-collaboration.yaml
+kubectl apply --filename=deploy/kubernetes/weaveoffice-conversion.yaml
 kubectl apply --filename=deploy/kubernetes/weaveoffice-web.yaml
 
 kubectl --namespace weaveoffice rollout status deployment/api
 kubectl --namespace weaveoffice rollout status deployment/collaboration
+kubectl --namespace weaveoffice rollout status deployment/conversion
 kubectl --namespace weaveoffice rollout status deployment/web
 ```
 
@@ -328,6 +355,8 @@ kubectl --namespace weaveoffice exec deployment/api -- \
 4. 保存手动版本并打开版本预览；
 5. 删除所有浏览器连接并重启 Collaboration Pod，再次打开确认文档恢复；
 6. 检查 QingStor 中存在图片、版本或自动快照对象，MySQL 中只存在对象键和 Yjs 增量。
+7. 分别导入 XLSX/DOCX；双浏览器连续编辑后立即导出，检查最新内容、空白样式和图片保留。
+8. Conversion 不可用或满额时导入导出明确报错，普通编辑/协作仍可用；MySQL 保存失败时拒绝导出。
 
 ## 10. 配置变更与发布
 
@@ -335,11 +364,13 @@ kubectl --namespace weaveoffice exec deployment/api -- \
 
 - 修改 `server.env`：重启 API 和 Collaboration；
 - 修改 `nginx.conf` 或 `runtime-config.json`：重启 Web。
+- 修改 `conversion.env`：重启 Conversion；改转换 token 时同时更新并重启 API。
 
-这三个文件都在进程启动时读取，更新 ConfigMap 后不会在运行中的进程内自动热加载。
+服务端配置在进程启动时读取，不热加载；Web 运行时配置在浏览器重新加载页面时读取。
 
-新版本发布顺序固定为：备份 MySQL 和 QingStor → 导入三个同版本镜像 → 运行一次迁移 Job →
-发布 API → 发布 Collaboration → 发布 Web → 双客户端回归。数据库迁移只向前执行，回滚镜像前必须
+新版本发布顺序为：备份 MySQL 和 QingStor → 导入四个同版本镜像 → 有 Schema 变化才运行迁移 →
+发布 Conversion/API/Collaboration → 发布 Web → 双客户端回归。首次引入保存确认协议需协调更新
+Web/API/Collaboration，不能混用旧服务。本次不需要 DDL 变更。数据库迁移只向前执行，回滚前必须
 确认旧代码兼容新 Schema。
 
 ## 11. 数据备份责任
@@ -348,8 +379,8 @@ kubectl --namespace weaveoffice exec deployment/api -- \
 
 - MySQL 一致性备份；
 - QingStor Bucket 对应时间点的数据；
-- 当前三个镜像的版本号；
-- `server.env` 中非临时配置的安全备份。
+- 当前四个镜像的版本号；
+- `server.env`、`conversion.env` 中非临时配置的安全备份。
 
 只备份 MySQL 会缺少自动快照、文档版本、图片和原始导入文件；只备份 QingStor 会缺少用户、权限、
 文档元数据和快照后的 Yjs 增量。两者应由内网备份系统按相同恢复点管理。

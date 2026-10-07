@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import 'element-plus/es/components/base/style/css'
@@ -41,11 +41,14 @@ const StandaloneSpreadsheet = defineAsyncComponent({
 const authenticationEnabled = import.meta.env.VITE_DISABLE_AUTH !== 'true'
 const documentTitle = ref('')
 const exporting = ref(false)
+let exportController: AbortController | undefined
+onBeforeUnmount(() => exportController?.abort())
 const errorMessage = useErrorMessage()
 const readOnly = ref(false)
 const documentRole = ref<DocumentMemberRole>('viewer')
 const spreadsheet = ref<{
   recoverPersistence(): void
+  prepareExport(): Promise<string>
   createVersionSnapshot(): Promise<Uint8Array | null>
 } | null>(null)
 const roomActive = ref(true)
@@ -110,6 +113,7 @@ const persistenceSuspension = usePersistenceSuspension(roomIdleTimeout, () => wi
 const { status: persistenceStatus, paused: persistencePaused } = persistenceSuspension
 
 watch(documentId, () => {
+  exportController?.abort()
   persistenceSuspension.reset()
   documentTitle.value = ''
   errorMessage.close()
@@ -134,14 +138,24 @@ const handleExport = async (): Promise<void> => {
 
   exporting.value = true
   errorMessage.close()
+  const exportingDocumentId = documentId.value
+  const exportingTitle = documentTitle.value
+  const exportingShare = shareToken.value
+  const controller = new AbortController()
+  exportController = controller
 
   try {
+    if (!spreadsheet.value) throw new Error('表格尚未就绪。')
+    const ticket = await spreadsheet.value.prepareExport()
+    if (!roomActive.value || persistencePaused.value || documentId.value !== exportingDocumentId) return
     const file = await exportXlsxDocument(
-      documentId.value,
-      documentTitle.value,
-      shareToken.value,
+      exportingDocumentId,
+      exportingTitle,
+      exportingShare,
+      ticket,
+      controller.signal,
     )
-    if (persistencePaused.value) return
+    if (!roomActive.value || persistencePaused.value || documentId.value !== exportingDocumentId) return
     const url = URL.createObjectURL(file.blob)
     const link = document.createElement('a')
     link.href = url
@@ -158,11 +172,13 @@ const handleExport = async (): Promise<void> => {
       })
     }
   } catch (error) {
+    if (controller.signal.aborted) return
     errorMessage.show(toErrorPresentation(error, {
       title: '导出失败',
       message: '暂时无法生成 XLSX 文件，请稍后重试。',
     }))
   } finally {
+    if (exportController === controller) exportController = undefined
     exporting.value = false
   }
 }

@@ -43,6 +43,8 @@ import JSZip from 'jszip'
 import {
   createDocumentFileSource,
   MAX_XLSX_FILE_SIZE_BYTES,
+  DEFAULT_OFFICE_CONVERSION_LIMITS,
+  type OfficeConversionLimits,
   type CollaborativeSpreadsheetFilterColumn,
   type SpreadsheetInterchangeFeatures,
   type SpreadsheetInterchangeImage,
@@ -53,10 +55,6 @@ import {
 
 export { MAX_XLSX_FILE_SIZE_BYTES, XLSX_MIME_TYPE } from '@weaveoffice/shared'
 
-const MAX_WORKSHEETS = 100
-const MAX_ROWS_PER_SHEET = 100_000
-const MAX_COLUMNS_PER_SHEET = 16_384
-const MAX_CONTENT_CELLS = 500_000
 const EXCEL_MAX_COLUMNS = 16_384
 const DEFAULT_ROW_COUNT = 100
 const DEFAULT_COLUMN_COUNT = 26
@@ -131,6 +129,7 @@ export interface ImportXlsxOptions {
   fileName: string
   workbookId?: string
   title?: string
+  limits?: OfficeConversionLimits
 }
 
 export interface SpreadsheetImporter {
@@ -248,11 +247,11 @@ function isZipFile(data: Uint8Array): boolean {
   )
 }
 
-function assertImportableFile(data: Uint8Array, fileName: string): void {
-  if (data.byteLength > MAX_XLSX_FILE_SIZE_BYTES) {
+function assertImportableFile(data: Uint8Array, fileName: string, maximumBytes = MAX_XLSX_FILE_SIZE_BYTES): void {
+  if (data.byteLength > maximumBytes) {
     throw new SpreadsheetImportError(
       'XLSX_FILE_TOO_LARGE',
-      'XLSX 文件不能超过 20 MB。',
+      `XLSX 文件不能超过 ${Math.floor(maximumBytes / 1024 / 1024)} MB。`,
     )
   }
 
@@ -1522,12 +1521,13 @@ function advanceImageAnchor(
   start: SpreadsheetInterchangeImage['from'],
   width: number,
   height: number,
+  limits: Readonly<OfficeConversionLimits>,
 ): SpreadsheetInterchangeImage['from'] {
   let column = start.column
   let columnOffset = start.columnOffset + width
   while (
     columnOffset >= getWorksheetColumnWidth(worksheet, column) &&
-    column < MAX_COLUMNS_PER_SHEET - 1
+    column < limits.maxColumns - 1
   ) {
     columnOffset -= getWorksheetColumnWidth(worksheet, column)
     column += 1
@@ -1537,7 +1537,7 @@ function advanceImageAnchor(
   let rowOffset = start.rowOffset + height
   while (
     rowOffset >= getWorksheetRowHeight(worksheet, row) &&
-    row < MAX_ROWS_PER_SHEET - 1
+    row < limits.maxRows - 1
   ) {
     rowOffset -= getWorksheetRowHeight(worksheet, row)
     row += 1
@@ -1598,6 +1598,7 @@ function mapWorksheetImages(
   workbook: Workbook,
   worksheet: Worksheet,
   imageFilesByMediaId: Map<number, SpreadsheetImportedImageFile>,
+  limits: Readonly<OfficeConversionLimits>,
 ): { images: SpreadsheetInterchangeImage[]; warnings: string[] } {
   const images: SpreadsheetInterchangeImage[] = []
   const warnings = new Set<string>()
@@ -1620,6 +1621,11 @@ function mapWorksheetImages(
     }
 
     const range = entry.range as unknown as ExcelImageRange
+    for (const anchor of [range.tl, range.br]) {
+      if (anchor && (!Number.isFinite(anchor.row) || !Number.isFinite(anchor.col) || anchor.row < 0 || anchor.col < 0 || anchor.row >= limits.maxRows || anchor.col >= limits.maxColumns)) {
+        throw new SpreadsheetImportError('XLSX_WORKBOOK_TOO_LARGE', `工作表“${worksheet.name}”的图片锚点超过配置的行列限制。`)
+      }
+    }
     const from = mapImageAnchor(worksheet, range.tl)
     let to: SpreadsheetInterchangeImage['from']
     let width: number
@@ -1627,7 +1633,7 @@ function mapWorksheetImages(
     if (range.ext) {
       width = Math.max(1, Math.round(range.ext.width))
       height = Math.max(1, Math.round(range.ext.height))
-      to = advanceImageAnchor(worksheet, from, width, height)
+      to = advanceImageAnchor(worksheet, from, width, height, limits)
     } else if (range.br) {
       to = mapImageAnchor(worksheet, range.br)
       const start = imageAnchorAbsolutePosition(worksheet, from)
@@ -1676,11 +1682,12 @@ function assertWorksheetSize(
   rowCount: number,
   columnCount: number,
   worksheetName: string,
+  limits = DEFAULT_OFFICE_CONVERSION_LIMITS,
 ): void {
-  if (rowCount > MAX_ROWS_PER_SHEET || columnCount > MAX_COLUMNS_PER_SHEET) {
+  if (rowCount > limits.maxRows || columnCount > limits.maxColumns) {
     throw new SpreadsheetImportError(
       'XLSX_WORKBOOK_TOO_LARGE',
-      `工作表“${worksheetName}”超过 ${MAX_ROWS_PER_SHEET} 行或 ${MAX_COLUMNS_PER_SHEET} 列的导入限制。`,
+      `工作表“${worksheetName}”超过 ${limits.maxRows} 行或 ${limits.maxColumns} 列的导入限制。`,
     )
   }
 }
@@ -1724,6 +1731,7 @@ function mapWorksheet(
   themeColors: ReadonlyMap<number, string>,
   dataValidations: readonly SpreadsheetInterchangeDataValidationRule[] = [],
   images: readonly SpreadsheetInterchangeImage[] = [],
+  limits = DEFAULT_OFFICE_CONVERSION_LIMITS,
 ): Partial<IWorksheetData> {
   const merges = worksheet.model.merges
     .map(parseMerge)
@@ -1763,7 +1771,7 @@ function mapWorksheet(
     imageRowCount,
   )
 
-  assertWorksheetSize(resolvedRowCount, importedColumnCount, worksheet.name)
+  assertWorksheetSize(resolvedRowCount, importedColumnCount, worksheet.name, limits)
 
   const cellData: NonNullable<IWorksheetData['cellData']> = {}
   const rowData: NonNullable<IWorksheetData['rowData']> = {}
@@ -1786,10 +1794,10 @@ function mapWorksheet(
 
       populatedCellCount.value += 1
       if (value) contentCellCount.value += 1
-      if (contentCellCount.value > MAX_CONTENT_CELLS) {
+      if (contentCellCount.value > limits.maxContentCells) {
         throw new SpreadsheetImportError(
           'XLSX_WORKBOOK_TOO_LARGE',
-          `工作簿中有内容的单元格不能超过 ${MAX_CONTENT_CELLS} 个；纯样式空白单元格不受此限制。`,
+          `工作簿中有内容的单元格不能超过 ${limits.maxContentCells} 个；纯样式空白单元格不受此限制。`,
         )
       }
 
@@ -1886,7 +1894,8 @@ export async function importXlsxWorkbook(
   data: Uint8Array,
   options: ImportXlsxOptions,
 ): Promise<SpreadsheetImportResult> {
-  assertImportableFile(data, options.fileName)
+  const limits = options.limits ?? DEFAULT_OFFICE_CONVERSION_LIMITS
+  assertImportableFile(data, options.fileName, limits.maxInputBytes)
 
   const source = new ExcelJS.Workbook()
   try {
@@ -1909,10 +1918,10 @@ export async function importXlsxWorkbook(
       'XLSX 文件中没有可导入的工作表。',
     )
   }
-  if (source.worksheets.length > MAX_WORKSHEETS) {
+  if (source.worksheets.length > limits.maxWorksheets) {
     throw new SpreadsheetImportError(
       'XLSX_WORKBOOK_TOO_LARGE',
-      `工作簿不能超过 ${MAX_WORKSHEETS} 个工作表。`,
+      `工作簿不能超过 ${limits.maxWorksheets} 个工作表。`,
     )
   }
 
@@ -1936,6 +1945,7 @@ export async function importXlsxWorkbook(
       source,
       worksheet,
       imageFilesByMediaId,
+      limits,
     )
     warnings.push(...dataValidationResult.warnings)
     warnings.push(...imageResult.warnings)
@@ -1950,6 +1960,7 @@ export async function importXlsxWorkbook(
       themeColors,
       dataValidationResult.rules,
       imageResult.images,
+      limits,
     )
     const rawNotes = rawFilters[index]?.notes
     const notes = rawNotes ?? mapWorksheetNotes(worksheet)

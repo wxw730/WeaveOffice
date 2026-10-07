@@ -1,4 +1,20 @@
 import type { CollaborationAccessRefresh } from '@weaveoffice/shared'
+import { OfficeConversionError } from '@weaveoffice/shared'
+import { readBoundedBody } from '@weaveoffice/office-conversion'
+
+export function createCollaborationExportSnapshotLoader(options: { baseUrl: string; token: string }) {
+  return async (documentId: string, ticket: string, userId: string, generation: number): Promise<Uint8Array> => {
+    try {
+      const query = new URLSearchParams({ documentId, userId, generation: String(generation) })
+      const response = await fetch(`${options.baseUrl}/internal/exports/${encodeURIComponent(ticket)}?${query}`, { headers: { authorization: `Bearer ${options.token}` }, signal: AbortSignal.timeout(10_000) })
+      if (!response.ok || !response.body || response.headers.get('content-type') !== 'application/vnd.weaveoffice.yjs-update') throw new OfficeConversionError('EXPORT_CONFIRMATION_INVALID', '导出确认已失效或版本已变化，请重新导出。', 409)
+      return readBoundedBody(response.body, 128 * 1024 * 1024)
+    } catch (error) {
+      if (error instanceof OfficeConversionError) throw error
+      throw new OfficeConversionError('EXPORT_CONFIRMATION_UNAVAILABLE', '无法取得已保存的导出内容，请稍后重试。')
+    }
+  }
+}
 
 export interface CollaborationDocumentRestorer {
   restore(documentId: string, snapshot: Uint8Array): Promise<number>

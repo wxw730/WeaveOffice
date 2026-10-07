@@ -66,6 +66,7 @@ export interface CollaborativeSpreadsheetLifecycle {
   readonly testDriver: CollaborativeSpreadsheetTestDriver
   createVersionSnapshot(): Promise<Uint8Array>
   recoverPersistence(): void
+  prepareExport(): Promise<string>
   dispose(): void
 }
 
@@ -177,6 +178,11 @@ export async function createCollaborativeSpreadsheetLifecycle(
       documentId: options.documentId,
       testDriver,
       recoverPersistence() { activeCollaborationSession.recoverPersistence() },
+      async prepareExport() {
+        await spreadsheetSession?.commitPendingEdits()
+        if (finalized || editingPaused) throw new Error('文档已关闭或保存异常，无法导出。')
+        return activeCollaborationSession.prepareExport()
+      },
       async createVersionSnapshot() {
         await spreadsheetSession?.commitPendingEdits()
         return activeCollaborationSession.encodeSnapshot()

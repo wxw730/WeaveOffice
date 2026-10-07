@@ -262,12 +262,16 @@ export async function exportXlsxDocument(
   collaborationKey: string,
   title: string,
   shareToken?: string,
+  exportTicket?: string,
+  signal?: AbortSignal,
 ): Promise<SpreadsheetExportFile> {
-  const query = shareToken
-    ? `?shareToken=${encodeURIComponent(shareToken)}`
-    : ''
+  const params = new URLSearchParams()
+  if (shareToken) params.set('shareToken', shareToken)
+  if (exportTicket) params.set('exportTicket', exportTicket)
+  const query = params.size ? `?${params}` : ''
   const response = await requestApi(
     `/api/v1/documents/${encodeURIComponent(collaborationKey)}/export/xlsx${query}`,
+    { signal },
   )
 
   if (!response.ok) {
@@ -298,12 +302,16 @@ export async function exportDocxDocument(
   collaborationKey: string,
   title: string,
   shareToken?: string,
+  exportTicket?: string,
+  signal?: AbortSignal,
 ): Promise<DocumentExportFile> {
-  const query = shareToken
-    ? `?shareToken=${encodeURIComponent(shareToken)}`
-    : ''
+  const params = new URLSearchParams()
+  if (shareToken) params.set('shareToken', shareToken)
+  if (exportTicket) params.set('exportTicket', exportTicket)
+  const query = params.size ? `?${params}` : ''
   const response = await requestApi(
     `/api/v1/documents/${encodeURIComponent(collaborationKey)}/export/docx${query}`,
+    { signal },
   )
 
   if (!response.ok) {

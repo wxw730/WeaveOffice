@@ -6,7 +6,7 @@ import * as encoding from 'lib0/encoding'
 import { WebSocket as WebSocketClass, type RawData, type WebSocket } from 'ws'
 import * as awarenessProtocol from 'y-protocols/awareness'
 import * as syncProtocol from 'y-protocols/sync'
-import { COLLABORATION_PERSISTENCE_MESSAGE_TYPE, type CollaborationPersistenceStatus } from '@weaveoffice/shared'
+import { COLLABORATION_PERSISTENCE_MESSAGE_TYPE, COLLABORATION_EXPORT_MESSAGE_TYPE, type CollaborationPersistenceStatus } from '@weaveoffice/shared'
 
 const MESSAGE_SYNC = 0
 const MESSAGE_AWARENESS = 1
@@ -61,6 +61,12 @@ function handleMessage(
     const decoder = decoding.createDecoder(toUint8Array(message))
     const messageType = decoding.readVarUint(decoder)
 
+    if (messageType === COLLABORATION_EXPORT_MESSAGE_TYPE) {
+      const id = decoding.readVarString(decoder)
+      if (/^[0-9a-f-]{36}$/u.test(id)) options.onExport?.(id)
+      return
+    }
+
     if (messageType === COLLABORATION_PERSISTENCE_MESSAGE_TYPE) {
       if (decoding.readVarString(decoder) === 'recover') options.onRecover?.()
       return
@@ -94,8 +100,18 @@ function handleMessage(
 }
 
 interface GuardedConnectionOptions {
+  onExport?(requestId: string): void
   canWrite(): boolean
   onRecover?(): void
+}
+
+export function sendExportConfirmation(document: WSSharedDoc, websocket: WebSocket, requestId: string, ticket: string, error = ''): void {
+  const encoder = encoding.createEncoder()
+  encoding.writeVarUint(encoder, COLLABORATION_EXPORT_MESSAGE_TYPE)
+  encoding.writeVarString(encoder, requestId)
+  encoding.writeVarString(encoder, ticket)
+  encoding.writeVarString(encoder, error)
+  send(document, websocket, encoding.toUint8Array(encoder))
 }
 
 export function sendPersistenceStatus(document: WSSharedDoc, websocket: WebSocket, status: CollaborationPersistenceStatus): void {

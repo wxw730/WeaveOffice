@@ -22,6 +22,7 @@ export interface ApiRequest<
   headers: Request['headers']
   params: Params
   query: Querystring
+  signal?: AbortSignal
 }
 
 export interface ApiReply {
@@ -48,6 +49,8 @@ interface JsonSchema {
 }
 
 interface RouteOptions {
+  // Reserve capacity before buffering raw uploads; undefined means reject.
+  admission?: () => (() => void) | undefined
   rawBody?: {
     bodyLimit: number
     contentTypes: readonly string[]
@@ -458,7 +461,24 @@ class ExpressApiServer implements ApiServer {
         : []),
     ]
 
-    this.app[method](path, ...rawParser, async (request, response, next) => {
+    const admission: express.RequestHandler = (_request, response, next) => {
+      if (!options.admission) { next(); return }
+      const release = options.admission()
+      if (!release) {
+        response.status(503).json({ error: { code: 'CONVERSION_BUSY', message: '导入导出服务繁忙，请稍后重试。' } })
+        return
+      }
+      let released = false
+      const controller = new AbortController()
+      const cleanup = () => { if (!released) { released = true; release() } }
+      const earlyFinish = () => { if (!response.writableEnded) controller.abort(); if (!response.locals.conversionRunning) cleanup() }
+      response.locals.releaseConversion = cleanup
+      response.locals.conversionAbort = controller
+      response.once('finish', earlyFinish)
+      response.once('close', earlyFinish)
+      next()
+    }
+    this.app[method](path, admission, ...rawParser, async (request, response, next) => {
       const schema = options.schema
 
       if (
@@ -476,6 +496,7 @@ class ExpressApiServer implements ApiServer {
         headers: request.headers,
         params: request.params,
         query: request.query,
+        signal: (response.locals.conversionAbort as AbortController | undefined)?.signal,
       } as ApiRequest<
         Types extends { Body: infer Body } ? Body : unknown,
         Types extends { Params: infer Params extends object }
@@ -487,10 +508,14 @@ class ExpressApiServer implements ApiServer {
       >
 
       try {
+        response.locals.conversionRunning = true
         const result = await handler(apiRequest, createReply(response))
         if (!response.headersSent && result !== undefined) response.send(result)
       } catch (error) {
         next(error)
+      } finally {
+        const release: unknown = response.locals.releaseConversion
+        if (typeof release === 'function') release()
       }
     })
   }
