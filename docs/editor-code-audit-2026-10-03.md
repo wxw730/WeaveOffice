@@ -203,6 +203,9 @@ API 只验证整份文档访问权，传入导出器的附加能力只有图片�
 
 ### AUD-07：维度缓存频繁清空，删表后监听器仍保留
 
+后续状态（2026-10-07）：按用户选择落实方案 B（精确失效、订阅回收），原始检查描述保留；
+更深的模型复用/结构协调优化未实施。见[修复与验收记录](./editor-cache-optimization.md)。
+
 位置：`packages/shared/src/spreadsheet-dimension-order.ts:53`、`:80`；`local-collaborative-workbook.ts:1708`；`create-standalone-spreadsheet.ts:795`；`univer-yjs-structure-adapter.ts:375`。
 
 每个工作表缓存都订阅整个 Y.Doc 的 `beforeObserverCalls`，每次事务都清空行/列缓存，而非仅在结构变化时清空。`getSheet` 还运行结构修复事务及位置初始化扫描；远端单元格回放前又对所有原生工作表比较结构。大行数、多个工作表时会放大普通输入的成本。
@@ -265,6 +268,9 @@ load 在快照行的共享锁/事务中等待 S3；compact 先 `FOR UPDATE` 锁�
 
 ### AUD-13：图片缓存的长会话回收及失败重试不足
 
+后续状态（2026-10-07）：按用户选择落实方案 B（有界缓存、失败清理、安全预览释放），
+未建立全绘图活跃引用计数，未删除业务文件。见[修复与验收记录](./editor-cache-optimization.md)。
+
 位置：`document-image-service.ts:126`、`:175`、`:206`、`:241`（位于 `apps/web/src/features/documents/`）。
 
 Blob URL 和图片元素缓存在编辑器整个生命周期内保留，主要在 dispose 时清空；删除某张图片没有对应的回收入口。HTTP 图片元素进入缓存后，没有看到失败时移除或重试策略。
@@ -284,6 +290,9 @@ Blob URL 和图片元素缓存在编辑器整个生命周期内保留，主要�
 建议方向：预览复用主编辑器的取消/资源归属机制，创建完成后检查是否已卸载，必要时立即 dispose。下一轮验收快速打开关闭大版本、切换不同类型预览和内存/监听器计数。
 
 ### AUD-15：条件格式单条变化导致本地整组重建
+
+后续状态（2026-10-07）：按用户选择落实方案 A（身份/顺序相同则增量更新，否则原重建兜底）。
+见[修复与验收记录](./editor-cache-optimization.md)。
 
 位置：`apps/web/src/features/collaborative-sheet/adapters/univer-yjs-conditional-formatting-adapter.ts:264`。
 

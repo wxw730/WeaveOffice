@@ -20,6 +20,7 @@ import {
   documentFilePath,
   type DocumentImageStorageContext,
 } from './document-image-model'
+import { DocumentImageCache, type DocumentImageCacheLimits } from './document-image-cache'
 
 export {
   materializeDocumentImageCellData,
@@ -107,13 +108,15 @@ function uploadStatusFromError(error: unknown): ImageUploadStatusType {
 /** Uploads editor images before Univer creates the drawing model. */
 export class DocumentImageIoService implements IImageIoServiceContract {
   private readonly changes = new Subject<number>()
-  private readonly imageSources = new Map<string, HTMLImageElement>()
-  private readonly objectUrls = new Set<string>()
+  private readonly cache: DocumentImageCache
   private waitCount = 0
+  private disposed = false
 
   readonly change$: Observable<number> = this.changes.asObservable()
 
-  constructor(private readonly context: DocumentImageStorageContext) {}
+  constructor(private readonly context: DocumentImageStorageContext, limits?: Readonly<DocumentImageCacheLimits>) {
+    this.cache = new DocumentImageCache(limits)
+  }
 
   setWaitCount(count: number): void {
     this.waitCount = count
@@ -137,14 +140,23 @@ export class DocumentImageIoService implements IImageIoServiceContract {
       throw new Error(ImageUploadStatusType.ERROR_EXCEED_SIZE)
     }
 
+    const preview = this.cache.reservePreview(imageFile.size)
+    if (!preview) {
+      this.finishWaiting()
+      throw new Error(ImageUploadStatusType.ERROR_IMAGE)
+    }
+    let previewReturned = false
+
     try {
       const uploaded = await uploadDocumentImage(this.context, imageFile)
       const source = createDocumentFileSource(
         uploaded.id,
         fileExtension(uploaded),
       )
-      const objectUrl = URL.createObjectURL(imageFile)
-      this.objectUrls.add(objectUrl)
+      const objectUrl = this.cache.createPreview(preview, imageFile)
+      // The editor may have been closed while the upload was in flight.
+      if (!objectUrl) throw new Error(ImageUploadStatusType.ERROR_IMAGE)
+      previewReturned = true
       return {
         imageId: uploaded.id,
         // Univer's drawing update controller sends URL sources straight to
@@ -160,6 +172,7 @@ export class DocumentImageIoService implements IImageIoServiceContract {
     } catch (error) {
       throw new Error(uploadStatusFromError(error))
     } finally {
+      if (!previewReturned) this.cache.releaseReservation(preview)
       this.finishWaiting()
     }
   }
@@ -168,6 +181,7 @@ export class DocumentImageIoService implements IImageIoServiceContract {
     source: string,
     imageSourceType: ImageSourceType,
   ): HTMLImageElement | null {
+    if (this.disposed) return null
     // Persisted and imported drawings can keep their original BASE64 type
     // after the binary source has been replaced by our stable file marker.
     // Always resolve that marker before branching on Univer's source type;
@@ -175,12 +189,12 @@ export class DocumentImageIoService implements IImageIoServiceContract {
     // to HTMLImageElement.src and the browser rejects the private protocol.
     const reference = parseDocumentFileSource(source)
     if (reference) {
-      const cached = this.imageSources.get(source)
+      const cached = this.cache.get(source)
       if (cached) return cached
 
       const image = new Image()
       image.src = documentFilePath(this.context, reference.fileId)
-      this.imageSources.set(source, image)
+      this.cache.set(source, image)
       return image
     }
 
@@ -189,7 +203,7 @@ export class DocumentImageIoService implements IImageIoServiceContract {
       image.src = source
       return image
     }
-    return this.imageSources.get(source) ?? null
+    return this.cache.get(source)
   }
 
   addImageSourceCache(
@@ -198,7 +212,12 @@ export class DocumentImageIoService implements IImageIoServiceContract {
     imageSource: HTMLImageElement | null,
   ): void {
     if (imageSourceType === ImageSourceType.BASE64 || !imageSource) return
-    this.imageSources.set(source, imageSource)
+    this.cache.set(source, imageSource)
+  }
+
+  /** Clipboard insertion only consumes the stable source, not the preview. */
+  releaseImagePreview(url: string): void {
+    this.cache.releasePreview(url)
   }
 
   resolveUrl(source: string): Promise<string> {
@@ -209,9 +228,9 @@ export class DocumentImageIoService implements IImageIoServiceContract {
   }
 
   dispose(): void {
-    for (const url of this.objectUrls) URL.revokeObjectURL(url)
-    this.objectUrls.clear()
-    this.imageSources.clear()
+    if (this.disposed) return
+    this.disposed = true
+    this.cache.dispose()
     this.changes.complete()
   }
 

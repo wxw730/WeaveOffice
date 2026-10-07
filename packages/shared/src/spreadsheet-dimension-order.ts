@@ -5,6 +5,52 @@ export type SpreadsheetDimensionAxis = 'row' | 'column'
 interface Fraction { numerator: bigint; denominator: bigint }
 const caches = new WeakMap<Y.Map<unknown>, Partial<Record<SpreadsheetDimensionAxis, string[]>>>()
 
+function createOrderCache(root: Y.Map<unknown>): Partial<Record<SpreadsheetDimensionAxis, string[]>> {
+  const cache: Partial<Record<SpreadsheetDimensionAxis, string[]>> = {}
+  const doc = root.doc
+  if (!doc) return cache
+  caches.set(root, cache)
+  // Cache ownership follows the integrated sheet root, including remote deletes,
+  // same-ID replacements and undo. Do not depend on Yjs's private _item/_observers.
+  const parent = root.parent
+  const owner = parent instanceof Y.Map ? parent as Y.Map<unknown> : undefined
+  let ownerKey: string | undefined
+  if (owner) {
+    for (const [key, value] of owner) {
+      if (value === root) { ownerKey = key; break }
+    }
+  }
+  const dispose = () => {
+    doc.off('beforeObserverCalls', beforeObservers)
+    doc.off('destroy', dispose)
+    caches.delete(root)
+  }
+  const beforeObservers = (transaction: Y.Transaction) => {
+    const changed: ReadonlyMap<object, ReadonlySet<string | null>> = transaction.changed
+    if (owner && ownerKey !== undefined && changed.get(owner)?.has(ownerKey) && owner.get(ownerKey) !== root) {
+      dispose()
+      return
+    }
+    const rootKeys = changed.get(root)
+    for (const axis of ['row', 'column'] as const) {
+      const orderKey = `${axis}Order`
+      const positionsKey = `${axis}Positions`
+      const order = root.get(orderKey)
+      const positions = root.get(positionsKey)
+      if (rootKeys?.has(orderKey) || rootKeys?.has(positionsKey) ||
+        (order instanceof Y.Array && changed.has(order)) ||
+        (positions instanceof Y.Map && changed.has(positions))) {
+        delete cache[axis]
+      }
+    }
+  }
+  // Invalidate before any adapter observer can resolve stable cell coordinates.
+  // A value, style, drawing, height or metadata transaction does not change order.
+  doc.on('beforeObserverCalls', beforeObservers)
+  doc.on('destroy', dispose)
+  return cache
+}
+
 function parsePosition(position: string): Fraction {
   const match = /^(-?\d+)\/([1-9]\d*)$/.exec(position)
   if (!match) {
@@ -53,10 +99,7 @@ export function invalidateSpreadsheetDimensionOrder(root: Y.Map<unknown>, axis: 
 export function readSpreadsheetDimensionOrder(root: Y.Map<unknown>, axis: SpreadsheetDimensionAxis): string[] {
   let cache = caches.get(root)
   if (!cache) {
-    cache = {}
-    caches.set(root, cache)
-    const cachedOrders = cache
-    root.doc?.on('beforeObserverCalls', () => { delete cachedOrders.row; delete cachedOrders.column })
+    cache = createOrderCache(root)
   }
   if (cache[axis]) return cache[axis]
   const order = root.get(`${axis}Order`)

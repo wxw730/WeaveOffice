@@ -5,6 +5,7 @@ import {
   AddConditionalRuleMutation,
   ConditionalFormattingRuleModel,
   DeleteConditionalRuleMutation,
+  SetConditionalRuleMutation,
   type IConditionalFormattingRuleConfig,
   type IConditionFormattingRule,
 } from '@univerjs/sheets-conditional-formatting'
@@ -277,6 +278,24 @@ export class UniverYjsConditionalFormattingAdapter {
 
     const commandService = worksheet.getInject().get(ICommandService)
     this.options.remoteApplyGuard.run(() => {
+      // Native setRule preserves priority. Only use it when identity/order are
+      // unchanged; add/remove/reorder still use the established rebuild path.
+      if (current.length === desired.length && current.every((rule, index) => rule.cfId === desired[index]?.cfId)) {
+        desired.forEach((rule, index) => {
+          if (stableSerialize(rule) === stableSerialize(current[index])) return
+          commandService.syncExecuteCommand(
+            SetConditionalRuleMutation.id,
+            {
+              unitId: this.options.workbookId,
+              subUnitId: sheetId,
+              cfId: rule.cfId,
+              rule: toNativeRule(rule),
+            },
+            { onlyLocal: true, fromCollab: true },
+          )
+        })
+        return
+      }
       for (const rule of [...current].reverse()) {
         commandService.syncExecuteCommand(
           DeleteConditionalRuleMutation.id,
