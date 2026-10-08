@@ -2,7 +2,32 @@ import { constants } from 'node:fs'
 import { access, mkdir, stat } from 'node:fs/promises'
 import { parse, resolve } from 'node:path'
 
-import { DEFAULT_COLLABORATION_COMPACTION_THRESHOLD } from '@weaveoffice/collaboration-core'
+import { DEFAULT_COLLABORATION_COMPACTION_THRESHOLD, DEFAULT_COLLABORATION_PERSISTENCE_LIMITS,
+  DEFAULT_COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS, resolveCollaborationPersistenceLimits, type CollaborationPersistenceLimits } from '@weaveoffice/collaboration-core'
+
+function positiveSetting(environment: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = environment[name]
+  const value = raw === undefined ? fallback : Number(raw.trim())
+  if (!Number.isSafeInteger(value) || value < 1) throw new TypeError(`${name} must be a positive safe integer.`)
+  return value
+}
+
+export function readCollaborationPersistenceLimits(environment: NodeJS.ProcessEnv = process.env): CollaborationPersistenceLimits {
+  const defaults = DEFAULT_COLLABORATION_PERSISTENCE_LIMITS
+  return resolveCollaborationPersistenceLimits({
+    batchMaxUpdates: positiveSetting(environment, 'COLLABORATION_PERSISTENCE_BATCH_MAX_UPDATES', defaults.batchMaxUpdates),
+    batchMaxBytes: positiveSetting(environment, 'COLLABORATION_PERSISTENCE_BATCH_MAX_BYTES', defaults.batchMaxBytes),
+    pendingMaxUpdates: positiveSetting(environment, 'COLLABORATION_PERSISTENCE_PENDING_MAX_UPDATES', defaults.pendingMaxUpdates),
+    pendingMaxBytes: positiveSetting(environment, 'COLLABORATION_PERSISTENCE_PENDING_MAX_BYTES', defaults.pendingMaxBytes),
+    pendingMaxAgeMs: positiveSetting(environment, 'COLLABORATION_PERSISTENCE_PENDING_MAX_AGE_MS', defaults.pendingMaxAgeMs),
+  })
+}
+
+export function readCollaborationSnapshotRequestTimeout(environment: NodeJS.ProcessEnv = process.env): number {
+  const value = positiveSetting(environment, 'COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS', DEFAULT_COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS)
+  if (value > 2_147_483_647) throw new TypeError('COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS exceeds the supported timer range.')
+  return value
+}
 
 const PERSISTENCE_DIRECTORY_VARIABLE = 'COLLABORATION_DATA_DIR'
 const COMPACTION_THRESHOLD_VARIABLE =

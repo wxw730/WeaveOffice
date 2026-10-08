@@ -5,6 +5,7 @@ export {
 export {
   assertSafeObjectKey,
   type ObjectStorage,
+  type ObjectStorageRequestOptions,
   type PutObjectInput,
   type PutObjectResult,
   type StoredObject,

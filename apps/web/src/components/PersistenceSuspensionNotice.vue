@@ -7,7 +7,7 @@ defineEmits<{ (event: 'recover'): void; (event: 'exit'): void }>()
 
 <template>
   <aside v-if="status !== 'healthy'" class="persistence-notice" role="alert" data-testid="persistence-suspension">
-    <span>文档保存异常，已暂停编辑。可重试恢复，或先复制重要内容备份。所有人离开后，未保存修改将被丢弃，可能无法恢复。恢复成功后会重新加载文档，以服务器保留的内容为准。</span>
+    <span>文档保存异常或积压过多，已暂停编辑。可重试恢复，或先复制重要内容备份。所有人离开后，未保存修改将被丢弃，可能无法恢复。恢复成功后会重新加载文档，以服务器保留的内容为准。</span>
     <div>
       <el-button type="primary" :loading="status === 'recovering'" :disabled="!connected || status === 'recovering'" @click="$emit('recover')">重试恢复</el-button>
       <el-button @click="$emit('exit')">退出</el-button>

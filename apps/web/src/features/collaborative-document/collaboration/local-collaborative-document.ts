@@ -48,6 +48,7 @@ import {
 import * as Y from 'yjs'
 
 import { createUuidV4 } from '../../../lib/random-uuid.js'
+import type { DocumentImageReferences } from '../../documents/document-image-model.js'
 
 const DOCUMENT_SCHEMA_VERSION = COLLABORATIVE_DOCUMENT_SCHEMA_VERSION
 const MAX_ATTRIBUTE_JSON_LENGTH = 64 * 1024
@@ -610,6 +611,30 @@ function readDrawings(
   return result
 }
 
+function readDrawingSources(drawings: Y.Map<Y.Map<unknown>>): Record<string, object> {
+  const result: Record<string, object> = {}
+  for (const [drawingId, entity] of drawings) {
+    // Keep the same validity boundary as readDrawings, without decoding every
+    // layout field or reconstructing the document's text and table bodies.
+    if (!isRecord(parseJsonValue(entity.get(`${DRAWING_FIELD_PREFIX}docTransform`), MAX_DRAWING_FIELD_JSON_LENGTH))) continue
+    const source = parseJsonValue(entity.get(`${DRAWING_FIELD_PREFIX}source`), MAX_DRAWING_FIELD_JSON_LENGTH)
+    if (typeof source === 'string') result[drawingId] = { source }
+  }
+  return result
+}
+
+function readReferenceDrawingSources(segments: Y.Map<Y.Map<unknown>>): NonNullable<DocumentImageReferences['headers']> {
+  const result: NonNullable<DocumentImageReferences['headers']> = {}
+  for (const [segmentId, entity] of segments) {
+    const data = parseJsonValue(entity.get(DOCUMENT_SEGMENT_DATA_KEY), MAX_SEGMENT_DATA_JSON_LENGTH)
+    if (!(entity.get(DOCUMENT_SEGMENT_CONTENT_KEY) instanceof Y.Text) || !isRecord(data)) continue
+    // Preserve AUD-05's fail-closed metadata validation on this narrower path.
+    validateDocumentLists(data.lists)
+    if (isRecord(data.drawings)) result[segmentId] = { drawings: data.drawings as Record<string, object> }
+  }
+  return result
+}
+
 function reconcileDrawingOrder(
   drawingOrder: Y.Array<string>,
   nextDrawingOrder: string[],
@@ -838,6 +863,7 @@ export interface LocalCollaborativeDocument {
   initialize(initialDocument: IDocumentData): void
   applyDocumentData(documentData: IDocumentData, origin: unknown): void
   toDocumentData(initialDocument: IDocumentData): IDocumentData
+  readImageReferences(): DocumentImageReferences
   destroy(): void
 }
 
@@ -964,6 +990,10 @@ export function createLocalCollaborativeDocument(
       }
     },
     applyDocumentData,
+    readImageReferences() {
+      parseDocumentLists(properties.get(DOCUMENT_LISTS_KEY))
+      return { drawings: readDrawingSources(drawings), headers: readReferenceDrawingSources(headers), footers: readReferenceDrawingSources(footers) }
+    },
     toDocumentData(initialDocument) {
       const serializedLists = properties.get(DOCUMENT_LISTS_KEY)
       const parsedLists = parseDocumentLists<DocumentLists>(serializedLists)
@@ -974,8 +1004,14 @@ export function createLocalCollaborativeDocument(
         properties.get(DOCUMENT_HEADER_FOOTER_DRAWING_ORDER_KEY),
       )
 
+      // These fields are rebuilt below. Do not clone their old bodies/tables
+      // only to immediately discard them. Preserve every other base field.
+      const { body: _body, tableSource: _tables, drawings: _drawings,
+        drawingsOrder: _order, headers: _headers, footers: _footers,
+        headerFooterDrawingsOrder: _segmentOrder, lists: _lists,
+        documentStyle: _style, ...base } = initialDocument
       return {
-        ...structuredClone(initialDocument),
+        ...structuredClone(base),
         documentStyle: {
           ...(parsedDocumentStyle ??
             structuredClone(initialDocument.documentStyle)),

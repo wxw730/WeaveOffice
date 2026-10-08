@@ -185,6 +185,9 @@ API 只验证整份文档访问权，传入导出器的附加能力只有图片�
 
 ### AUD-06：Word 输入是增量传输，但本地处理不是增量扫描
 
+后续状态（2026-10-07）：按用户选择落实方案 A，收缩图片引用读取、重复快照与丢弃字段的
+全量克隆；没有重写逐字符格式协调算法。见[修复与验收记录](./editor-queue-optimization.md)。
+
 位置：`univer-yjs-document-adapter.ts:294`、`:370`、`:376`；`local-collaborative-document.ts:123`、`:176`、`:263`、`:857`、`:946`（路径均在 `apps/web/src/features/collaborative-document/` 的 adapters/collaboration 下）。
 
 每次正文 mutation 都保存原生快照；配置图片存储时，还把整篇协同模型读回以恢复图片引用。`reconcileFormatting` 为当前和目标正文构建逐字符属性数组，`toDocumentData` 又深拷贝传入文档并重建正文。页眉页脚同步也存在多次整篇 save。
@@ -216,6 +219,9 @@ API 只验证整份文档访问权，传入导出器的附加能力只有图片�
 
 ### AUD-08：稀疏模型前仍有密集大范围收集
 
+后续状态（2026-10-07）：按用户选择落实方案 A，精确遍历范围并限制前置单元格集合；
+保留同步单事务和空白样式，未做异步分片或新行列样式模型。见[修复与验收记录](./editor-queue-optimization.md)。
+
 位置：`apps/web/src/features/collaborative-sheet/adapters/univer-yjs-adapter.ts:218`、`:278`。
 
 普通变化先 `getCellDataGrid()` 并双重循环，生成所有 ChangedCell；数字格式变化同样展开所有目标坐标到 Map。Yjs 最终是稀疏存储，但前置收集不是稀疏或流式处理。
@@ -237,6 +243,10 @@ XLSX 先让 ExcelJS 解压、解析，再检查工作表数和内容单元格数
 建议方向：先建立解压、XML、媒体及逻辑结构预算和并发限流，再考虑 Worker。保持已有空白样式兼容，超出预算要明确拒绝而不是静默损坏格式；不能仅降低原文件 MB 限制。
 
 ### AUD-10：快照 S3 I/O 位于数据库持锁事务内
+
+后续状态（2026-10-07）：按用户选择落实方案 A+B，增加快照请求真实取消期限、有序批量
+保存及积压保护；没有实施两阶段快照发布，S3 I/O 仍在一致性事务内，长事务风险只是收敛，
+不宣称完全消除。见[修复与验收记录](./editor-queue-optimization.md)。
 
 位置：`packages/collaboration-core/src/persistence/mysql-collaboration-persistence.ts:146`、`:219`、`:246`；`collaboration-room-persistence.ts:145`。
 

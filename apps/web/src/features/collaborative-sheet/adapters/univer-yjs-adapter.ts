@@ -20,6 +20,7 @@ import type {
   LocalCollaborativeWorkbook,
 } from '../collaboration/local-collaborative-workbook'
 import type { UniverYjsRemoteApplyGuard } from './univer-yjs-remote-apply-guard'
+import { visitUniqueRangeCells } from './visit-range-cells'
 
 interface ChangedCell {
   row: number
@@ -43,6 +44,7 @@ export const REMOTE_CELL_VALUE_EXECUTION_OPTIONS = {
 } as const
 const SET_NUMFMT_MUTATION_ID = 'sheet.mutation.set.numfmt'
 const REMOVE_NUMFMT_MUTATION_ID = 'sheet.mutation.remove.numfmt'
+const MAX_STAGED_CELL_CHANGES = 128
 
 function createOverwriteCellData(data: ICellData): ICellData {
   const resettableData: ResettableCellData = {
@@ -196,77 +198,19 @@ export class UniverYjsAdapter {
       return
     }
 
-    const changesBySheet = new Map<string, ChangedCell[]>()
-    const styles = this.options.univerAPI
-      .getWorkbook(this.options.workbookId)
-      ?.getWorkbook()
-      .getStyles()
+    const rangesBySheet = new Map<string, IRange[]>()
 
     for (const range of event.effectedRanges) {
       if (range.getUnitId() !== this.options.workbookId) {
         continue
       }
 
-      const collaborativeSheet =
-        this.options.collaborativeWorkbook.getSheet(range.getSheetId())
-
-      if (!collaborativeSheet) {
-        continue
-      }
-
-      const sheetChanges = changesBySheet.get(range.getSheetId()) ?? []
-      const cellData = range.getCellDataGrid()
-      const { startRow, startColumn, endRow, endColumn } = range.getRange()
-
-      for (let row = startRow; row <= endRow; row += 1) {
-        for (let column = startColumn; column <= endColumn; column += 1) {
-          const data =
-            cellData[row - startRow]?.[column - startColumn] ?? null
-          sheetChanges.push({
-            row,
-            column,
-            data:
-              data == null
-                ? null
-                : toCollaborativeCellData(
-                    this.options.imageStorage
-                      ? persistDocumentImageCellData(
-                          data,
-                          collaborativeSheet.getCell(row, column),
-                          this.options.imageStorage,
-                        )
-                      : data,
-                    styles?.getStyleByCell(data) ?? undefined,
-                  ),
-          })
-        }
-      }
-
-      changesBySheet.set(range.getSheetId(), sheetChanges)
+      const ranges = rangesBySheet.get(range.getSheetId()) ?? []
+      ranges.push(range.getRange())
+      rangesBySheet.set(range.getSheetId(), ranges)
     }
 
-    if (changesBySheet.size === 0) {
-      return
-    }
-
-    this.options.collaborativeWorkbook.document.transact(() => {
-      for (const [sheetId, changes] of changesBySheet) {
-        const collaborativeSheet =
-          this.options.collaborativeWorkbook.getSheet(sheetId)
-
-        if (!collaborativeSheet) {
-          continue
-        }
-
-        for (const change of changes) {
-          if (change.data === null) {
-            collaborativeSheet.deleteCell(change.row, change.column)
-          } else {
-            collaborativeSheet.setCell(change.row, change.column, change.data)
-          }
-        }
-      }
-    }, this.localOrigin)
+    this.captureRangeCells(rangesBySheet)
   }
 
   /**
@@ -289,59 +233,50 @@ export class UniverYjsAdapter {
       return
     }
 
-    const collaborativeSheet =
-      this.options.collaborativeWorkbook.getSheet(sheetId)
-    const facadeWorkbook = this.options.univerAPI.getWorkbook(unitId)
-    const worksheet = facadeWorkbook?.getSheetBySheetId(sheetId)?.getSheet()
-    const styles = facadeWorkbook?.getWorkbook().getStyles()
+    this.captureRangeCells(new Map([[sheetId, [...ranges]]]))
+  }
 
-    if (!collaborativeSheet || !worksheet || !styles) {
-      return
-    }
-
-    const changedCells = new Map<string, ChangedCell>()
-
-    for (const range of ranges) {
-      for (let row = range.startRow; row <= range.endRow; row += 1) {
-        for (
-          let column = range.startColumn;
-          column <= range.endColumn;
-          column += 1
-        ) {
-          const data = worksheet.getCellRaw(row, column)
-          changedCells.set(`${row}:${column}`, {
-            row,
-            column,
-            data:
-              data == null
-                ? null
-                : toCollaborativeCellData(
-                    this.options.imageStorage
-                      ? persistDocumentImageCellData(
-                          data,
-                          collaborativeSheet.getCell(row, column),
-                          this.options.imageStorage,
-                        )
-                      : data,
-                    styles.getStyleByCell(data) ?? undefined,
-                  ),
-          })
-        }
+  private captureRangeCells(rangesBySheet: ReadonlyMap<string, readonly IRange[]>): void {
+    if (rangesBySheet.size === 0) return
+    const workbook = this.options.univerAPI.getWorkbook(this.options.workbookId)
+    const styles = workbook?.getWorkbook().getStyles()
+    if (!workbook) return
+    const groups = [...rangesBySheet].flatMap(([sheetId, ranges]) => {
+      const sheet = this.options.collaborativeWorkbook.getSheet(sheetId)
+      const worksheet = workbook.getSheetBySheetId(sheetId)?.getSheet()
+      return sheet && worksheet ? [{ sheet, worksheet, ranges,
+        rowCount: worksheet.getRowCount(), columnCount: worksheet.getColumnCount() }] : []
+    })
+    if (groups.length === 0) return
+    const visit = (consume: (sheet: LocalCollaborativeSheet, change: ChangedCell) => void): void => {
+      for (const { sheet, worksheet, ranges, rowCount, columnCount } of groups) {
+        visitUniqueRangeCells(ranges, (row, column) => {
+          if (row >= rowCount || column >= columnCount) throw new RangeError('Collaborative cell range exceeds worksheet bounds.')
+          const raw = worksheet.getCellRaw(row, column)
+          const data = raw == null ? null : toCollaborativeCellData(
+            this.options.imageStorage ? persistDocumentImageCellData(raw, sheet.getCell(row, column), this.options.imageStorage) : raw,
+            styles?.getStyleByCell(raw) ?? undefined,
+          )
+          consume(sheet, { row, column, data })
+        })
       }
     }
-
-    if (changedCells.size === 0) {
-      return
+    // Preflight normalization before any Yjs writes: transact does not roll
+    // back on an exception. Keep small operations single-pass with a bounded
+    // staging buffer; large operations trade a second scan for bounded memory.
+    let staged: Array<{ sheet: LocalCollaborativeSheet; change: ChangedCell }> | undefined = []
+    visit((sheet, change) => {
+      if (!staged) return
+      if (staged.length < MAX_STAGED_CELL_CHANGES) staged.push({ sheet, change })
+      else staged = undefined
+    })
+    const apply = (sheet: LocalCollaborativeSheet, { row, column, data }: ChangedCell): void => {
+      if (data === null) sheet.deleteCell(row, column)
+      else sheet.setCell(row, column, data)
     }
-
     this.options.collaborativeWorkbook.document.transact(() => {
-      for (const { row, column, data } of changedCells.values()) {
-        if (data === null) {
-          collaborativeSheet.deleteCell(row, column)
-        } else {
-          collaborativeSheet.setCell(row, column, data)
-        }
-      }
+      if (staged) for (const { sheet, change } of staged) apply(sheet, change)
+      else visit(apply)
     }, this.localOrigin)
   }
 

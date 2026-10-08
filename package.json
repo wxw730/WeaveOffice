@@ -58,6 +58,7 @@
     "verify:model": "tsx apps/web/test/verify-collaborative-model.ts",
     "verify:dimension-moves": "node --import tsx apps/web/test/verify-dimension-moves.ts",
     "verify:editor-caches": "node --import tsx apps/web/test/verify-spreadsheet-dimension-cache.ts && node --import tsx apps/web/test/verify-document-image-cache.ts",
+    "verify:editor-queue-optimization": "node --import tsx apps/web/test/verify-editor-capture-optimization.ts && node --import tsx apps/collaboration/test/verify-persistence-budgets.ts && node --import tsx packages/collaboration-core/test/verify-snapshot-timeout.ts",
     "verify:document-model": "tsx apps/web/test/verify-collaborative-document-model.ts",
     "verify:document-lists": "node --import tsx apps/web/test/verify-document-list-metadata.ts && node --import tsx apps/api/test/verify-document-list-metadata.ts",
     "verify:spreadsheet-import": "tsx apps/web/test/verify-spreadsheet-import.ts",

@@ -187,12 +187,17 @@ LOCAL_DEVELOPMENT_PASSWORD=replace-with-local-development-password
 服务端支持 `HOST`、`PORT`、`COLLABORATION_PERSISTENCE`、`COLLABORATION_DATA_DIR` 和
 `COLLABORATION_COMPACT_AFTER_UPDATES` 环境变量，并预留了 `authorize` 鉴权钩子。
 `COLLABORATION_PERSISTENCE` 可设为 `mysql`、`leveldb` 或 `memory`。MySQL 模式必须同时启用
-MinIO/S3 对象存储：每个 Yjs 增量按文档内原子序号写入 `yjs_document_updates`；单个活跃房间默认
-累计 500 个更新后，完整快照正文写入对象存储，`yjs_document_snapshots` 只保存对象键、大小、
+MinIO/S3 对象存储：Yjs 增量按房间有序保存，已排队的小增量可合并成一条数据库记录，
+每次保存按文档内原子序号写入 `yjs_document_updates`；单个活跃房间默认
+累计保存 500 个原始更新后，完整快照正文写入对象存储，`yjs_document_snapshots` 只保存对象键、大小、
 SHA-256、ETag 和序号。房间空闲回收或服务关闭前还会执行最终压缩。设置阈值为
 `0` 可关闭活跃期间的自动压缩，但不会关闭空闲和退出压缩。重新进入房间或重启服务后可以
 恢复，Awareness 在线状态不会落库。LevelDB 模式必须同时配置 `COLLABORATION_DATA_DIR`；
 `memory` 模式不持久化。
+
+协同快照请求默认 30 秒取消；保存积压达到条数、字节数或等待时间保护线时暂停整个房间，
+保留连接并提示手动恢复。批量、积压和超时配置及验收边界见
+[编辑与保存队列优化](docs/editor-queue-optimization.md)，配置示例附有中文注释。
 
 WebSocket `permessage-deflate` 默认开启，只压缩不小于 1024 字节的消息。可以通过
 `COLLABORATION_WEBSOCKET_COMPRESSION_ENABLED=false` 关闭，或使用

@@ -3,6 +3,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { ObjectStorage } from '@weaveoffice/object-storage'
 
 const SNAPSHOT_CONTENT_TYPE = 'application/vnd.weaveoffice.yjs-update'
+export const DEFAULT_COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS = 30_000
+
+export interface CollaborationSnapshotStoreOptions { requestTimeoutMs?: number }
 
 export interface CollaborationSnapshotDescriptor {
   byteSize: number
@@ -45,19 +48,36 @@ function assertValidDescriptor(
 
 export function createObjectStorageCollaborationSnapshotStore(
   storage: ObjectStorage,
+  options: CollaborationSnapshotStoreOptions = {},
 ): CollaborationSnapshotStore {
+  const timeoutMs = options.requestTimeoutMs ?? DEFAULT_COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) throw new TypeError('Snapshot requestTimeoutMs must be between 1 and 2147483647.')
+  const request = async <T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const controller = new AbortController()
+    const timeoutError = new Error('Collaboration snapshot request timed out.')
+    timeoutError.name = 'SnapshotRequestTimeoutError'
+    const timer = setTimeout(() => controller.abort(timeoutError), timeoutMs)
+    try {
+      const result = await operation(controller.signal)
+      controller.signal.throwIfAborted()
+      return result
+    } catch (error) {
+      if (controller.signal.aborted) throw timeoutError
+      throw error
+    } finally { clearTimeout(timer) }
+  }
   return {
     async close() {
       await storage.close()
     },
 
     async delete(descriptor) {
-      await storage.deleteObject(descriptor.objectKey)
+      await request(signal => storage.deleteObject(descriptor.objectKey, { signal }))
     },
 
     async load(descriptor) {
       assertValidDescriptor(descriptor)
-      const stored = await storage.getObject(descriptor.objectKey)
+      const stored = await request(signal => storage.getObject(descriptor.objectKey, { signal }))
 
       if (stored.body.byteLength !== descriptor.byteSize) {
         throw new Error(
@@ -88,7 +108,7 @@ export function createObjectStorageCollaborationSnapshotStore(
         'collaboration-snapshots',
         `${input.sequence}-${randomUUID()}.yjs`,
       ].join('/')
-      const result = await storage.putObject({
+      const result = await request(signal => storage.putObject({
         body: input.snapshot,
         contentType: SNAPSHOT_CONTENT_TYPE,
         key: objectKey,
@@ -97,7 +117,7 @@ export function createObjectStorageCollaborationSnapshotStore(
           sequence: String(input.sequence),
           sha256: digest,
         },
-      })
+      }, { signal }))
 
       return {
         byteSize: input.snapshot.byteLength,

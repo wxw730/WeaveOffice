@@ -18,6 +18,7 @@ import {
   DEFAULT_COLLABORATION_COMPACTION_THRESHOLD,
   CollaborationDocumentNotFoundError,
   type CollaborationPersistence,
+  type CollaborationPersistenceLimits,
 } from '@weaveoffice/collaboration-core'
 import { createMySqlAuthenticationService } from '@weaveoffice/auth'
 import {
@@ -47,6 +48,8 @@ import {
   parseWebSocketCompressionThreshold,
   prepareCollaborationDataDirectory,
   readCollaborationInternalToken,
+  readCollaborationPersistenceLimits,
+  readCollaborationSnapshotRequestTimeout,
 } from './config.js'
 import { setupGuardedWebSocketConnection, sendPersistenceStatus, closeGuardedConnection, sendExportConfirmation } from './read-only-websocket-connection.js'
 import { createSessionDocumentAuthorizer } from './session-document-authorizer.js'
@@ -72,6 +75,7 @@ export interface CollaborationServerOptions {
   idleRoomTimeoutMs?: number
   persistence?: CollaborationPersistence
   compactAfterUpdates?: number
+  persistenceLimits?: Partial<CollaborationPersistenceLimits>
   websocketCompression?: boolean
   websocketCompressionThresholdBytes?: number
   internalToken?: string
@@ -246,6 +250,7 @@ export function createCollaborationServer(
   const roomPersistence = options.persistence
     ? createCollaborationRoomPersistence(options.persistence, {
         compactAfterUpdates: compactionThreshold,
+        limits: options.persistenceLimits,
         onStatusChange(roomName, document, status) {
           if (docs.get(roomName) !== document) return
           for (const websocket of document.conns.keys()) sendPersistenceStatus(document, websocket, status)
@@ -865,6 +870,8 @@ export function createCollaborationServer(
 }
 
 async function startFromCommandLine(): Promise<void> {
+  const persistenceLimits = readCollaborationPersistenceLimits()
+  const snapshotRequestTimeoutMs = readCollaborationSnapshotRequestTimeout()
   const configuredPort = Number(process.env.PORT ?? DEFAULT_PORT)
 
   if (!Number.isInteger(configuredPort) || configuredPort < 0) {
@@ -923,7 +930,7 @@ async function startFromCommandLine(): Promise<void> {
     persistence = createMySqlCollaborationPersistence(database, {
       closeDatabaseOnClose: true,
       closeSnapshotsOnClose: true,
-      snapshots: createObjectStorageCollaborationSnapshotStore(objectStorage),
+      snapshots: createObjectStorageCollaborationSnapshotStore(objectStorage, { requestTimeoutMs: snapshotRequestTimeoutMs }),
     })
     const authentication = createMySqlAuthenticationService(database)
     const authorize = createSessionDocumentAuthorizer(authentication)
@@ -932,6 +939,7 @@ async function startFromCommandLine(): Promise<void> {
       host: process.env.HOST ?? DEFAULT_HOST,
       port: configuredPort,
       compactAfterUpdates: compactionThreshold,
+      persistenceLimits,
       websocketCompression,
       websocketCompressionThresholdBytes,
       internalToken: readCollaborationInternalToken(),
@@ -952,6 +960,7 @@ async function startFromCommandLine(): Promise<void> {
     host: process.env.HOST ?? DEFAULT_HOST,
     port: configuredPort,
     compactAfterUpdates: compactionThreshold,
+    persistenceLimits,
     websocketCompression,
     websocketCompressionThresholdBytes,
     internalToken: readCollaborationInternalToken(),

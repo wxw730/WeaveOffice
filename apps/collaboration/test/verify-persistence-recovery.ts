@@ -55,7 +55,7 @@ async function verifyOrderedQueue(): Promise<void> {
     const secondRecovery = rooms.recover(room, document)
     assert.equal(firstRecovery, secondRecovery, 'Concurrent recovery must be coalesced')
     await firstRecovery
-    assert.equal(attempts, 5)
+    assert.equal(attempts, 3, 'Retained queued increments are saved together on successful recovery')
     assert.equal(durable.getText('text').toString(), 'ABC')
     assert.equal(rooms.getStatus(room), 'healthy')
     assert.equal(rooms.getHealth().status, 'healthy', 'History must not keep health degraded')

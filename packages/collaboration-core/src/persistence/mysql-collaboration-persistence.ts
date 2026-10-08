@@ -247,6 +247,8 @@ export function createMySqlCollaborationPersistence(
     async compact(documentId) {
       assertOpen()
       const connection = await database.getConnection()
+      let released = false
+      const release = (): void => { if (!released) { released = true; connection.release() } }
       let writtenSnapshot: CollaborationSnapshotDescriptor | undefined
       let obsoleteSnapshots: CollaborationSnapshotDescriptor[] = []
       let commitAttempted = false
@@ -331,12 +333,13 @@ export function createMySqlCollaborationPersistence(
           )
       } catch (error) {
         await rollbackQuietly(connection)
+        release() // Object cleanup must not continue holding a pool connection.
         if (writtenSnapshot && !commitAttempted) {
           await options.snapshots.delete(writtenSnapshot).catch(() => undefined)
         }
         throw error
       } finally {
-        connection.release()
+        release()
       }
 
       await deleteSnapshotsQuietly(options.snapshots, obsoleteSnapshots)
@@ -357,6 +360,8 @@ export function createMySqlCollaborationPersistence(
       const encodedSnapshot = Y.encodeStateAsUpdate(snapshotDocument)
       snapshotDocument.destroy()
       const connection = await database.getConnection()
+      let released = false
+      const release = (): void => { if (!released) { released = true; connection.release() } }
       let writtenSnapshot: CollaborationSnapshotDescriptor | undefined
       let commitAttempted = false
 
@@ -401,6 +406,7 @@ export function createMySqlCollaborationPersistence(
         )
         commitAttempted = true
         await connection.commit()
+        release()
         await deleteSnapshotsQuietly(
           options.snapshots,
           snapshotRows
@@ -412,12 +418,13 @@ export function createMySqlCollaborationPersistence(
         return generation
       } catch (error) {
         await rollbackQuietly(connection)
+        release()
         if (writtenSnapshot && !commitAttempted) {
           await options.snapshots.delete(writtenSnapshot).catch(() => undefined)
         }
         throw error
       } finally {
-        connection.release()
+        release()
       }
     },
 

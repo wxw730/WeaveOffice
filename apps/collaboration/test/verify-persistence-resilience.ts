@@ -227,6 +227,7 @@ async function verifyActiveRoomCompactionThreshold(): Promise<void> {
   let compactCalls = 0
   let maximumConcurrentSaveCalls = 0
   let saveCalls = 0
+  const durable = new Y.Doc()
   const persistence: CollaborationPersistence = {
     async replace() {
       return 1
@@ -234,7 +235,7 @@ async function verifyActiveRoomCompactionThreshold(): Promise<void> {
     async load() {
       return null
     },
-    async save() {
+    async save(_id, update) {
       activeSaveCalls += 1
       maximumConcurrentSaveCalls = Math.max(
         maximumConcurrentSaveCalls,
@@ -243,6 +244,7 @@ async function verifyActiveRoomCompactionThreshold(): Promise<void> {
 
       try {
         await new Promise((resolve) => setTimeout(resolve, 5))
+        Y.applyUpdate(durable, update)
         saveCalls += 1
       } finally {
         activeSaveCalls -= 1
@@ -277,17 +279,19 @@ async function verifyActiveRoomCompactionThreshold(): Promise<void> {
     values.set('first', 1)
     values.set('second', 2)
     await waitForCondition(
-      () => saveCalls === 2,
+      () => durable.getMap('threshold').size === 2,
       'Incremental updates were not persisted before the threshold.',
     )
     assert.equal(compactCalls, 0)
+    const savesBeforeThreshold = saveCalls
 
     values.set('third', 3)
     await waitForCondition(
       () => compactCalls === 1,
       'The active room was not compacted at its configured threshold.',
     )
-    assert.equal(saveCalls, 3)
+    assert.equal(saveCalls, savesBeforeThreshold + 1)
+    assert.equal(durable.getMap('threshold').size, 3)
     assert.equal(maximumConcurrentSaveCalls, 1)
 
     const health = await readEndpoint(address.port, '/health')
@@ -306,6 +310,7 @@ async function verifyActiveRoomCompactionThreshold(): Promise<void> {
     provider?.destroy()
     document?.destroy()
     await server.close()
+    durable.destroy()
   }
 
   assert.equal(compactCalls, 2)

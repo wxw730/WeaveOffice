@@ -9,6 +9,13 @@ export interface DocumentImageStorageContext {
   shareToken?: string
 }
 
+/** Only the persisted drawing sources are needed to restore runtime URLs. */
+export interface DocumentImageReferences {
+  drawings?: Record<string, object>
+  headers?: Record<string, { drawings?: Record<string, object> }>
+  footers?: Record<string, { drawings?: Record<string, object> }>
+}
+
 export function documentFilePath(
   context: DocumentImageStorageContext,
   fileId: string,
@@ -222,7 +229,7 @@ export function materializeDocumentImageDocument(
 
 export function persistDocumentImageDocument(
   documentData: IDocumentData,
-  persistedDocument: IDocumentData,
+  persistedDocument: DocumentImageReferences,
   context: DocumentImageStorageContext,
 ): IDocumentData {
   return {

@@ -34,6 +34,7 @@ try {
   const captured = rooms.captureExport('sheet:export-barrier', document)
   let confirmed = false
   void captured.saved.then(() => { confirmed = true })
+  await until(() => saves === 1)
   text.insert(1, 'B')
   await delay(25)
   assert.equal(confirmed, false)

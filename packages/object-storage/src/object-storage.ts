@@ -21,13 +21,18 @@ export interface PutObjectResult {
   etag: string | null
 }
 
+export interface ObjectStorageRequestOptions {
+  /** Implementations must abort network I/O and body consumption on cancellation. */
+  signal?: AbortSignal
+}
+
 export interface ObjectStorage {
   check(): Promise<void>
   close(): Promise<void>
-  deleteObject(key: string): Promise<void>
-  getObject(key: string): Promise<StoredObject>
+  deleteObject(key: string, options?: ObjectStorageRequestOptions): Promise<void>
+  getObject(key: string, options?: ObjectStorageRequestOptions): Promise<StoredObject>
   headObject(key: string): Promise<StoredObjectMetadata | null>
-  putObject(input: PutObjectInput): Promise<PutObjectResult>
+  putObject(input: PutObjectInput, options?: ObjectStorageRequestOptions): Promise<PutObjectResult>
 }
 
 export function assertSafeObjectKey(key: string): void {

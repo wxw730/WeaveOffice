@@ -403,8 +403,7 @@ export class UniverYjsDocumentAdapter {
   ): IDocumentData {
     if (!this.options.imageStorage) return snapshot
 
-    const persistedSnapshot =
-      this.options.collaborativeDocument.toDocumentData(snapshot)
+    const persistedSnapshot = this.options.collaborativeDocument.readImageReferences()
     return persistDocumentImageDocument(
       snapshot,
       persistedSnapshot,
@@ -540,7 +539,7 @@ export class UniverYjsDocumentAdapter {
         this.executeRemoteMutation(actions)
       }
 
-      const updatedSnapshot = this.getSnapshot()
+      const updatedSnapshot = structuralActions.length > 0 ? this.getSnapshot() : currentSnapshot
       if (!updatedSnapshot?.body) return
 
       const metadataActions: JSONXActions[] = []
@@ -722,10 +721,13 @@ export class UniverYjsDocumentAdapter {
     kind: DocumentReferenceSegmentKind,
     segmentId: string,
   ): DocumentReferenceSegment | undefined {
-    const snapshot = this.getSnapshot()
-    return kind === 'headers'
+    // A segment read must not serialize all resources and clone the whole unit.
+    // Read afresh after each native mutation and detach the returned segment.
+    const snapshot = this.options.univerAPI.getDocument(this.options.documentId)?.getDocumentDataModel().getSnapshot()
+    const segment = kind === 'headers'
       ? snapshot?.headers?.[segmentId]
       : snapshot?.footers?.[segmentId]
+    return segment ? structuredClone(segment) : undefined
   }
 
   private appendPropertyAction(

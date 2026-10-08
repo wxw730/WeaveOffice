@@ -6,6 +6,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3'
+import { Readable } from 'node:stream'
 
 import type { ObjectStorageConfig } from './config.js'
 import {
@@ -76,26 +77,42 @@ export function createS3ObjectStorage(
       client.destroy()
     },
 
-    async deleteObject(key) {
+    async deleteObject(key, options) {
       assertSafeObjectKey(key)
       await client.send(
         new DeleteObjectCommand({ Bucket: config.bucket, Key: key }),
+        { abortSignal: options?.signal },
       )
     },
 
-    async getObject(key) {
+    async getObject(key, options) {
       assertSafeObjectKey(key)
       const response = await client.send(
         new GetObjectCommand({ Bucket: config.bucket, Key: key }),
+        { abortSignal: options?.signal },
       )
 
       if (!response.Body) {
         throw new Error(`Object ${key} has no response body.`)
       }
 
-      return {
-        ...toMetadata(response),
-        body: new Uint8Array(await response.Body.transformToByteArray()),
+      const body = response.Body
+      // SDK send may finish at response headers. Keep cancellation active
+      // through the entire body read, not only the initial HTTP request.
+      if (options?.signal?.aborted) {
+        if (body instanceof Readable) body.destroy()
+        options.signal.throwIfAborted()
+      }
+      const abortBody = (): void => {
+        if (body instanceof Readable) body.destroy(options?.signal?.reason instanceof Error ? options.signal.reason : new Error('Object storage body read aborted.'))
+      }
+      options?.signal?.addEventListener('abort', abortBody, { once: true })
+      try {
+        const bytes = new Uint8Array(await body.transformToByteArray())
+        options?.signal?.throwIfAborted()
+        return { ...toMetadata(response), body: bytes }
+      } finally {
+        options?.signal?.removeEventListener('abort', abortBody)
       }
     },
 
@@ -113,7 +130,7 @@ export function createS3ObjectStorage(
       }
     },
 
-    async putObject(input) {
+    async putObject(input, options) {
       assertSafeObjectKey(input.key)
       const response = await client.send(
         new PutObjectCommand({
@@ -124,6 +141,7 @@ export function createS3ObjectStorage(
           Key: input.key,
           Metadata: input.metadata ? { ...input.metadata } : undefined,
         }),
+        { abortSignal: options?.signal },
       )
 
       return { etag: normalizeEtag(response.ETag) }

@@ -2,6 +2,7 @@ export {
   CollaborationDocumentNotFoundError,
   type CollaborationPersistence,
 } from './collaboration-persistence.js'
+export { DEFAULT_COLLABORATION_PERSISTENCE_LIMITS, resolveCollaborationPersistenceLimits, type CollaborationPersistenceLimits } from './persistence-limits.js'
 export {
   createCollaborationRoomPersistence,
   DEFAULT_COLLABORATION_COMPACTION_THRESHOLD,
@@ -13,6 +14,8 @@ export {
 export { createLeveldbCollaborationPersistence } from './leveldb-collaboration-persistence.js'
 export {
   createObjectStorageCollaborationSnapshotStore,
+  DEFAULT_COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS,
+  type CollaborationSnapshotStoreOptions,
   type CollaborationSnapshotDescriptor,
   type CollaborationSnapshotStore,
   type SaveCollaborationSnapshotInput,

@@ -670,7 +670,8 @@ AUD-11 未落库窗口，不裁剪文件、不新增 Univer 补丁或 DDL。详�
 详见 [持久化异常处理与验收](./collaboration-persistence-recovery.md)。当前授权修复范围为
 AUD-01、AUD-02、AUD-03、AUD-04、AUD-05、AUD-12、AUD-14、AUD-16；2026-10-05 独立转换阶段
 另完成 AUD-09、AUD-11（见阶段 F）；2026-10-07 再完成 AUD-07 B、AUD-13 B、AUD-15 A，
-其他审计项暂不修改。
+2026-10-07 本轮再落实 AUD-06 A、AUD-08 A、AUD-10 A+B，见
+[编辑与保存队列优化及验收](./editor-queue-optimization.md)；未选择的深度重构方案暂不实施。
 
 阶段 B，以及阶段 C 的鉴权、文档生命周期、成员权限、首版分享和 XLSX 核心导入导出已经完成。
 Express API、MySQL 持久化、Cookie 会话、成员管理、分享链接角色与有效期，以及成员/分享
