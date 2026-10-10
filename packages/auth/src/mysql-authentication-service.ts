@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 
+import { withDatabaseTransaction } from '@weaveoffice/database'
+
 import type {
   AppDatabase,
   DatabaseConnection,
@@ -168,7 +170,16 @@ export function createMySqlAuthenticationService(
         return null
       }
 
-      return insertSession(database, toAuthenticatedUser(row), sessionTtlMs)
+      // Password hashing stays outside the short transaction. Recheck the
+      // verified record before creating a session now that there is no FK.
+      return withDatabaseTransaction(database, async (connection) => {
+        const current = await connection.queryRows<UserRow>(
+          'select user_id, user_name, password_hash from users where user_id = ? for share',
+          [row.user_id],
+        )
+        if (!current[0] || current[0].password_hash !== row.password_hash) return null
+        return insertSession(connection, toAuthenticatedUser(current[0]), sessionTtlMs)
+      })
     },
 
     async authenticate(token) {

@@ -1,6 +1,6 @@
 # WeaveOffice 数据库结构与迁移
 
-最后更新：2026-09-17
+最后更新：2026-10-10
 
 ## 当前边界
 
@@ -30,7 +30,8 @@ SQL 和 InnoDB 事务；项目内轻量迁移器负责按版本执行 SQL 文件
 增量使用 `LONGBLOB`，完整自动快照二进制和状态向量均不进入 MySQL。需要状态向量时从恢复后的
 `Y.Doc` 即时计算。文档、会话、文件等技术主键由 Node.js 应用层生成 UUID，以 `CHAR(36)` 和
 `ascii_bin` 保存。用户表直接以工号 `user_id` 作为稳定主键，最长 36 个 ASCII 字符；
-所有用户外键均引用该工号。业务文本统一使用 `utf8mb4_0900_ai_ci`。
+所有用户关联字段均保存该工号。当前最终结构不使用 MySQL 外键，关联校验和清理由应用事务负责。
+业务文本统一使用 `utf8mb4_0900_ai_ci`。
 
 账号 API 和前端用户对象只使用 `userId` 和 `userName`；登录、成员添加、在线人数、
 表格保护指定人员、批注作者和版本创建者均使用同一工号身份。本次变更不提供旧邮箱
@@ -53,7 +54,9 @@ WebSocket 升级返回 404，不会隐式创建空文档。
 `document_versions.file_id` 关联 `uploaded_files` 元数据。
 
 文档创建、所有者成员关系和可选的首个 Yjs 更新在同一个事务中写入。成员管理、所有权转让、
-回收站和分享链接的领域规则保持不变，并依靠 InnoDB 外键完成级联清理。
+回收站和分享链接的领域规则保持不变。永久删除在文档行锁保护下，在同一事务中显式删除成员、
+分享、版本、Yjs 增量和快照元数据，并将文件的 `document_id` 置空后删除文档，替代原外键联动。
+详情、并发边界及部署验收见 [取消 MySQL 外键](mysql-no-foreign-keys.md)。
 
 ## 本地配置
 
@@ -95,6 +98,10 @@ SQL 审查。
 
 `0007` 只把 `yjs_document_snapshots.sequence` 和 `yjs_document_updates.sequence` 重命名为
 `revision_no`；`documents.collaboration_sequence` 作为文档级修订号分配器保持不变。
+
+`0008_remove_foreign_keys.sql` 移除全部 13 个外键，保留主键、唯一约束、索引和字段；历史 0001～0007
+保持原校验值。全新空库可以直接执行 `deploy/kubernetes/mysql/weaveoffice-schema-v0008.sql`，
+避免经过带外键的中间建表结构。旧 v0007 完整 SQL 仅保留历史参考，不再作为当前部署入口。
 
 `0004`/`0005` 是受控的数据迁移：先暂存对象元数据列，逐份上传旧 `snapshot`、核对大小与
 SHA-256，再删除 MySQL 二进制列。该首次迁移必须在 API 和协作服务停止写入后执行；失败时可直接

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { cleanupDatabaseTestUsers } from '../../../scripts/test-database-fixtures.js'
 import { randomUUID } from 'node:crypto'
 
 import {
@@ -453,15 +454,7 @@ async function verify(): Promise<void> {
   } finally {
     try {
       if (userIds.length > 0) {
-        const placeholders = userIds.map(() => '?').join(', ')
-        await database.execute(
-          `delete from documents where owner_id in (${placeholders})`,
-          userIds,
-        )
-        await database.execute(
-          `delete from users where user_id in (${placeholders})`,
-          userIds,
-        )
+        await cleanupDatabaseTestUsers(database, userIds)
       }
     } finally {
       await database.close()

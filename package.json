@@ -26,6 +26,8 @@
     "start:collaboration": "node --import tsx apps/collaboration/src/main.ts",
     "db:check": "node --env-file=.env --import tsx packages/database/src/check.ts",
     "db:migrate": "node --env-file=.env --import tsx scripts/migrate-database.ts",
+    "db:reset:local": "node --env-file=.env --import tsx scripts/reset-local-database.ts",
+    "verify:no-foreign-keys": "node --env-file=.env --import tsx apps/api/test/verify-no-foreign-keys.ts",
     "db:seed:local": "node --env-file=.env --import tsx apps/api/src/seed-local.ts",
     "analyze:collaboration-documents": "node --env-file=.env --import tsx scripts/analyze-collaboration-documents.ts",
     "benchmark:websocket-compression": "node --import tsx scripts/benchmark-websocket-compression.ts",

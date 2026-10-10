@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto'
 
-import type { AppDatabase } from '@weaveoffice/database'
+import {
+  type AppDatabase,
+  type DatabaseExecutor,
+  lockActiveDatabaseDocument,
+  requireDatabaseUser,
+  withDatabaseTransaction,
+} from '@weaveoffice/database'
 
 import type {
   ReserveUploadedFileInput,
@@ -75,22 +81,25 @@ function validateInput(input: ReserveUploadedFileInput): void {
 export function createMySqlUploadedFileMetadataService(
   database: AppDatabase,
 ): UploadedFileMetadataService {
-  async function findById(id: string): Promise<UploadedFile | null> {
-    const rows = await database.queryRows<UploadedFileRow>(
+  async function findById(
+    id: string,
+    executor: DatabaseExecutor = database,
+  ): Promise<UploadedFile | null> {
+    const rows = await executor.queryRows<UploadedFileRow>(
       `select ${FILE_COLUMNS} from uploaded_files where id = ?`,
       [id],
     )
     return rows[0] ? toUploadedFile(rows[0]) : null
   }
 
-  async function requireFile(id: string): Promise<UploadedFile> {
-    const file = await findById(id)
+  async function requireFile(id: string, executor: DatabaseExecutor): Promise<UploadedFile> {
+    const file = await findById(id, executor)
     if (!file) throw new Error(`Uploaded file ${id} was not found.`)
     return file
   }
 
   return {
-    findById,
+    findById: (id) => findById(id),
 
     async listCleanupCandidates(before, limit) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {
@@ -121,41 +130,68 @@ export function createMySqlUploadedFileMetadataService(
       }
     },
 
-    async markReady(id, etag = null) {
-      const result = await database.execute(
-        `update uploaded_files
-         set status = 'ready', etag = ?, deleted_at = null
-         where id = ? and status = 'pending'`,
-        [etag, id],
-      )
-      if (result.affectedRows !== 1) {
-        throw new Error(`Uploaded file ${id} is not pending.`)
-      }
-      return requireFile(id)
+    async markReady(id, etag = null, expectedDocumentId) {
+      const pending = await findById(id)
+      if (!pending) throw new Error(`Uploaded file ${id} was not found.`)
+      return withDatabaseTransaction(database, async (connection) => {
+        if (pending.documentId !== null) {
+          await lockActiveDatabaseDocument(connection, pending.documentId)
+        }
+        // The document may have been removed while uploading to object storage.
+        // Read the child only after locking the parent and verify the association.
+        const rows = await connection.queryRows<UploadedFileRow>(
+          `select ${FILE_COLUMNS} from uploaded_files where id = ? for update`,
+          [id],
+        )
+        const current = rows[0]
+        if (
+          !current || current.document_id !== pending.documentId ||
+          (expectedDocumentId !== undefined && current.document_id !== expectedDocumentId)
+        ) {
+          throw new Error('Uploaded file document association has changed.')
+        }
+        await requireDatabaseUser(connection, current.owner_id)
+        const result = await connection.execute(
+          `update uploaded_files
+           set status = 'ready', etag = ?, deleted_at = null
+           where id = ? and status = 'pending'`,
+          [etag, id],
+        )
+        if (result.affectedRows !== 1) {
+          throw new Error(`Uploaded file ${id} is not pending.`)
+        }
+        return requireFile(id, connection)
+      })
     },
 
     async reserve(input) {
       validateInput(input)
       const id = input.id ?? randomUUID()
-      await database.execute(
-        `insert into uploaded_files
-           (id, owner_id, document_id, bucket, object_key, original_name,
-            content_type, byte_size, sha256, purpose, status)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
-        [
-          id,
-          input.ownerId,
-          input.documentId ?? null,
-          input.bucket,
-          input.objectKey,
-          input.originalName,
-          input.contentType,
-          input.byteSize,
-          input.sha256,
-          input.purpose,
-        ],
-      )
-      return requireFile(id)
+      return withDatabaseTransaction(database, async (connection) => {
+        if (input.documentId != null) {
+          await lockActiveDatabaseDocument(connection, input.documentId)
+        }
+        await requireDatabaseUser(connection, input.ownerId)
+        await connection.execute(
+          `insert into uploaded_files
+             (id, owner_id, document_id, bucket, object_key, original_name,
+              content_type, byte_size, sha256, purpose, status)
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+          [
+            id,
+            input.ownerId,
+            input.documentId ?? null,
+            input.bucket,
+            input.objectKey,
+            input.originalName,
+            input.contentType,
+            input.byteSize,
+            input.sha256,
+            input.purpose,
+          ],
+        )
+        return requireFile(id, connection)
+      })
     },
   }
 }

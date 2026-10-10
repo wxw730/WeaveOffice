@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
+import { createTransactionalTestDatabase } from '../../../scripts/test-database-fixtures.js'
 import { randomUUID } from 'node:crypto'
 
 import {
   createMySqlDatabase,
   readDatabaseConfig,
-  type AppDatabase,
 } from '@weaveoffice/database'
 import { createMySqlUploadedFileMetadataService } from '@weaveoffice/files'
 
@@ -48,6 +48,12 @@ async function verify(): Promise<void> {
          and table_name = 'database_migrations'`,
     )
     assert.equal(Number(migrationRows[0]?.count), 1)
+
+    const foreignKeys = await database.queryRows<{ count: number }>(
+      `select count(*) as count from information_schema.referential_constraints
+       where constraint_schema = database()`,
+    )
+    assert.equal(Number(foreignKeys[0]?.count), 0, 'Current schema must have no foreign keys.')
 
     const revisionColumnRows = await database.queryRows<{
       columnName: string
@@ -105,15 +111,7 @@ async function verify(): Promise<void> {
          values (?, ?, 'owner')`,
         [documentId, userId],
       )
-      const transactionalDatabase: AppDatabase = {
-        async check() {},
-        async close() {},
-        execute: (sql, values) => connection.execute(sql, values),
-        async getConnection() {
-          throw new Error('Nested transactions are not supported by this test.')
-        },
-        queryRows: (sql, values) => connection.queryRows(sql, values),
-      }
+      const transactionalDatabase = createTransactionalTestDatabase(database, connection)
       const files = createMySqlUploadedFileMetadataService(
         transactionalDatabase,
       )

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { cleanupDatabaseTestUsers } from '../../../scripts/test-database-fixtures.js'
 import { randomUUID } from 'node:crypto'
 
 import WebSocket from 'ws'
@@ -367,14 +368,7 @@ async function verify(): Promise<void> {
         await Promise.all(
           snapshotRows.map((row) => objectStorage.deleteObject(row.object_key)),
         )
-        await database.execute(
-          `delete from documents where owner_id in (${placeholders})`,
-          userIds,
-        )
-        await database.execute(
-          `delete from users where user_id in (${placeholders})`,
-          userIds,
-        )
+        await cleanupDatabaseTestUsers(database, userIds)
       }
     } finally {
       await objectStorage.close()

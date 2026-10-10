@@ -1,3 +1,4 @@
+-- Historical schema with foreign keys. New deployments must use v0008 instead.
 -- WeaveOffice MySQL 8 initial schema, equivalent to application migrations
 -- 0001_initial.sql through 0007_rename_collaboration_revision_columns.sql.
 -- Run this file only against a new/empty database. The database must be created

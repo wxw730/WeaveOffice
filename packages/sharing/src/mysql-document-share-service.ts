@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import type { AppDatabase } from '@weaveoffice/database'
+import { requireDatabaseUser, withDatabaseTransaction } from '@weaveoffice/database'
 
 import {
   type CreateDocumentShareInput,
@@ -69,49 +70,46 @@ export function createMySqlDocumentShareService(
       const token = createDocumentShareToken()
       const expiresAt = normalizeExpiresAt(input.expiresAt)
       const shareId = randomUUID()
-      const result = await database.execute(
-        `insert into document_shares
-           (id, document_id, created_by, token_hash, token_hint, role, expires_at)
-         select ?, d.id, ?, ?, ?, ?, ?
-         from documents d
-         join document_members m
-           on m.document_id = d.id
-          and m.user_id = ?
-          and m.role = 'owner'
-         where d.id = ?
-           and d.owner_id = ?
-           and d.status = 'active'`,
-        [
-          shareId,
-          ownerId,
-          hashDocumentShareToken(token),
-          createDocumentShareTokenHint(token),
-          input.role,
-          expiresAt,
-          ownerId,
-          documentId,
-          ownerId,
-        ],
-      )
-
-      if (result.affectedRows !== 1) {
-        throw new DocumentShareError(
-          'DOCUMENT_SHARE_CREATE_DENIED',
-          '只有文档所有者可以创建分享链接。',
+      return withDatabaseTransaction(database, async (connection) => {
+        const owner = await connection.queryRows<{ id: string }>(
+          `select d.id from documents d
+           join document_members m on m.document_id = d.id
+           where d.id = ? and d.owner_id = ? and d.status = 'active'
+             and m.user_id = ? and m.role = 'owner'
+           for update`,
+          [documentId, ownerId, ownerId],
         )
-      }
+        if (!owner[0]) {
+          throw new DocumentShareError('DOCUMENT_SHARE_CREATE_DENIED', '只有文档所有者可以创建分享链接。')
+        }
+        await requireDatabaseUser(connection, ownerId)
+        await connection.execute(
+          `insert into document_shares
+             (id, document_id, created_by, token_hash, token_hint, role, expires_at)
+           values (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            shareId,
+            documentId,
+            ownerId,
+            hashDocumentShareToken(token),
+            createDocumentShareTokenHint(token),
+            input.role,
+            expiresAt,
+          ],
+        )
 
-      const rows = await database.queryRows<DocumentShareRow>(
-        `select id, document_id, created_by, token_hint, role,
-                expires_at, created_at, updated_at
-         from document_shares where id = ?`,
-        [shareId],
-      )
-      const row = rows[0]
+        const rows = await connection.queryRows<DocumentShareRow>(
+          `select id, document_id, created_by, token_hint, role,
+                  expires_at, created_at, updated_at
+           from document_shares where id = ?`,
+          [shareId],
+        )
+        const row = rows[0]
 
-      if (!row) throw new Error('Failed to read the created document share.')
+        if (!row) throw new Error('Failed to read the created document share.')
 
-      return { share: toDocumentShare(row), token }
+        return { share: toDocumentShare(row), token }
+      })
     },
 
     async list(ownerId, documentId) {

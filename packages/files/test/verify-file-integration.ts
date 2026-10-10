@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
+import { createTransactionalTestDatabase } from '../../../scripts/test-database-fixtures.js'
 import { randomUUID } from 'node:crypto'
 
 import {
   createMySqlDatabase,
   readDatabaseConfig,
-  type AppDatabase,
 } from '@weaveoffice/database'
 import {
   createS3ObjectStorage,
@@ -55,15 +55,7 @@ async function verify(): Promise<void> {
       [documentId, userId],
     )
 
-    const transactionalDatabase: AppDatabase = {
-      async check() {},
-      async close() {},
-      execute: (sql, values) => connection.execute(sql, values),
-      async getConnection() {
-        throw new Error('Nested transactions are not supported by this test.')
-      },
-      queryRows: (sql, values) => connection.queryRows(sql, values),
-    }
+    const transactionalDatabase = createTransactionalTestDatabase(database, connection)
     const metadata = createMySqlUploadedFileMetadataService(
       transactionalDatabase,
     )

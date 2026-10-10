@@ -350,7 +350,7 @@ export function createFileService(options: CreateFileServiceOptions): FileServic
             sha256: file.sha256,
           },
         })
-        return await metadata.markReady(fileId, stored.etag)
+        return await metadata.markReady(fileId, stored.etag, input.documentId)
       } catch (error) {
         if (file) {
           await compensateFailedUpload(metadata, storage, fileId, objectKey)

@@ -45,6 +45,10 @@ export interface UploadedFileMetadataService {
   findById(id: string): Promise<UploadedFile | null>
   listCleanupCandidates(before: Date, limit: number): Promise<UploadedFile[]>
   markDeleted(id: string): Promise<void>
-  markReady(id: string, etag?: string | null): Promise<UploadedFile>
+  markReady(
+    id: string,
+    etag?: string | null,
+    expectedDocumentId?: string,
+  ): Promise<UploadedFile>
   reserve(input: ReserveUploadedFileInput): Promise<UploadedFile>
 }

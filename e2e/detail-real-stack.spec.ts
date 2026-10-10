@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { cleanupDatabaseTestUsers } from '../scripts/test-database-fixtures.js'
 import { loadEnvFile } from 'node:process'
 import { readFile } from 'node:fs/promises'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
@@ -100,9 +101,7 @@ async function cleanup(userIds: string[]): Promise<void> {
       const snapshotKeys = await database.queryRows<{ object_key: string }>(
         'select s.object_key from yjs_document_snapshots s join documents d on d.id = s.document_id where d.owner_id = ?', [userId])
       for (const item of [...keys, ...snapshotKeys]) await storage?.deleteObject(item.object_key)
-      await database.execute('delete from documents where owner_id = ?', [userId])
-      await database.execute('delete from uploaded_files where owner_id = ?', [userId])
-      await database.execute('delete from users where user_id = ?', [userId])
+      await cleanupDatabaseTestUsers(database, [userId])
     }
   } finally { await storage?.close(); await database.close() }
 }

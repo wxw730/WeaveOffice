@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { cleanupDatabaseTestUsers } from '../scripts/test-database-fixtures.js'
 import { randomUUID } from 'node:crypto'
 import { loadEnvFile } from 'node:process'
 import ExcelJS from 'exceljs'
@@ -882,7 +883,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
     if (documentViewerDatabase) {
       try {
         if (documentViewerUserId) {
-          await documentViewerDatabase.execute('delete from users where user_id = ?', [
+          await cleanupDatabaseTestUsers(documentViewerDatabase, [
             documentViewerUserId,
           ])
         }
@@ -1755,10 +1756,10 @@ test('login cookie protects the document route and authenticates WebSocket acces
     await shareDialog.getByRole('button', { name: '关闭分享窗口' }).click()
   } finally {
     await memberContext.close()
-    await memberDatabase.execute('delete from users where user_id = ?', [
+    await cleanupDatabaseTestUsers(memberDatabase, [
       memberGrant.user.userId,
     ])
-    await memberDatabase.execute('delete from users where user_id = ?', [
+    await cleanupDatabaseTestUsers(memberDatabase, [
       viewerGrant.user.userId,
     ])
     await memberDatabase.close()

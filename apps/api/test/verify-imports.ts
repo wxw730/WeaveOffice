@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { cleanupDatabaseTestUsers } from '../../../scripts/test-database-fixtures.js'
 import { randomUUID } from 'node:crypto'
 
 import type { ICellData } from '@univerjs/core'
@@ -493,13 +494,7 @@ async function verify(): Promise<void> {
           objectStorage.deleteObject(file.object_key),
         ),
       )
-      await database.execute('delete from documents where owner_id = ?', [
-        userId,
-      ])
-      await database.execute('delete from uploaded_files where owner_id = ?', [
-        userId,
-      ])
-      await database.execute('delete from users where user_id = ?', [userId])
+      await cleanupDatabaseTestUsers(database, [userId])
     }
     await objectStorage.close()
     await database.close()

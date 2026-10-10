@@ -1,4 +1,5 @@
 export * from './config.js'
+export * from './relations.js'
 export {
   createMySqlDatabase,
   type AppDatabase,

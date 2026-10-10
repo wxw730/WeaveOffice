@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto'
 
-import type { AppDatabase } from '@weaveoffice/database'
+import {
+  type AppDatabase,
+  type DatabaseExecutor,
+  lockActiveDatabaseDocument,
+  requireDatabaseUser,
+  withDatabaseTransaction,
+} from '@weaveoffice/database'
 import type { FileService } from '@weaveoffice/files'
 import {
   DOCUMENT_KIND_KEY,
@@ -134,8 +140,9 @@ export function createMySqlDocumentVersionService(
   async function findVersion(
     documentId: string,
     versionId: string,
+    executor: DatabaseExecutor = database,
   ): Promise<(DocumentVersionRow & { file_id: string }) | null> {
-    const rows = await database.queryRows<DocumentVersionRow>(
+    const rows = await executor.queryRows<DocumentVersionRow>(
       `select ${VERSION_COLUMNS}
        from document_versions v
        join uploaded_files f on f.id = v.file_id and f.status = 'ready'
@@ -159,20 +166,31 @@ export function createMySqlDocumentVersionService(
       })
 
       try {
-        await database.execute(
-          `insert into document_versions
-             (id, document_id, file_id, created_by)
-           values (?, ?, ?, ?)`,
-          [versionId, input.documentId, file.id, input.createdBy],
-        )
+        return await withDatabaseTransaction(database, async (connection) => {
+          await lockActiveDatabaseDocument(connection, input.documentId)
+          await requireDatabaseUser(connection, input.createdBy)
+          const fileRows = await connection.queryRows<{ id: string }>(
+            `select id from uploaded_files
+             where id = ? and document_id = ? and owner_id = ?
+               and status = 'ready' and purpose = 'archive'
+             for share`,
+            [file.id, input.documentId, input.createdBy],
+          )
+          if (!fileRows[0]) throw new Error('Version archive is not available for this document.')
+          await connection.execute(
+            `insert into document_versions
+               (id, document_id, file_id, created_by)
+             values (?, ?, ?, ?)`,
+            [versionId, input.documentId, file.id, input.createdBy],
+          )
+          const row = await findVersion(input.documentId, versionId, connection)
+          if (!row) throw new Error('Failed to read the created document version.')
+          return toDocumentVersion(row)
+        })
       } catch (error) {
         await files.remove(file.id, input.documentId).catch(() => undefined)
         throw error
       }
-
-      const row = await findVersion(input.documentId, versionId)
-      if (!row) throw new Error('Failed to read the created document version.')
-      return toDocumentVersion(row)
     },
 
     async delete(documentId, versionId) {

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
+import { requireDatabaseUser, withDatabaseTransaction } from '@weaveoffice/database'
+
 import type {
   AppDatabase,
   DatabaseConnection,
@@ -134,7 +136,7 @@ export function createMySqlDocumentService(
         await assertActiveOwner(connection, ownerId, documentId)
 
         const userRows = await connection.queryRows<{ user_id: string }>(
-          'select user_id from users where user_id = ?',
+          'select user_id from users where user_id = ? for share',
           [memberUserId.trim()],
         )
         const user = userRows[0]
@@ -198,6 +200,7 @@ export function createMySqlDocumentService(
 
       try {
         await connection.beginTransaction()
+        await requireDatabaseUser(connection, ownerId)
         await connection.execute(
           `insert into documents
              (id, owner_id, collaboration_key, title, type,
@@ -319,18 +322,30 @@ export function createMySqlDocumentService(
     },
 
     async permanentlyDelete(userId, documentId) {
-      const result = await database.execute(
-        `delete d from documents d
-         join document_members m on m.document_id = d.id
-         where d.id = ?
-           and m.user_id = ?
-           and m.role = 'owner'
-           and d.owner_id = ?
-           and d.status = 'trashed'`,
-        [documentId, userId, userId],
-      )
+      return withDatabaseTransaction(database, async (connection) => {
+        // Same parent lock as member/file/version/persistence writers. Check
+        // ownership with a current read, including after waiting for the lock.
+        const rows = await connection.queryRows<{ id: string }>(
+          `select d.id from documents d
+           join document_members m on m.document_id = d.id
+           where d.id = ? and m.user_id = ? and m.role = 'owner'
+             and d.owner_id = ? and d.status = 'trashed'
+           for update`,
+          [documentId, userId, userId],
+        )
+        if (!rows[0]) return false
 
-      return result.affectedRows === 1
+        await connection.execute('delete from document_members where document_id = ?', [documentId])
+        await connection.execute('delete from document_shares where document_id = ?', [documentId])
+        await connection.execute('delete from document_versions where document_id = ?', [documentId])
+        await connection.execute('delete from yjs_document_updates where document_id = ?', [documentId])
+        await connection.execute('delete from yjs_document_snapshots where document_id = ?', [documentId])
+        // Preserve the former SET NULL behavior; physical object cleanup is
+        // outside this transaction and outside this feature's scope.
+        await connection.execute('update uploaded_files set document_id = null where document_id = ?', [documentId])
+        const result = await connection.execute('delete from documents where id = ?', [documentId])
+        return result.affectedRows === 1
+      })
     },
 
     async restore(userId, documentId) {
@@ -465,6 +480,8 @@ export function createMySqlDocumentService(
             '只能将所有权转让给当前文档的编辑者或查看者。',
           )
         }
+
+        await requireDatabaseUser(connection, memberUserId)
 
         await connection.execute(
           `update document_members

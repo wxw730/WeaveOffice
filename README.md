@@ -259,7 +259,9 @@ npm run build
 
 `verify:api` 使用 Express 临时回环服务验证运行配置、数据库正常/故障/未配置三种就绪状态、
 依赖清理、版本化路由、请求 Schema 和 404。`verify:database` 会验证真实 MySQL 8 连接、迁移、
-外键、枚举和 Yjs `LONGBLOB` 读写；测试数据在事务内回滚。
+无外键结构、枚举和 Yjs `LONGBLOB` 读写；测试数据在事务内回滚。
+`verify:no-foreign-keys` 验证关联校验、永久删除的原子清理/回滚、并发写入及上传失败补偿。
+全新初始化、清库与一致性边界见 [取消 MySQL 外键](docs/mysql-no-foreign-keys.md)。
 `verify:mysql-persistence` 会验证两个独立适配器并发写入的原子序号、快照压缩、不存在文档
 的 HTTP 404、真实 WebSocket 写入，以及服务重启后从 MySQL 恢复；测试业务数据会清理。
 `verify:authentication` 使用真实 MySQL 和临时 WebSocket 服务验证工号注册、重复工号校验、scrypt
