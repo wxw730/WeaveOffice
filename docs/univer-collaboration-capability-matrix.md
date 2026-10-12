@@ -2,7 +2,7 @@
 
 ## 1. 范围与维护规则
 
-本文档对应项目锁定的 Univer OSS `1.0.3`，覆盖当前实际安装的表格相关包：
+本文档对应项目锁定的 Univer OSS `1.0.4`，覆盖当前实际安装的表格相关包：
 
 - `@univerjs/core`
 - `@univerjs/sheets`
@@ -155,7 +155,7 @@
 下面的区块是机器校验区，不要手工调整排序。
 
 <!-- generated-univer-api-inventory:start -->
-Inventory version: Univer OSS 1.0.3; 327 public command-like exports; 85 facade events.
+Inventory version: Univer OSS 1.0.4; 327 public command-like exports; 85 facade events.
 
 ### @univerjs/core
 

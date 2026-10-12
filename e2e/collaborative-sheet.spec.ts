@@ -2519,14 +2519,16 @@ test('native double-click replacement and F2 keep percent values and real formul
     await a.getByRole('button', { name: '百分比' }).click()
     await expect.poll(() => getCellNumberFormat(b, INITIAL_SHEET_ID, 1, 1)).toBe('0%')
     await a.mouse.dblclick(x, y)
-    // 1.0.3 selects the editable content on double-click: typing replaces it.
+    // 1.0.4 keeps a native caret on double-click rather than selecting the
+    // numeric portion. Explicitly select the input for a whole-value replacement.
+    await a.keyboard.press('ControlOrMeta+a')
     await a.keyboard.type('50%'); await a.keyboard.press('Enter')
     await expect.poll(() => getCellDisplayValue(b, INITIAL_SHEET_ID, 1, 1)).toBe('50%')
     await a.mouse.click(x, y); await a.keyboard.press('F2'); await a.keyboard.press('Enter')
     await expect.poll(() => getCellDisplayValue(b, INITIAL_SHEET_ID, 1, 1)).toBe('50%')
     await a.mouse.dblclick(x, y)
-    // Native percentage editing selects the numeric portion and retains its
-    // % suffix. Replace the whole input when switching to a real formula.
+    // Percentage editing retains the % suffix. Replace the whole input when
+    // switching to a real formula, independent of the native caret position.
     await a.keyboard.press('ControlOrMeta+a')
     await a.keyboard.type('=SUM(1,2)'); await a.keyboard.press('Enter')
     await expect.poll(() => getCellFormula(b, 1, 1)).toBe('=SUM(1,2)')

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 // Check the actual installed packages, not just the application's manifest.
-const expectedVersion = '1.0.3'
+const expectedVersion = '1.0.4'
 const readJson = async path => JSON.parse(await readFile(resolve(path), 'utf8'))
 const lock = await readJson('package-lock.json')
 const manifestPaths = [
@@ -50,16 +50,27 @@ for (const format of ['es/index.js', 'index.js', 'cjs/index.js']) {
     '\t\tif (changedHeaderFooterSegments) {',
   ]) assert.equal(core.split(marker).length - 1, 1, `${format}: header/footer patch is missing or duplicated`)
 
+  const nativeDrawing = await readFile(resolve(`node_modules/@univerjs/sheets-drawing/lib/${format}`), 'utf8')
+  assert.ok(nativeDrawing.includes('function getSheetDrawingPlacement(drawing)'))
+  assert.ok(nativeDrawing.includes('function applySheetDrawingPlacement(drawing, input, skeleton)'))
+  assert.ok(!nativeDrawing.includes('// CebOffice: keep Position image pixel size for every resize range.'),
+    `${format}: obsolete resize patch must not replace the native placement implementation`)
+
   for (const [name, markers] of [
-    ['sheets-drawing', ['// CebOffice: keep Position image pixel size for every resize range.']],
     ['sheets-drawing-ui', [
       '// CebOffice: initialization must honor Position image pixel size.',
-      '// CebOffice: activation must honor Position image pixel size.',
+      '// CebOffice: retain the existing image panel without transparency controls.',
     ]],
+    ['docs-ui', [
+      '// CebOffice: keep the existing header/footer menu without the new fields tab.',
+      '// CebOffice: retain the existing header/footer sidebar operation.',
+      '// CebOffice: no new dynamic-field keyboard shortcut.',
+    ]],
+    ['sheets-ui', ['// CebOffice: retain immediate cell selection; no new move animation.']],
   ]) {
     const bundle = await readFile(resolve(`node_modules/@univerjs/${name}/lib/${format}`), 'utf8')
     for (const marker of markers) assert.equal(bundle.split(marker).length - 1, 1,
-      `${name}/${format}: fixed-size sheet image patch is missing or duplicated`)
+      `${name}/${format}: required patch is missing or duplicated`)
   }
 }
-console.log(`Verified ${packageCount} installed Univer OSS packages at ${expectedVersion}, exact dependency pins, and all three formats of the UI/core/sheet-image patches.`)
+console.log(`Verified ${packageCount} installed Univer OSS packages at ${expectedVersion}, exact dependency pins, and all three formats of the UI/core/image-initialization/product-scope patches.`)

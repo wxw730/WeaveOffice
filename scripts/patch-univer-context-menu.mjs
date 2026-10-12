@@ -1,7 +1,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-const expectedUniverUiVersion = '1.0.3'
+const expectedUniverUiVersion = '1.0.4'
 const univerUiBundlePaths = [
   'node_modules/@univerjs/ui/lib/es/index.js',
   'node_modules/@univerjs/ui/lib/index.js',

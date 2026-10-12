@@ -45,6 +45,33 @@ async function imageSize(page: Page, drawingId: string) {
 
 const permissionMessage = '该范围已被保护，目前无编辑权限。如需编辑，请联系创建者。'
 
+test('existing image edit panel keeps anchor controls without the new transparency feature', async ({ page }) => {
+  await mount(page, `drawing-panel-${randomUUID()}`)
+  const id = await page.evaluate(sheetId => window.__COLLABORATIVE_SHEET_E2E__!
+    .insertFloatingImage(sheetId, 3, 3, 240, 120), sheetId)
+  await expect.poll(() => imageSize(page, id)).toEqual({
+    model: { width: 240, height: 120 }, rendered: { width: 240, height: 120 },
+  })
+  const image = await page.evaluate(({ sheetId, id }) => window.__COLLABORATIVE_SHEET_E2E__!
+    .getFloatingImageLayout(sheetId, id)?.rendered, { sheetId, id })
+  expect(image).toBeTruthy()
+  const canvas = await page.locator('canvas[id^="univer-sheet-main-canvas_"]').boundingBox()
+  expect(canvas).toBeTruthy()
+  // The native image popup first opens a dropdown, whose Edit item is a
+  // menuitem, not a standalone button. Wait for render-stage UI registration.
+  const trigger = page.locator('[data-u-comp="rect-popup"] [data-slot="dropdown-menu-trigger"]')
+  await expect.poll(async () => {
+    await page.mouse.click(canvas!.x + 100, canvas!.y + 40)
+    await page.mouse.click(canvas!.x + image!.left + 80, canvas!.y + image!.top + 40)
+    return trigger.count()
+  }, { timeout: 10_000 }).toBeGreaterThan(0)
+  await trigger.click({ timeout: 5000 })
+  await page.getByRole('menuitem', { name: '编辑', exact: true }).click({ timeout: 5000 })
+  await expect(page.getByText('编辑图片', { exact: true })).toBeVisible()
+  await expect(page.getByText('锚点属性', { exact: true })).toBeVisible()
+  await expect(page.getByText('透明度', { exact: true })).toHaveCount(0)
+})
+
 test('viewer replays floating image insert/move/remove and row/column sizes without edit permission dialogs', async ({ browser }) => {
   const editor = await browser.newPage(); const viewer = await browser.newPage()
   const errors: string[] = []

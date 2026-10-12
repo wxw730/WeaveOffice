@@ -259,6 +259,8 @@ export async function createStandaloneDocument(
         // Keep shared text/section processing intact; only hide these entries.
         'doc.menu.breaks': { hidden: true },
         'doc.menu.insert-emoji': { hidden: true },
+        // 1.0.4 fields are outside the existing product/conversion scope.
+        'doc.command.update-selected-fields': { hidden: true },
       },
     })
     const imageIoOverride = options.imageStorage
@@ -277,7 +279,7 @@ export async function createStandaloneDocument(
       toc: true,
     })
     univer.registerPlugin(mobile ? UniverDocsDrawingMobileUIPlugin : UniverDocsDrawingUIPlugin)
-    // 1.0.3 Docs find/replace depends on desktop Docs/UI. It has no mobile
+    // Docs find/replace depends on desktop Docs/UI. It has no mobile
     // counterpart; registering it here would pull desktop plugins into mobile.
     if (!mobile) {
       univer.registerPlugin(UniverFindReplacePlugin)

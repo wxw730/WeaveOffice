@@ -115,6 +115,10 @@ test('Word Insert keeps header/footer and standard entries, without breaks or em
   await expect(insertToolbar.locator('[data-u-command="doc.menu.insert-symbol"]')).toBeVisible()
   await page.getByRole('button', { name: '页眉页脚' }).click()
   await expect(page.getByText('页眉页脚设置', { exact: true })).toBeVisible()
+  // Keep 1.0.3's panel and tabs; the 1.0.4 dynamic-field ribbon is not enabled.
+  await expect(page.getByRole('tab', { name: '页眉页脚', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '页码', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '日期和时间', exact: true })).toHaveCount(0)
 
   await page.evaluate(() => {
     const state = window.__DOCUMENT_HEADER_FOOTER_TEST__
