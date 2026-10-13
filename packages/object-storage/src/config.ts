@@ -5,9 +5,22 @@ export interface ObjectStorageConfig {
   forcePathStyle: boolean
   region: string
   secretAccessKey: string
+  connectionTimeoutMs?: number
+  requestTimeoutMs?: number
 }
 
 const DEFAULT_REGION = 'us-east-1'
+export const DEFAULT_OBJECT_STORAGE_CONNECTION_TIMEOUT_MS = 10_000
+export const DEFAULT_OBJECT_STORAGE_REQUEST_TIMEOUT_MS = 120_000
+
+function parseTimeout(name: string, value: string | undefined, defaultValue: number): number {
+  if (value === undefined || value.trim() === '') return defaultValue
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 2_147_483_647) {
+    throw new TypeError(`${name} must be an integer between 1 and 2147483647.`)
+  }
+  return parsed
+}
 
 function parseBoolean(
   name: string,
@@ -106,5 +119,9 @@ export function readOptionalObjectStorageConfig(
       environment,
       'OBJECT_STORAGE_SECRET_KEY',
     ),
+    connectionTimeoutMs: parseTimeout('OBJECT_STORAGE_CONNECTION_TIMEOUT_MS',
+      environment.OBJECT_STORAGE_CONNECTION_TIMEOUT_MS, DEFAULT_OBJECT_STORAGE_CONNECTION_TIMEOUT_MS),
+    requestTimeoutMs: parseTimeout('OBJECT_STORAGE_REQUEST_TIMEOUT_MS',
+      environment.OBJECT_STORAGE_REQUEST_TIMEOUT_MS, DEFAULT_OBJECT_STORAGE_REQUEST_TIMEOUT_MS),
   }
 }

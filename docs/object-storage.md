@@ -1,6 +1,6 @@
 # CebOffice 对象存储设计
 
-最后更新：2026-09-20
+最后更新：2026-10-13
 
 ## 1. 当前范围
 
@@ -34,11 +34,20 @@ OBJECT_STORAGE_BUCKET=weaveoffice
 OBJECT_STORAGE_ACCESS_KEY=replace-with-local-access-key
 OBJECT_STORAGE_SECRET_KEY=replace-with-local-secret-key
 OBJECT_STORAGE_FORCE_PATH_STYLE=true
+OBJECT_STORAGE_CONNECTION_TIMEOUT_MS=10000
+OBJECT_STORAGE_REQUEST_TIMEOUT_MS=120000
 ```
 
 本地 MinIO 使用路径风格地址；生产供应商如果要求虚拟主机风格，则将
 `OBJECT_STORAGE_FORCE_PATH_STYLE` 设为 `false`。密钥只保存在部署环境变量或密钥管理系统中，不能
 提交到 Git。
+
+2026-10-13（AUD2-03 A）：S3 客户端默认建连超时 10 秒、单次请求超时 120 秒，超时会
+明确拒绝请求，而不是仅记录 SDK 告警。两个环境变量均为 1～2147483647 的整数毫秒值；
+不配置继续使用默认值。SDK 现有重试策略不变，因此不是整个文件操作的总耗时保证。
+响应头已经返回后的响应体卡顿，也不由此方案保证总超时；仍需调用方传入取消信号，
+本轮未扩展 FileService 的取消链路。协作快照已有单操作 30 秒取消保护，保持不变。
+专项测试：`npm run verify:object-storage-timeouts`。
 
 ## 3. 元数据模型
 

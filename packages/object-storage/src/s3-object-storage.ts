@@ -8,7 +8,11 @@ import {
 } from '@aws-sdk/client-s3'
 import { Readable } from 'node:stream'
 
-import type { ObjectStorageConfig } from './config.js'
+import {
+  DEFAULT_OBJECT_STORAGE_CONNECTION_TIMEOUT_MS,
+  DEFAULT_OBJECT_STORAGE_REQUEST_TIMEOUT_MS,
+  type ObjectStorageConfig,
+} from './config.js'
 import {
   assertSafeObjectKey,
   type ObjectStorage,
@@ -66,6 +70,13 @@ export function createS3ObjectStorage(
     endpoint: config.endpoint,
     forcePathStyle: config.forcePathStyle,
     region: config.region,
+    // SDK transport limits are per attempt, not a FileService total deadline.
+    // Explicitly reject on request timeout; this SDK otherwise only logs a warning.
+    requestHandler: {
+      connectionTimeout: config.connectionTimeoutMs ?? DEFAULT_OBJECT_STORAGE_CONNECTION_TIMEOUT_MS,
+      requestTimeout: config.requestTimeoutMs ?? DEFAULT_OBJECT_STORAGE_REQUEST_TIMEOUT_MS,
+      throwOnRequestTimeout: true,
+    },
   })
 
   return {

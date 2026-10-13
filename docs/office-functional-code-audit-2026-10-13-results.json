@@ -1,0 +1,832 @@
+{
+  "schemaVersion": 1,
+  "auditDate": "2026-10-13",
+  "timezone": "Asia/Shanghai",
+  "baselineCommit": "8405b18c0c55e8a3701c1cc65bf615b8d0b22e64",
+  "univerOSS": "1.0.4",
+  "node": "24.12.0",
+  "chrome": "154.0.8037.98",
+  "applicationCodeChanged": false,
+  "recovery": {
+    "browserCompatibility": "Reused completed scans and 10 model groups from Astra; completed browser, production, non-secure HTTP and lifecycle counterexamples.",
+    "collaboration": "Interrupted commands had no confirmed completion; reran collaboration, persistence, access-refresh and editor-queue-optimization, then remaining integration/model coverage.",
+    "conversion": "Reused completed import/export/date/object/file tests; completed conversion-service/admission/export-confirmation and full corpus checks.",
+    "rootBrowser": "Recovered the already-running 120-test result instead of repeating it."
+  },
+  "browserSuites": {
+    "default": {
+      "artifact": "test-results/audit-2026-10-13/browser.json",
+      "stats": {
+        "startTime": "2026-10-13T02:34:31.305Z",
+        "duration": 862856.227,
+        "expected": 112,
+        "skipped": 7,
+        "unexpected": 1,
+        "flaky": 0
+      },
+      "actualCounts": {
+        "skipped": 7,
+        "passed": 111,
+        "failed": 2
+      },
+      "exceptions": [
+        {
+          "file": "authentication.spec.ts",
+          "title": "login cookie protects the document route and authenticates WebSocket access",
+          "expectedStatus": "skipped",
+          "classification": "skipped",
+          "actualStatus": "skipped"
+        },
+        {
+          "file": "authentication.spec.ts",
+          "title": "imports DOCX into the collaborative Word model and survives refresh",
+          "expectedStatus": "skipped",
+          "classification": "skipped",
+          "actualStatus": "skipped"
+        },
+        {
+          "file": "detail-panel-regression.spec.ts",
+          "title": "sheet name-box address navigation has no runtime error",
+          "expectedStatus": "passed",
+          "classification": "unexpected",
+          "actualStatus": "failed"
+        },
+        {
+          "file": "detail-real-stack.spec.ts",
+          "title": "conversion service spreadsheet: import images into S3, edit, peers, refresh and confirmed export",
+          "expectedStatus": "skipped",
+          "classification": "skipped",
+          "actualStatus": "skipped"
+        },
+        {
+          "file": "detail-real-stack.spec.ts",
+          "title": "conversion service document: import images into S3, edit, peers, refresh and confirmed export",
+          "expectedStatus": "skipped",
+          "classification": "skipped",
+          "actualStatus": "skipped"
+        },
+        {
+          "file": "detail-real-stack.spec.ts",
+          "title": "real detail stack floating images: editor geometry replay to viewer, fixed image sizes and readonly UI",
+          "expectedStatus": "skipped",
+          "classification": "skipped",
+          "actualStatus": "skipped"
+        },
+        {
+          "file": "detail-real-stack.spec.ts",
+          "title": "real detail stack spreadsheet: keyboard editing, peers, save, preview, restore, delete and file download",
+          "expectedStatus": "skipped",
+          "classification": "skipped",
+          "actualStatus": "skipped"
+        },
+        {
+          "file": "detail-real-stack.spec.ts",
+          "title": "real detail stack document: keyboard editing, peers, save, preview, restore, delete and file download",
+          "expectedStatus": "skipped",
+          "classification": "skipped",
+          "actualStatus": "skipped"
+        },
+        {
+          "file": "sheet-presence.spec.ts",
+          "title": "AUD-PRESENCE: stationary peer highlights remain visible while the receiver edits a cell",
+          "expectedStatus": "failed",
+          "classification": "expected",
+          "actualStatus": "failed"
+        }
+      ]
+    },
+    "realStack": {
+      "artifact": "test-results/audit-2026-10-13/real-stack.json",
+      "stats": {
+        "startTime": "2026-10-13T05:51:55.824Z",
+        "duration": 76501.954,
+        "expected": 5,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "actualCounts": {
+        "passed": 5
+      },
+      "exceptions": []
+    },
+    "access": {
+      "artifact": "test-results/audit-2026-10-13/access.json",
+      "stats": {
+        "startTime": "2026-10-13T05:54:24.647Z",
+        "duration": 34518.988,
+        "expected": 4,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "actualCounts": {
+        "passed": 4
+      },
+      "exceptions": []
+    },
+    "production": {
+      "artifact": "test-results/audit-2026-10-13/production.json",
+      "stats": {
+        "startTime": "2026-10-13T06:01:31.977Z",
+        "duration": 51712.573000000004,
+        "expected": 9,
+        "skipped": 0,
+        "unexpected": 1,
+        "flaky": 0
+      },
+      "actualCounts": {
+        "passed": 9,
+        "failed": 1
+      },
+      "exceptions": [
+        {
+          "file": "desktop-detail-regression.spec.ts",
+          "title": "production desktop sheet name-box scroll works after a Word-to-Sheet switch",
+          "expectedStatus": "passed",
+          "classification": "unexpected",
+          "actualStatus": "failed"
+        }
+      ]
+    },
+    "platform": {
+      "artifact": "test-results/audit-2026-10-13/platform.json",
+      "stats": {
+        "startTime": "2026-10-13T06:28:10.128Z",
+        "duration": 12740.009,
+        "expected": 1,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "actualCounts": {
+        "passed": 1
+      },
+      "exceptions": []
+    }
+  },
+  "counterexampleBrowser": {
+    "stats": {
+      "startTime": "2026-10-13T05:56:49.103Z",
+      "duration": 15501.501,
+      "expected": 3,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 0
+    },
+    "evidence": [
+      {
+        "test": "evidence: Ctrl+Z in a historical preview undoes the background collaborative document",
+        "data": {
+          "before": "已保存正文后来新增\r\n",
+          "after": "已保存正文\r\n",
+          "peerAfter": "已保存正文\r\n",
+          "previewStillVisible": true
+        }
+      },
+      {
+        "test": "evidence: Ctrl+Z in an outside input undoes the background document",
+        "data": {
+          "before": "外部输入框不该撤销的正文\r\n",
+          "after": "\r\n",
+          "outsideInput": "外围输入内容"
+        }
+      },
+      {
+        "test": "evidence: Word editor initialization failure keeps its WebSocket and online presence",
+        "data": {
+          "sockets": 2,
+          "socketClosed": 0,
+          "failedPage": true,
+          "healthyPeerPresence": "2 人在线\ner\ner"
+        }
+      }
+    ]
+  },
+  "insecureHTTP": {
+    "stats": {
+      "startTime": "2026-10-13T06:00:40.670Z",
+      "duration": 2987.143,
+      "expected": 1,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 0
+    },
+    "evidence": [
+      {
+        "test": "real non-secure HTTP: stable image parser, materialization, persistence and UUID generation",
+        "data": {
+          "origin": "http://intranet.audit",
+          "secureContext": false,
+          "browser": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/154.0.0.0 Safari/537.36",
+          "nativeRandomUUID": "undefined",
+          "getRandomValues": "function",
+          "marker": "weaveoffice-file://6897e7c3-8412-4ee0-9863-5cdb456dcd9d/image.png",
+          "upper": {
+            "fileId": "6897e7c3-8412-4ee0-9863-5cdb456dcd9d",
+            "extension": "png"
+          },
+          "invalidTripleSlash": null,
+          "normalized": {
+            "source": "weaveoffice-file://6897e7c3-8412-4ee0-9863-5cdb456dcd9d/image.png",
+            "imageSourceType": "UUID"
+          },
+          "rendered": {
+            "source": "/api/v1/documents/audit-document/files/6897e7c3-8412-4ee0-9863-5cdb456dcd9d?shareToken=temporary-share-proof",
+            "imageSourceType": "URL"
+          },
+          "stored": {
+            "source": "weaveoffice-file://6897e7c3-8412-4ee0-9863-5cdb456dcd9d/image.png",
+            "imageSourceType": "UUID"
+          },
+          "absolute": {
+            "source": "weaveoffice-file://6897e7c3-8412-4ee0-9863-5cdb456dcd9d/image.png",
+            "imageSourceType": "UUID"
+          },
+          "allUUIDsValid": true,
+          "uniqueUUIDs": 100
+        }
+      }
+    ]
+  },
+  "databaseRuns": [
+    {
+      "command": "verify:database",
+      "code": 0,
+      "elapsedMs": 1116
+    },
+    {
+      "command": "verify:documents",
+      "code": 0,
+      "elapsedMs": 1345
+    },
+    {
+      "command": "verify:document-member-batch",
+      "code": 0,
+      "elapsedMs": 3097
+    },
+    {
+      "command": "verify:shares",
+      "code": 0,
+      "elapsedMs": 1204
+    },
+    {
+      "command": "verify:no-foreign-keys",
+      "code": 0,
+      "elapsedMs": 862
+    },
+    {
+      "command": "verify:document-versions",
+      "code": 0,
+      "elapsedMs": 1156
+    },
+    {
+      "command": "verify:authentication",
+      "code": 0,
+      "elapsedMs": 1905
+    },
+    {
+      "command": "verify:mysql-persistence",
+      "code": 0,
+      "elapsedMs": 1586
+    }
+  ],
+  "corpus": {
+    "artifact": "test-results/audit-2026-10-13/corpus/file-corpus.json",
+    "files": 31,
+    "xlsx": 15,
+    "docx": 16,
+    "checkedWithoutMismatch": 25,
+    "filesWithMismatch": [
+      {
+        "file": "05-复杂表格与合并单元格.docx",
+        "count": 1,
+        "mismatches": [
+          "body-text-and-linebreaks"
+        ]
+      },
+      {
+        "file": "08-降级与警告边界.docx",
+        "count": 1,
+        "mismatches": [
+          "body-text-and-linebreaks"
+        ]
+      },
+      {
+        "file": "09-详情页回归-高亮表格页眉图片.docx",
+        "count": 1,
+        "mismatches": [
+          "body-text-and-linebreaks"
+        ]
+      },
+      {
+        "file": "AUD-06-长文图文页眉页脚测试.docx",
+        "count": 1,
+        "mismatches": [
+          "body-text-and-linebreaks"
+        ]
+      },
+      {
+        "file": "数据提取接口使用文档V2.0.docx",
+        "count": 1,
+        "mismatches": [
+          "body-text-and-linebreaks"
+        ]
+      },
+      {
+        "file": "离线计算重构灰度方案说明.docx",
+        "count": 1,
+        "mismatches": [
+          "body-text-and-linebreaks"
+        ]
+      }
+    ],
+    "fileResults": [
+      {
+        "file": "01-多种硬换行.xlsx",
+        "checkedCells": 36,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "02-换行与不同字号.xlsx",
+        "checkedCells": 16,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "03-单元格混合富文本.xlsx",
+        "checkedCells": 16,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "04-公式外观文本.xlsx",
+        "checkedCells": 39,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "05-特殊文本类型.xlsx",
+        "checkedCells": 51,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "06-公式结果换行.xlsx",
+        "checkedCells": 21,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "07-合并单元格换行与行高.xlsx",
+        "checkedCells": 26,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "08-合并单元格边框.xlsx",
+        "checkedCells": 13,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "09-详情页回归-样式公式图片.xlsx",
+        "checkedCells": 229,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "AUD-08-两万格批量编辑与空白样式测试.xlsx",
+        "checkedCells": 40056,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "Odeon平台研发部.xlsx",
+        "checkedCells": 387,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "Odeon问题报告-workflow-20210405.xlsx",
+        "checkedCells": 42,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "单元格高度问题.xlsx",
+        "checkedCells": 186,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "测试excel.xlsx",
+        "checkedCells": 405,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "王兴闻-.xlsx",
+        "checkedCells": 119,
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "01-基础段落与换行.docx",
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "02-混合富文本与主题样式.docx",
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "03-段落布局与边框底纹.docx",
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "04-项目符号与多级编号.docx",
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "05-复杂表格与合并单元格.docx",
+        "mismatchCount": 1,
+        "mismatches": [
+          "body-text-and-linebreaks"
+        ]
+      },
+      {
+        "file": "06-图片复用与尺寸.docx",
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "07-特殊字符超链接与分页.docx",
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "08-降级与警告边界.docx",
+        "mismatchCount": 1,
+        "mismatches": [
+          "body-text-and-linebreaks"
+        ]
+      },
+      {
+        "file": "09-详情页回归-高亮表格页眉图片.docx",
+        "mismatchCount": 1,
+        "mismatches": [
+          "body-text-and-linebreaks"
+        ]
+      },
+      {
+        "file": "AUD-05-列表元数据超限.docx",
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "AUD-05-编号列表回归测试.docx",
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "AUD-06-长文图文页眉页脚测试.docx",
+        "mismatchCount": 1,
+        "mismatches": [
+          "body-text-and-linebreaks"
+        ]
+      },
+      {
+        "file": "大纲导航测试.docx",
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "数据提取接口使用文档V2.0.docx",
+        "mismatchCount": 1,
+        "mismatches": [
+          "body-text-and-linebreaks"
+        ]
+      },
+      {
+        "file": "测试页眉页脚 .docx",
+        "mismatchCount": 0,
+        "mismatches": []
+      },
+      {
+        "file": "离线计算重构灰度方案说明.docx",
+        "mismatchCount": 1,
+        "mismatches": [
+          "body-text-and-linebreaks"
+        ]
+      }
+    ]
+  },
+  "storageDeadlineProbe": {
+    "stallMs": 500,
+    "settledAfterStall": false,
+    "abortSignalProvided": false,
+    "transport": "actual local HTTP endpoint returned headers and partial body without ending; actual S3 adapter + FileService",
+    "limitation": "Finite observation plus source/SDK default verification; endpoint is closed explicitly after the probe."
+  },
+  "compactionBacklogProbe": {
+    "during": {
+      "status": "paused",
+      "saves": 1,
+      "health": {
+        "enabled": true,
+        "status": "degraded",
+        "failureCount": 1,
+        "lastFailureAt": "2026-10-13T06:17:13.222Z",
+        "lastFailedOperation": "save",
+        "compactionCount": 0,
+        "compactionThreshold": 1,
+        "pausedRooms": 1,
+        "compactionWarningRooms": 0,
+        "pendingUpdates": 1,
+        "pendingBytes": 53,
+        "oldestPendingMs": 33,
+        "savingRooms": 1,
+        "backlogPausedRooms": 1
+      }
+    },
+    "afterCompactionFailure": {
+      "status": "paused",
+      "saves": 2,
+      "health": {
+        "enabled": true,
+        "status": "degraded",
+        "failureCount": 2,
+        "lastFailureAt": "2026-10-13T06:17:13.224Z",
+        "lastFailedOperation": "compact",
+        "compactionCount": 0,
+        "compactionThreshold": 1,
+        "pausedRooms": 1,
+        "compactionWarningRooms": 1,
+        "pendingUpdates": 0,
+        "pendingBytes": 0,
+        "oldestPendingMs": 0,
+        "savingRooms": 0,
+        "backlogPausedRooms": 1
+      }
+    },
+    "afterRecovery": {
+      "status": "healthy",
+      "saves": 2,
+      "health": {
+        "enabled": true,
+        "status": "warning",
+        "failureCount": 2,
+        "lastFailureAt": "2026-10-13T06:17:13.224Z",
+        "lastFailedOperation": "compact",
+        "compactionCount": 0,
+        "compactionThreshold": 1,
+        "pausedRooms": 0,
+        "compactionWarningRooms": 1,
+        "pendingUpdates": 0,
+        "pendingBytes": 0,
+        "oldestPendingMs": 0,
+        "savingRooms": 0,
+        "backlogPausedRooms": 0
+      }
+    },
+    "statuses": [
+      "paused",
+      "recovering",
+      "healthy"
+    ],
+    "scale": "30ms test backlog age; production default is 30000ms. save() always succeeds; only compact() is delayed and fails."
+  },
+  "wordPerformance": {
+    "method": "Four samples per size; model only; arithmetic mean (not the raw probe's upper-median field); no capacity SLA.",
+    "results": [
+      {
+        "characters": 10000,
+        "applySamplesMs": [
+          2.7332329999999274,
+          2.4935059999997975,
+          4.491492999999991,
+          1.2862260000001697
+        ],
+        "materializeSamplesMs": [
+          2.551105000000007,
+          1.319332999999915,
+          1.106608999999935,
+          0.6771459999999934
+        ],
+        "applyMeanMs": 2.7511144999999715,
+        "materializeMeanMs": 1.4135482499999625
+      },
+      {
+        "characters": 100000,
+        "applySamplesMs": [
+          21.279854999999998,
+          21.66694899999993,
+          27.199726000000055,
+          13.228278000000046
+        ],
+        "materializeSamplesMs": [
+          10.10735499999987,
+          8.385813000000098,
+          6.579105999999911,
+          10.089339999999993
+        ],
+        "applyMeanMs": 20.843702000000008,
+        "materializeMeanMs": 8.790403499999968
+      },
+      {
+        "characters": 500000,
+        "applySamplesMs": [
+          89.7574619999998,
+          66.89373999999998,
+          69.37465899999984,
+          68.26119199999994
+        ],
+        "materializeSamplesMs": [
+          63.03806900000018,
+          51.48663799999986,
+          66.72618600000033,
+          69.85716299999967
+        ],
+        "applyMeanMs": 73.57176324999989,
+        "materializeMeanMs": 62.77701400000001
+      }
+    ]
+  },
+  "sourceInventory": {
+    "sourceCount": 198,
+    "reachableFromFourApps": 193,
+    "entrypoints": [
+      "apps/web/src/main.ts",
+      "apps/api/src/main.ts",
+      "apps/collaboration/src/main.ts",
+      "apps/conversion/src/main.ts"
+    ],
+    "outsideAppGraph": [
+      {
+        "file": "apps/api/src/seed-local.ts",
+        "importReferences": 0
+      },
+      {
+        "file": "apps/collaboration/src/types/y-leveldb.d.ts",
+        "importReferences": 0
+      },
+      {
+        "file": "apps/web/src/features/collaborative-sheet/index.ts",
+        "importReferences": 0
+      },
+      {
+        "file": "apps/web/src/vite-env.d.ts",
+        "importReferences": 0
+      },
+      {
+        "file": "packages/database/src/check.ts",
+        "importReferences": 0
+      }
+    ],
+    "note": "Static literal import/export graph includes type-only and barrel imports. CLI-only/exported utilities are not automatically dead code."
+  },
+  "findings": [
+    {
+      "id": "AUD2-01",
+      "severity": "P1",
+      "classification": "new-browser-confirmed",
+      "title": "Word global undo/redo can modify the live document while focus is in a historical preview or outside input",
+      "locations": [
+        "apps/web/src/features/collaborative-document/components/StandaloneDocument.vue:102",
+        "apps/web/src/features/collaborative-document/components/StandaloneDocument.vue:117"
+      ],
+      "suggestedScope": "Scope shortcuts to the active editable editor; regression-test teleported input, IME and previews."
+    },
+    {
+      "id": "AUD2-02",
+      "severity": "P2",
+      "classification": "new-browser-confirmed",
+      "title": "Word initialization failure leaves parent WebSocket/Awareness session active until unmount",
+      "locations": [
+        "apps/web/src/features/collaborative-document/components/StandaloneDocument.vue:186",
+        "apps/web/src/features/collaborative-document/components/StandaloneDocument.vue:195"
+      ],
+      "suggestedScope": "Dispose an unsuccessfully initialized session without discarding intentionally paused editing drafts."
+    },
+    {
+      "id": "AUD2-03",
+      "severity": "P2",
+      "classification": "new-real-http-probe-and-code-confirmed",
+      "title": "Ordinary file/object-storage operations lack end-to-end timeout and cancellation",
+      "locations": [
+        "packages/files/src/file-service.ts:265",
+        "packages/files/src/file-service.ts:277",
+        "packages/object-storage/src/s3-object-storage.ts:61"
+      ],
+      "suggestedScope": "Propagate operation deadlines and request cancellation through API/FileService/storage; collaboration snapshot path already has deadlines."
+    },
+    {
+      "id": "AUD2-04",
+      "severity": "P2",
+      "classification": "new-controlled-queue-counterexample",
+      "title": "Slow snapshot compaction can trigger persistence backlog pause despite successful MySQL saves",
+      "locations": [
+        "packages/collaboration-core/src/persistence/collaboration-room-persistence.ts:116",
+        "packages/collaboration-core/src/persistence/collaboration-room-persistence.ts:170"
+      ],
+      "suggestedScope": "Bound the full compaction window or carefully separate compaction from ordered SQL draining while retaining sequence/atomic cleanup."
+    },
+    {
+      "id": "AUD2-05",
+      "severity": "P2",
+      "classification": "residual-performance-measured-model-only",
+      "title": "Long Word documents retain per-character full-snapshot formatting work",
+      "locations": [
+        "apps/web/src/features/collaborative-document/collaboration/local-collaborative-document.ts:128",
+        "apps/web/src/features/collaborative-document/collaboration/local-collaborative-document.ts:916"
+      ],
+      "suggestedScope": "Incremental text/span processing; distinguish from the already-fixed redundant image capture scan."
+    },
+    {
+      "id": "AUD2-06",
+      "severity": "P3",
+      "classification": "code-confirmed-scale-risk-not-load-tested",
+      "title": "Worst-case row/column order replay repeatedly uses indexOf and splice",
+      "locations": [
+        "apps/web/src/features/collaborative-sheet/adapters/univer-yjs-structure-adapter.ts:425",
+        "apps/web/src/features/collaborative-sheet/adapters/univer-yjs-structure-adapter.ts:436"
+      ],
+      "suggestedScope": "Benchmark adversarial reorderings before changing block replay and formula-reference transformations."
+    }
+  ],
+  "knownUnfixed": [
+    "REG-02: early name-box/render readiness",
+    "AUD-PRESENCE-01: stationary peer highlight while receiver edits",
+    "REG-04: DOCX table/empty-paragraph roundtrip differences",
+    "Accepted native plain-cell to rich-text editing layout differences"
+  ],
+  "checksPassedWithoutRepetition": [
+    "verify:univer-installation",
+    "verify:univer-patches",
+    "verify:model",
+    "verify:document-model",
+    "verify:worksheet",
+    "verify:dimension-moves",
+    "verify:lifecycle",
+    "verify:spreadsheet-readonly-copy",
+    "verify:spreadsheet-permission-selection",
+    "verify:spreadsheet-performance",
+    "verify:editor-caches",
+    "verify:version-controls",
+    "verify:spreadsheet-import",
+    "verify:spreadsheet-export",
+    "verify:spreadsheet-dates",
+    "verify:document-import",
+    "verify:document-export",
+    "verify:imports",
+    "verify:files:integration",
+    "verify:object-storage"
+  ],
+  "checksCompletedAfterResumption": [
+    "verify:collaboration",
+    "verify:persistence",
+    "verify:access-refresh",
+    "verify:editor-queue-optimization",
+    "verify:collaboration-metrics",
+    "verify:snapshot-migration",
+    "verify:conversion",
+    "verify:api",
+    "verify:files",
+    "verify:document-lists",
+    "verify:database",
+    "verify:documents",
+    "verify:document-member-batch",
+    "verify:shares",
+    "verify:no-foreign-keys",
+    "verify:document-versions",
+    "verify:authentication",
+    "verify:mysql-persistence",
+    "apps/web/test/verify-editor-ui-mode.ts",
+    "apps/web/test/verify-spreadsheet-awareness.ts",
+    "npm run build"
+  ],
+  "limits": [
+    "Not executed on Windows Chrome 125, Firefox, WebKit, WPS/Office GUI or physical mobile devices.",
+    "No Kubernetes/Docker/remote-production deployment or high-concurrency capacity SLA.",
+    "31-file corpus compares defined model/XML assertions, not pixel-perfect Office rendering.",
+    "All production source modules indexed; import-graph reachability is not proof that every line or every combination is dynamically covered.",
+    "Astra's completed test results are reused from received messages; not all earlier raw process logs were recoverable."
+  ],
+  "environmentPreserved": {
+    "existingServicePorts": [
+      5173,
+      1234,
+      3000,
+      3001
+    ],
+    "existingDatabaseReset": false,
+    "existingObjectStorageReset": false,
+    "normalProductionBuildRestored": true,
+    "onlyTemporaryAuditFixturesUsed": true
+  }
+}

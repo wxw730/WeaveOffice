@@ -55,6 +55,8 @@
     "verify:shares": "node --env-file=.env --import tsx apps/api/test/verify-shares.ts",
     "verify:mysql-persistence": "node --env-file=.env --import tsx apps/collaboration/test/verify-mysql-persistence.ts",
     "verify:object-storage": "node --env-file=.env --import tsx packages/object-storage/test/verify-object-storage.ts",
+    "verify:object-storage-timeouts": "node --import tsx packages/object-storage/test/verify-object-storage-timeouts.ts",
+    "verify:document-session-safety": "node --import tsx apps/web/test/verify-document-session-safety.ts",
     "verify:browser": "playwright test",
     "verify:browser:auth": "WEAVE_AUTH_E2E=true playwright test --config playwright.auth.config.ts",
     "verify:browser:headed": "playwright test --headed",

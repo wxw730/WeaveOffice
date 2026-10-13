@@ -192,6 +192,7 @@ export interface StandaloneDocumentTestDriver {
 
 export interface StandaloneDocumentSession {
   readonly testDriver: StandaloneDocumentTestDriver
+  handleKeyboardShortcut(event: KeyboardEvent): void
   setEditingPaused(paused: boolean): Promise<void>
   dispose(): void
 }
@@ -700,6 +701,27 @@ export async function createStandaloneDocument(
 
   return {
     testDriver,
+    handleKeyboardShortcut(event) {
+      if (disposed || !canEdit() || event.defaultPrevented || event.isComposing ||
+        event.keyCode === 229 || event.altKey || !(event.ctrlKey || event.metaKey)) return
+      const key = event.key.toLowerCase()
+      const undo = key === 'z' && !event.shiftKey
+      const redo = key === 'y' || (key === 'z' && event.shiftKey)
+      if (!undo && !redo) return
+
+      // Use this render unit's native input, not a CSS selector or layout-wide
+      // focus flag: those can also match a preview or a teleported dialog input.
+      const render = univer.__getInjector().get(IRenderManagerService)
+        .getRenderUnitById(documentData.id)
+      const input = render?.with(DocSelectionRenderService).inputElement
+      if (!input || input.ownerDocument.activeElement !== input ||
+        !event.composedPath().includes(input)) return
+
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (undo) undoManager?.undo()
+      else undoManager?.redo()
+    },
     async setEditingPaused(paused) {
       if (disposed || !univerAPI) return
       editingPaused = paused

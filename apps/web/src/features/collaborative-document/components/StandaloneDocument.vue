@@ -79,19 +79,30 @@ const composing = ref(false)
 function dispose(): void {
   if (disposed) return
   disposed = true
+  window.removeEventListener('keydown', handleKeyboardShortcut, true)
   initializationController.abort()
-  unsubscribeAwareness?.()
+  initialized.value = false
+  const unsubscribe = unsubscribeAwareness
   unsubscribeAwareness = null
   const currentEditorSession = editorSession
-  currentEditorSession?.dispose()
   editorSession = null
-  documentSession?.destroy()
+  const currentDocumentSession = documentSession
   documentSession = null
-  if (
-    currentEditorSession &&
-    window.__COLLABORATIVE_DOCUMENT_E2E__ === currentEditorSession.testDriver
-  ) {
-    delete window.__COLLABORATIVE_DOCUMENT_E2E__
+  try {
+    unsubscribe?.()
+  } finally {
+    try {
+      currentEditorSession?.dispose()
+    } finally {
+      try {
+        currentDocumentSession?.destroy()
+      } finally {
+        if (currentEditorSession &&
+          window.__COLLABORATIVE_DOCUMENT_E2E__ === currentEditorSession.testDriver) {
+          delete window.__COLLABORATIVE_DOCUMENT_E2E__
+        }
+      }
+    }
   }
 }
 
@@ -100,29 +111,20 @@ function reloadPage(): void {
 }
 
 function handleKeyboardShortcut(event: KeyboardEvent): void {
-  if (props.readOnly || editingPaused.value || !(event.ctrlKey || event.metaKey)) return
-
-  const key = event.key.toLowerCase()
-  const isUndo = key === 'z' && !event.shiftKey
-  const isRedo = key === 'y' || (key === 'z' && event.shiftKey)
-  if (!isUndo && !isRedo) return
-
-  event.preventDefault()
-  event.stopImmediatePropagation()
-  if (isUndo) editorSession?.testDriver.undo()
-  else editorSession?.testDriver.redo()
+  if (disposed || !initialized.value || props.readOnly || editingPaused.value || composing.value) return
+  editorSession?.handleKeyboardShortcut(event)
 }
 
 onMounted(async () => {
-  window.addEventListener('keydown', handleKeyboardShortcut, true)
   if (!container.value) return
+  window.addEventListener('keydown', handleKeyboardShortcut, true)
 
   try {
     const initialDocument = createBlankDocument(
       props.documentId,
       props.documentTitle,
     )
-    documentSession = await createWebsocketDocumentSession({
+    const createdDocumentSession = await createWebsocketDocumentSession({
       documentId: props.documentId,
       collaborationGeneration: props.collaborationGeneration,
       authorizationRole: props.authorizationRole,
@@ -149,6 +151,11 @@ onMounted(async () => {
         emit('persistence-status', status)
       },
     })
+    if (disposed || initializationController.signal.aborted) {
+      createdDocumentSession.destroy()
+      return
+    }
+    documentSession = createdDocumentSession
     initializationController.signal.throwIfAborted()
     unsubscribeAwareness = documentSession.awareness.subscribe((snapshot) => {
       emit('awareness-change', snapshot)
@@ -156,7 +163,7 @@ onMounted(async () => {
     const documentData = documentSession.collaborativeDocument.toDocumentData(
       initialDocument,
     )
-    editorSession = await createStandaloneDocument(container.value, documentData, {
+    const createdEditorSession = await createStandaloneDocument(container.value, documentData, {
       awareness: documentSession.awareness,
       collaborativeDocument: documentSession.collaborativeDocument,
       imageStorage: {
@@ -178,13 +185,26 @@ onMounted(async () => {
         }
       },
     })
+    if (disposed || initializationController.signal.aborted) {
+      createdEditorSession.dispose()
+      return
+    }
+    editorSession = createdEditorSession
     if (editingPaused.value) await editorSession.setEditingPaused(true)
+    initializationController.signal.throwIfAborted()
     if (import.meta.env.VITE_ENABLE_E2E_DRIVER === 'true') {
       window.__COLLABORATIVE_DOCUMENT_E2E__ = editorSession.testDriver
     }
     initialized.value = true
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') return
+    const canceled = initializationController.signal.aborted ||
+      (error instanceof DOMException && error.name === 'AbortError')
+    try {
+      dispose()
+    } catch (cleanupError) {
+      console.warn('[CebOffice] Failed to fully clean up document initialization.', cleanupError)
+    }
+    if (canceled) return
     errorPresentation.value = toErrorPresentation(error, {
       title: '文档加载失败',
       message: '暂时无法打开在线文档，请稍后重试。',
@@ -193,7 +213,6 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleKeyboardShortcut, true)
   dispose()
 })
 </script>
