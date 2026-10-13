@@ -66,6 +66,31 @@ async function verify(): Promise<void> {
     async create() { return summary() }, async list() { return [summary()] },
     async listMembers() { return [...members.keys()].map(member) }, async rename() { return summary() },
     async addMember(owner, _id, id, role) { requireOwner(owner); members.set(id, role); return member(id) },
+    async addMembers(owner, _id, inputs) {
+      requireOwner(owner)
+      const addedUserIds: string[] = [], existingUserIds: string[] = []
+      for (const { userId, role } of inputs) {
+        if (members.has(userId)) existingUserIds.push(userId)
+        else { members.set(userId, role); addedUserIds.push(userId) }
+      }
+      return { members: inputs.map(({ userId }) => member(userId)), addedUserIds, existingUserIds }
+    },
+    async updateMembers(owner, _id, inputs) {
+      requireOwner(owner)
+      if (inputs.some(({ userId }) => members.get(userId) === 'owner')) throw new DocumentMemberError('DOCUMENT_MEMBER_OWNER_IMMUTABLE', 'Denied')
+      if (inputs.some(({ userId }) => !members.has(userId))) throw new DocumentMemberError('DOCUMENT_MEMBER_NOT_FOUND', 'Missing')
+      const updatedUserIds = inputs.filter(({ userId, role }) => members.get(userId) !== role).map(({ userId }) => userId)
+      const unchangedUserIds = inputs.filter(({ userId, role }) => members.get(userId) === role).map(({ userId }) => userId)
+      for (const { userId, role } of inputs) members.set(userId, role)
+      return { members: inputs.map(({ userId }) => member(userId)), updatedUserIds, unchangedUserIds }
+    },
+    async removeMembers(owner, _id, userIds) {
+      requireOwner(owner)
+      if (userIds.some(id => members.get(id) === 'owner')) throw new DocumentMemberError('DOCUMENT_MEMBER_OWNER_IMMUTABLE', 'Denied')
+      const removedUserIds = userIds.filter(id => members.has(id)), absentUserIds = userIds.filter(id => !members.has(id))
+      for (const id of removedUserIds) members.delete(id)
+      return { removedUserIds, absentUserIds }
+    },
     async updateMemberRole(owner, _id, id, role) { requireOwner(owner); members.set(id, role); return member(id) },
     async removeMember(owner, _id, id) { requireOwner(owner); members.delete(id) },
     async transferOwnership(owner, _id, id) { requireOwner(owner); members.set(owner, 'editor'); members.set(id, 'owner'); return [...members.keys()].map(member) },
@@ -81,7 +106,7 @@ async function verify(): Promise<void> {
   const refresher = createCollaborationAccessRefresher({ baseUrl, token: internalToken })
   let notifications = 0
   const api = createApiServer({ authentication, documents, accessRefresher: {
-    async refresh(event) { notifications++; await refresher.refresh(event) },
+    async refresh(event, signal) { notifications++; await refresher.refresh(event, signal) },
   } })
   const clients: { provider: WebsocketProvider; document: Y.Doc; closeCodes: number[] }[] = []
   const connect = async (token: string, id = documentId, shareToken?: string, role?: DocumentMemberRole) => {
@@ -158,10 +183,83 @@ async function verify(): Promise<void> {
     await refresh(['alice', 'guest'])
     await Promise.all([fallback, guest].map(closed))
     const sharedEditor = await connect('guest', documentId, 'test-share', 'editor')
-    await request('POST', `/api/v1/documents/${documentId}/members`, { userId: 'guest', role: 'viewer' })
+    const beforeBatch = notifications, beforeBobBatch = counts.get('bob')!
+    const batch = await request('POST', `/api/v1/documents/${documentId}/members/batch`, { members: [
+      // The active connection is in the second 100-user notification group.
+      ...Array.from({ length: 100 }, (_, i) => ({ userId: `batch-${i}`, role: 'viewer' })),
+      { userId: 'guest', role: 'viewer' }, { userId: 'owner', role: 'viewer' },
+    ] })
+    assert.equal(batch.statusCode, 200)
+    assert.equal(notifications, beforeBatch + 2)
+    assert.equal(counts.get('bob'), beforeBobBatch, 'batch refresh must not recheck unrelated users')
+    assert.equal(members.get('owner'), 'owner', 'batch add must preserve existing ownership')
     await closed(sharedEditor)
+    const batchViewer = await connect('guest', documentId, 'test-share', 'viewer')
+    const repeatedBatch = await request('POST', `/api/v1/documents/${documentId}/members/batch`, { members: [
+      { userId: 'guest', role: 'editor' },
+    ] })
+    assert.equal(repeatedBatch.statusCode, 200)
+    assert.deepEqual(repeatedBatch.json<{ addedUserIds: string[] }>().addedUserIds, [])
+    assert.equal(members.get('guest'), 'viewer', 'repeat must not overwrite existing permissions')
+    assert.equal(batchViewer.closeCodes.length, 0, 'unchanged grant must remain connected')
+    const afterBatchChecks = new Map(counts)
+    owner.document.getMap('test').set('batch-barrier', 'after grant')
+    await until(() => batchViewer.document.getMap('test').get('batch-barrier') === 'after grant', 'batch viewer continues receiving content')
+    assert.deepEqual(counts, afterBatchChecks, 'batch grants must not add per-edit authorization checks')
     const staleRole = await connect('guest', documentId, 'test-share', 'editor')
     assert.equal(staleRole.provider.synced, false, 'HTTP/WS stale-role boundary')
+
+    // Both new bulk endpoints must reach active users beyond the first
+    // notification group; leave unrelated connections and normal edits alone.
+    sessions.set('bulk-user', { userId: 'bulk-user', expiresAt: new Date(Date.now() + 60_000) })
+    members.set('bulk-user', 'editor')
+    const bulkEditor = await connect('bulk-user', documentId, undefined, 'editor')
+    const bulkSecondTab = await connect('bulk-user', documentId, undefined, 'editor')
+    const ghostInputs = Array.from({ length: 100 }, (_, i) => ({ userId: `batch-${i}`, role: 'viewer' }))
+    const bulkInput = [...ghostInputs, { userId: 'bulk-user', role: 'viewer' }]
+    const beforeUpdateBatch = notifications, beforeUnrelated = counts.get('bob')!
+    const bulkDowngrade = await request('POST', `/api/v1/documents/${documentId}/members/batch-update`, { members: bulkInput })
+    assert.equal(bulkDowngrade.statusCode, 200)
+    assert.equal(notifications, beforeUpdateBatch + 2)
+    await Promise.all([bulkEditor, bulkSecondTab].map(closed))
+    const bulkViewer = await connect('bulk-user', documentId, undefined, 'viewer')
+    const bulkNoOp = await request('POST', `/api/v1/documents/${documentId}/members/batch-update`, { members: bulkInput })
+    assert.equal(bulkNoOp.statusCode, 200)
+    assert.deepEqual(bulkNoOp.json<{ updatedUserIds: string[] }>().updatedUserIds, [])
+    assert.equal(bulkViewer.closeCodes.length, 0, 'unchanged bulk role stays connected')
+    const beforeNormalBulk = new Map(counts)
+    bulkViewer.document.getMap('test').set('bulk-forbidden', 'must reject')
+    owner.document.getMap('test').set('bulk-role-barrier', 'done')
+    await until(() => bulkViewer.document.getMap('test').get('bulk-role-barrier') === 'done', 'downgraded bulk viewer continues reading')
+    assert.equal(owner.document.getMap('test').get('bulk-forbidden'), undefined)
+    assert.deepEqual(counts, beforeNormalBulk, 'bulk operations add no per-edit auth work')
+    const protectedRemoval = await request('POST', `/api/v1/documents/${documentId}/members/batch-remove`, { userIds: ['bulk-user', 'owner'] })
+    assert.equal(protectedRemoval.statusCode, 409)
+    assert.equal(members.get('bulk-user'), 'viewer', 'owner rejection must leave all other grants untouched')
+    const beforeRemoveBatch = notifications
+    const bulkRemoval = await request('POST', `/api/v1/documents/${documentId}/members/batch-remove`, {
+      userIds: [...ghostInputs.map(({ userId }) => userId), 'bulk-user'],
+    })
+    assert.equal(bulkRemoval.statusCode, 200)
+    assert.equal(notifications, beforeRemoveBatch + 2)
+    await closed(bulkViewer)
+    const bulkRevoked = await connect('bulk-user', documentId, undefined, 'viewer')
+    assert.equal(bulkRevoked.provider.synced, false, 'bulk removal must reject new admissions too')
+    assert.equal(counts.get('bob'), beforeUnrelated)
+    assert.equal(bob.closeCodes.length, 0)
+    const removeReplay = await request('POST', `/api/v1/documents/${documentId}/members/batch-remove`, { userIds: ['bulk-user'] })
+    assert.deepEqual(removeReplay.json<{ absentUserIds: string[] }>().absentUserIds, ['bulk-user'])
+    members.set('bulk-user', 'viewer')
+    const beforeBulkUpgrade = await connect('bulk-user', documentId, undefined, 'viewer')
+    assert.equal((await request('POST', `/api/v1/documents/${documentId}/members/batch-update`, {
+      members: [{ userId: 'bulk-user', role: 'editor' }],
+    })).statusCode, 200)
+    await closed(beforeBulkUpgrade)
+    const bulkSharedEditor = await connect('bulk-user', documentId, 'test-share', 'editor')
+    bulkSharedEditor.document.getMap('test').set('bulk-upgraded', 'editable')
+    await until(() => bob.document.getMap('test').get('bulk-upgraded') === 'editable', 'bulk role upgrade allows edits')
+    assert.equal((await request('POST', `/api/v1/documents/${documentId}/members/batch-remove`, { userIds: ['bulk-user'] })).statusCode, 200)
+    assert.equal(bulkSharedEditor.closeCodes.length, 0, 'bulk removal must preserve equivalent valid share authorization')
 
     const aliceShared = await connect('alice', documentId, 'test-share', 'editor')
     const aliceOtherSession = await connect('alice-second-session', documentId, 'test-share', 'editor')

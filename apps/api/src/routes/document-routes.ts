@@ -7,11 +7,13 @@ import {
 } from '@weaveoffice/auth'
 import {
   DocumentMemberError,
+  MAX_DOCUMENT_MEMBER_BATCH_SIZE,
+  type AddDocumentMemberInput,
   type DocumentService,
 } from '@weaveoffice/documents'
 import { DOCUMENT_TYPES, type DocumentType } from '@weaveoffice/shared'
 import type { CollaborationAccessRefresher } from '../collaboration-admin-client.js'
-import { notifyCollaborationAccess } from './notify-collaboration-access.js'
+import { notifyCollaborationAccess, notifyDocumentMemberBatchAccess } from './notify-collaboration-access.js'
 
 interface CreateDocumentBody {
   title: string
@@ -33,6 +35,14 @@ interface DocumentMemberParams extends DocumentParams {
 interface AddDocumentMemberBody {
   userId: string
   role: 'editor' | 'viewer'
+}
+
+interface AddDocumentMembersBody {
+  members: AddDocumentMemberInput[]
+}
+
+interface RemoveDocumentMembersBody {
+  userIds: string[]
 }
 
 interface UpdateDocumentMemberBody {
@@ -147,6 +157,59 @@ const documentMemberListResponseSchema = {
   },
 } as const
 
+const documentMemberBatchResponseSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['members', 'addedUserIds', 'existingUserIds'],
+  properties: {
+    members: { type: 'array', items: documentMemberSchema },
+    addedUserIds: { type: 'array', items: { type: 'string' } },
+    existingUserIds: { type: 'array', items: { type: 'string' } },
+  },
+} as const
+
+const memberUserIdSchema = {
+  type: 'string', minLength: 1, maxLength: 36,
+  pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$',
+} as const
+
+const documentMemberBatchBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['members'],
+  properties: {
+    members: {
+      type: 'array', minItems: 1, maxItems: MAX_DOCUMENT_MEMBER_BATCH_SIZE,
+      items: {
+        type: 'object', additionalProperties: false, required: ['userId', 'role'],
+        properties: {
+          userId: memberUserIdSchema,
+          role: { type: 'string', enum: ['editor', 'viewer'] },
+        },
+      },
+    },
+  },
+} as const
+
+const documentMemberBatchUpdateResponseSchema = {
+  type: 'object', additionalProperties: false,
+  required: ['members', 'updatedUserIds', 'unchangedUserIds'],
+  properties: {
+    members: { type: 'array', items: documentMemberSchema },
+    updatedUserIds: { type: 'array', items: { type: 'string' } },
+    unchangedUserIds: { type: 'array', items: { type: 'string' } },
+  },
+} as const
+
+const documentMemberBatchRemoveResponseSchema = {
+  type: 'object', additionalProperties: false,
+  required: ['removedUserIds', 'absentUserIds'],
+  properties: {
+    removedUserIds: { type: 'array', items: { type: 'string' } },
+    absentUserIds: { type: 'array', items: { type: 'string' } },
+  },
+} as const
+
 const titleSchema = {
   type: 'string',
   minLength: 1,
@@ -165,14 +228,16 @@ function sendAuthenticationRequired(reply: ApiReply) {
 
 function sendDocumentMemberError(reply: ApiReply, error: DocumentMemberError) {
   const statusCode =
-    error.code === 'DOCUMENT_USER_NOT_FOUND' ||
-    error.code === 'DOCUMENT_MEMBER_NOT_FOUND'
-      ? 404
-      : error.code === 'DOCUMENT_MEMBER_ALREADY_EXISTS' ||
+    error.code === 'DOCUMENT_MEMBER_BATCH_INVALID'
+      ? 400
+      : error.code === 'DOCUMENT_USER_NOT_FOUND' ||
+          error.code === 'DOCUMENT_MEMBER_NOT_FOUND'
+        ? 404
+        : error.code === 'DOCUMENT_MEMBER_ALREADY_EXISTS' ||
           error.code === 'DOCUMENT_MEMBER_OWNER_IMMUTABLE' ||
           error.code === 'DOCUMENT_OWNER_TRANSFER_TARGET_INVALID'
-        ? 409
-        : 403
+          ? 409
+          : 403
 
   return reply.code(statusCode).send({
     error: {
@@ -365,6 +430,117 @@ export function registerDocumentRoutes(
         if (error instanceof DocumentMemberError) {
           return sendDocumentMemberError(reply, error)
         }
+        throw error
+      }
+    },
+  )
+
+  server.post<{ Body: AddDocumentMembersBody; Params: DocumentParams }>(
+    '/api/v1/documents/:documentId/members/batch',
+    {
+      schema: {
+        params: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['documentId'],
+          properties: { documentId: { type: 'string', format: 'uuid' } },
+        },
+        body: documentMemberBatchBodySchema,
+        response: {
+          200: documentMemberBatchResponseSchema,
+          400: errorResponseSchema,
+          401: errorResponseSchema,
+          403: errorResponseSchema,
+          404: errorResponseSchema,
+          503: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const user = await authenticateRequest(request, authentication)
+      if (!user) return sendAuthenticationRequired(reply)
+
+      try {
+        const result = await documents.addMembers(user.userId, request.params.documentId, request.body.members)
+        // Revalidate all requested users in 100-user groups, including retries
+        // after post-commit notification failures. No HTTP inside SQL.
+        if (!await notifyDocumentMemberBatchAccess(server, reply, options.accessRefresher,
+          request.params.documentId, result.members.map(({ userId }) => userId))) return reply
+        return result
+      } catch (error) {
+        if (error instanceof DocumentMemberError) return sendDocumentMemberError(reply, error)
+        throw error
+      }
+    },
+  )
+
+  server.post<{ Body: AddDocumentMembersBody; Params: DocumentParams }>(
+    '/api/v1/documents/:documentId/members/batch-update',
+    {
+      schema: {
+        params: {
+          type: 'object', additionalProperties: false, required: ['documentId'],
+          properties: { documentId: { type: 'string', format: 'uuid' } },
+        },
+        body: documentMemberBatchBodySchema,
+        response: {
+          200: documentMemberBatchUpdateResponseSchema,
+          400: errorResponseSchema, 401: errorResponseSchema, 403: errorResponseSchema,
+          404: errorResponseSchema, 409: errorResponseSchema, 503: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const user = await authenticateRequest(request, authentication)
+      if (!user) return sendAuthenticationRequired(reply)
+      try {
+        const result = await documents.updateMembers(user.userId, request.params.documentId, request.body.members)
+        // Notify unchanged users too: a retry may need to repair a prior
+        // post-commit notification failure without another database write.
+        if (!await notifyDocumentMemberBatchAccess(server, reply, options.accessRefresher,
+          request.params.documentId, result.members.map(({ userId }) => userId))) return reply
+        return result
+      } catch (error) {
+        if (error instanceof DocumentMemberError) return sendDocumentMemberError(reply, error)
+        throw error
+      }
+    },
+  )
+
+  server.post<{ Body: RemoveDocumentMembersBody; Params: DocumentParams }>(
+    '/api/v1/documents/:documentId/members/batch-remove',
+    {
+      schema: {
+        params: {
+          type: 'object', additionalProperties: false, required: ['documentId'],
+          properties: { documentId: { type: 'string', format: 'uuid' } },
+        },
+        body: {
+          type: 'object', additionalProperties: false, required: ['userIds'],
+          properties: {
+            userIds: {
+              type: 'array', minItems: 1, maxItems: MAX_DOCUMENT_MEMBER_BATCH_SIZE,
+              items: memberUserIdSchema,
+            },
+          },
+        },
+        response: {
+          200: documentMemberBatchRemoveResponseSchema,
+          400: errorResponseSchema, 401: errorResponseSchema, 403: errorResponseSchema,
+          409: errorResponseSchema, 503: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const user = await authenticateRequest(request, authentication)
+      if (!user) return sendAuthenticationRequired(reply)
+      try {
+        const result = await documents.removeMembers(user.userId, request.params.documentId, request.body.userIds)
+        if (!await notifyDocumentMemberBatchAccess(server, reply, options.accessRefresher,
+          request.params.documentId, request.body.userIds)) return reply
+        return result
+      } catch (error) {
+        if (error instanceof DocumentMemberError) return sendDocumentMemberError(reply, error)
         throw error
       }
     },

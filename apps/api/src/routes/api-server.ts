@@ -39,7 +39,9 @@ interface JsonSchema {
   enum?: readonly unknown[]
   format?: 'date-time' | 'uuid'
   items?: JsonSchema
+  maxItems?: number
   maxLength?: number
+  minItems?: number
   minLength?: number
   minimum?: number
   pattern?: string
@@ -186,6 +188,8 @@ function matchesSchema(value: unknown, schema: JsonSchema): boolean {
   if (schema.type === 'array') {
     return (
       Array.isArray(value) &&
+      (schema.minItems === undefined || value.length >= schema.minItems) &&
+      (schema.maxItems === undefined || value.length <= schema.maxItems) &&
       (!schema.items || value.every((item) => matchesSchema(item, schema.items!)))
     )
   }

@@ -1,6 +1,6 @@
 # WeaveOffice 错误码与用户提示约定
 
-最后更新：2026-08-28
+最后更新：2026-10-12
 
 ## API 错误格式
 
@@ -42,6 +42,7 @@
 | `DOCUMENT_MEMBER_MANAGE_DENIED` | 当前用户不是文档所有者，不能管理成员 |
 | `DOCUMENT_USER_NOT_FOUND` | 添加成员时没有找到对应注册用户 |
 | `DOCUMENT_MEMBER_ALREADY_EXISTS` | 用户已经是当前文档成员 |
+| `DOCUMENT_MEMBER_BATCH_INVALID` | 批量新增/修改/移除成员的数量、工号、角色或重复用户不合法 |
 | `DOCUMENT_MEMBER_NOT_FOUND` | 被操作的用户已不是当前文档成员 |
 | `DOCUMENT_MEMBER_OWNER_IMMUTABLE` | 尝试直接修改或移除文档所有者 |
 | `DOCUMENT_OWNER_TRANSFER_TARGET_INVALID` | 所有权转让目标不是有效的其他成员 |

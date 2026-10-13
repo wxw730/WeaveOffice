@@ -38,8 +38,37 @@ export interface DocumentMember {
   updatedAt: Date
 }
 
+export const MAX_DOCUMENT_MEMBER_BATCH_SIZE = 3000
+
+export interface AddDocumentMemberInput {
+  userId: string
+  role: AssignableDocumentMemberRole
+}
+
+export interface AddDocumentMembersResult {
+  /** Only the requested users, in request order, with their actual roles. */
+  members: DocumentMember[]
+  addedUserIds: string[]
+  /** Existing permissions are never overwritten by this add-only operation. */
+  existingUserIds: string[]
+}
+
+export type UpdateDocumentMemberInput = AddDocumentMemberInput
+
+export interface UpdateDocumentMembersResult {
+  members: DocumentMember[]
+  updatedUserIds: string[]
+  unchangedUserIds: string[]
+}
+
+export interface RemoveDocumentMembersResult {
+  removedUserIds: string[]
+  absentUserIds: string[]
+}
+
 export type DocumentMemberErrorCode =
   | 'DOCUMENT_MEMBER_ALREADY_EXISTS'
+  | 'DOCUMENT_MEMBER_BATCH_INVALID'
   | 'DOCUMENT_MEMBER_LIST_DENIED'
   | 'DOCUMENT_MEMBER_MANAGE_DENIED'
   | 'DOCUMENT_MEMBER_NOT_FOUND'
@@ -64,6 +93,11 @@ export interface DocumentService {
     memberUserId: string,
     role: AssignableDocumentMemberRole,
   ): Promise<DocumentMember>
+  addMembers(
+    ownerId: string,
+    documentId: string,
+    members: readonly AddDocumentMemberInput[],
+  ): Promise<AddDocumentMembersResult>
   create(
     ownerId: string,
     input: CreateDocumentInput,
@@ -89,6 +123,11 @@ export interface DocumentService {
     documentId: string,
     memberUserId: string,
   ): Promise<void>
+  removeMembers(
+    ownerId: string,
+    documentId: string,
+    userIds: readonly string[],
+  ): Promise<RemoveDocumentMembersResult>
   trash(userId: string, documentId: string): Promise<DocumentSummary | null>
   transferOwnership(
     ownerId: string,
@@ -101,4 +140,9 @@ export interface DocumentService {
     memberUserId: string,
     role: AssignableDocumentMemberRole,
   ): Promise<DocumentMember>
+  updateMembers(
+    ownerId: string,
+    documentId: string,
+    members: readonly UpdateDocumentMemberInput[],
+  ): Promise<UpdateDocumentMembersResult>
 }

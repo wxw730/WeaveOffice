@@ -29,9 +29,10 @@ const authentication: AuthenticationService = {
 const unused = async () => { throw new Error('Unexpected document operation') }
 let createCount = 0
 const documents: DocumentService = {
-  addMember: unused, listMembers: unused, list: unused, rename: unused,
+  addMember: unused, addMembers: unused, listMembers: unused, list: unused, rename: unused,
   permanentlyDelete: unused, restore: unused, removeMember: unused,
   trash: unused, transferOwnership: unused, updateMemberRole: unused,
+  updateMembers: unused, removeMembers: unused,
   async create(_owner, input, update) {
     assert(update)
     createCount += 1

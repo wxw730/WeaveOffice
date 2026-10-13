@@ -59,7 +59,8 @@ export function createCollaborationDocumentRestorer(options: {
   }
 }
 export interface CollaborationAccessRefresher {
-  refresh(event: CollaborationAccessRefresh): Promise<void>
+  /** Respect a caller's overall deadline as well as the per-request timeout. */
+  refresh(event: CollaborationAccessRefresh, signal?: AbortSignal): Promise<void>
 }
 
 export function createCollaborationAccessRefresher(options: {
@@ -67,13 +68,13 @@ export function createCollaborationAccessRefresher(options: {
   token: string
 }): CollaborationAccessRefresher {
   return {
-    async refresh(event) {
+    async refresh(event, signal) {
       const response = await fetch(`${options.baseUrl}/internal/access/refresh`, {
         method: 'POST',
         headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json' },
         body: JSON.stringify(event),
         // A notification must not make an already-committed mutation hang forever.
-        signal: AbortSignal.timeout(8_000),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000),
       })
       if (!response.ok) throw new Error(`Collaboration access refresh returned HTTP ${response.status}.`)
       const result = await response.json() as { checkedConnections?: unknown }

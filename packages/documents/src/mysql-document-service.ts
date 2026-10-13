@@ -8,6 +8,7 @@ import type {
   DatabaseExecutor,
 } from '@weaveoffice/database'
 import type {
+  AddDocumentMemberInput,
   AssignableDocumentMemberRole,
   CreateDocumentInput,
   DocumentMember,
@@ -15,7 +16,9 @@ import type {
   DocumentStatus,
   DocumentSummary,
 } from './document-service.js'
-import { DocumentMemberError } from './document-service.js'
+import { DocumentMemberError, MAX_DOCUMENT_MEMBER_BATCH_SIZE } from './document-service.js'
+
+const MEMBER_SQL_CHUNK_SIZE = 500
 
 interface DocumentRow {
   id: string
@@ -71,6 +74,46 @@ function toDocumentMember(row: DocumentMemberRow): DocumentMember {
   }
 }
 
+function assertMemberBatchSize(items: readonly unknown[]): void {
+  if (!Array.isArray(items) || items.length < 1 || items.length > MAX_DOCUMENT_MEMBER_BATCH_SIZE) {
+    throw new DocumentMemberError(
+      'DOCUMENT_MEMBER_BATCH_INVALID',
+      `每批必须包含 1 至 ${MAX_DOCUMENT_MEMBER_BATCH_SIZE} 名用户。`,
+    )
+  }
+}
+
+function normalizeMemberUserIds(values: readonly string[]): string[] {
+  assertMemberBatchSize(values)
+  const userIds = new Set<string>()
+  return values.map((value) => {
+    const userId = typeof value === 'string' ? value.trim() : ''
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,35}$/u.test(userId) ||
+        userIds.has(userId)) {
+      throw new DocumentMemberError(
+        'DOCUMENT_MEMBER_BATCH_INVALID',
+        '工号格式不正确或同一批次存在重复用户。',
+      )
+    }
+    // Preserve identity exactly: user/member keys use MySQL ascii_bin.
+    userIds.add(userId)
+    return userId
+  })
+}
+
+function normalizeMemberBatch(
+  members: readonly AddDocumentMemberInput[],
+): AddDocumentMemberInput[] {
+  assertMemberBatchSize(members)
+  const userIds = normalizeMemberUserIds(members.map((member) => member?.userId ?? ''))
+  return members.map((member, index) => {
+    if (member.role !== 'editor' && member.role !== 'viewer') {
+      throw new DocumentMemberError('DOCUMENT_MEMBER_BATCH_INVALID', '角色必须是 editor 或 viewer。')
+    }
+    return { userId: userIds[index]!, role: member.role }
+  })
+}
+
 async function assertActiveOwner(
   connection: DatabaseConnection,
   ownerId: string,
@@ -116,6 +159,64 @@ async function listMembersWithClient(
   return rows.map(toDocumentMember)
 }
 
+async function readBatchMemberRoles(
+  connection: DatabaseConnection,
+  documentId: string,
+  sortedUserIds: readonly string[],
+): Promise<Map<string, DocumentMember['role']>> {
+  const roles = new Map<string, DocumentMember['role']>()
+  for (let start = 0; start < sortedUserIds.length; start += MEMBER_SQL_CHUNK_SIZE) {
+    const ids = sortedUserIds.slice(start, start + MEMBER_SQL_CHUNK_SIZE)
+    const rows = await connection.queryRows<{ user_id: string; role: DocumentMember['role'] }>(
+      `select user_id, role from document_members
+       where document_id = ? and user_id in (${ids.map(() => '?').join(', ')})
+       order by user_id for update`,
+      [documentId, ...ids],
+    )
+    for (const { user_id, role } of rows) roles.set(user_id, role)
+  }
+  return roles
+}
+
+async function readBatchMembers(
+  connection: DatabaseConnection,
+  documentId: string,
+  sortedUserIds: readonly string[],
+): Promise<Map<string, DocumentMember>> {
+  const members = new Map<string, DocumentMember>()
+  for (let start = 0; start < sortedUserIds.length; start += MEMBER_SQL_CHUNK_SIZE) {
+    const ids = sortedUserIds.slice(start, start + MEMBER_SQL_CHUNK_SIZE)
+    const rows = await connection.queryRows<DocumentMemberRow>(
+      `select m.user_id, u.user_name, m.role, m.created_at, m.updated_at
+       from document_members m join users u on u.user_id = m.user_id
+       where m.document_id = ? and m.user_id in (${ids.map(() => '?').join(', ')})`,
+      [documentId, ...ids],
+    )
+    for (const row of rows) members.set(row.user_id, toDocumentMember(row))
+  }
+  return members
+}
+
+function requestedMembers(
+  userIds: readonly string[],
+  byId: ReadonlyMap<string, DocumentMember>,
+): DocumentMember[] {
+  return userIds.map((userId) => {
+    const member = byId.get(userId)
+    if (!member) throw new Error('Failed to read a batch document member.')
+    return member
+  })
+}
+
+function assertBatchOwnersImmutable(roles: ReadonlyMap<string, DocumentMember['role']>): void {
+  if ([...roles.values()].some((role) => role === 'owner')) {
+    throw new DocumentMemberError(
+      'DOCUMENT_MEMBER_OWNER_IMMUTABLE',
+      '批量修改或移除不能包含文档所有者，请使用所有权转让。',
+    )
+  }
+}
+
 async function rollbackQuietly(connection: DatabaseConnection): Promise<void> {
   try {
     await connection.rollback()
@@ -128,6 +229,112 @@ export function createMySqlDocumentService(
   database: AppDatabase,
 ): DocumentService {
   return {
+    async addMembers(ownerId, documentId, members) {
+      const requested = normalizeMemberBatch(members)
+      return withDatabaseTransaction(database, async (connection) => {
+        // Serialize with single-member writes, ownership transfer and deletion.
+        await assertActiveOwner(connection, ownerId, documentId)
+        const userIds = requested.map(({ userId }) => userId).sort()
+        const validIds = new Set<string>()
+        for (let start = 0; start < userIds.length; start += MEMBER_SQL_CHUNK_SIZE) {
+          const ids = userIds.slice(start, start + MEMBER_SQL_CHUNK_SIZE)
+          const users = await connection.queryRows<{ user_id: string }>(
+            `select user_id from users where user_id in (${ids.map(() => '?').join(', ')})
+             order by user_id for share`,
+            ids,
+          )
+          for (const { user_id } of users) validIds.add(user_id)
+        }
+        const missing = requested.filter(({ userId }) => !validIds.has(userId))
+        if (missing.length > 0) {
+          throw new DocumentMemberError(
+            'DOCUMENT_USER_NOT_FOUND',
+            `未找到 ${missing.length} 名注册用户，工号包括：${missing.slice(0, 20).map(({ userId }) => userId).join('、')}。本批未添加任何成员。`,
+          )
+        }
+
+        const existingIds = await readBatchMemberRoles(connection, documentId, userIds)
+        const added = requested.filter(({ userId }) => !existingIds.has(userId))
+        for (let start = 0; start < added.length; start += MEMBER_SQL_CHUNK_SIZE) {
+          const chunk = added.slice(start, start + MEMBER_SQL_CHUNK_SIZE)
+          await connection.execute(
+            `insert into document_members (document_id, user_id, role)
+             values ${chunk.map(() => '(?, ?, ?)').join(', ')}`,
+            chunk.flatMap(({ userId, role }) => [documentId, userId, role]),
+          )
+        }
+
+        const byId = await readBatchMembers(connection, documentId, userIds)
+        return {
+          members: requestedMembers(requested.map(({ userId }) => userId), byId),
+          addedUserIds: added.map(({ userId }) => userId),
+          existingUserIds: requested.filter(({ userId }) => existingIds.has(userId))
+            .map(({ userId }) => userId),
+        }
+      })
+    },
+
+    async updateMembers(ownerId, documentId, members) {
+      const requested = normalizeMemberBatch(members)
+      return withDatabaseTransaction(database, async (connection) => {
+        await assertActiveOwner(connection, ownerId, documentId)
+        const userIds = requested.map(({ userId }) => userId).sort()
+        const roles = await readBatchMemberRoles(connection, documentId, userIds)
+        assertBatchOwnersImmutable(roles)
+        const missing = requested.filter(({ userId }) => !roles.has(userId))
+        if (missing.length > 0) {
+          throw new DocumentMemberError(
+            'DOCUMENT_MEMBER_NOT_FOUND',
+            `${missing.length} 名用户不是当前文档成员，工号包括：${missing.slice(0, 20).map(({ userId }) => userId).join('、')}。本批未修改任何成员。`,
+          )
+        }
+        const changed = requested.filter(({ userId, role }) => roles.get(userId) !== role)
+        // Only change differing roles; retries and no-ops preserve timestamps.
+        for (const role of ['editor', 'viewer'] as const) {
+          const ids = changed.filter((member) => member.role === role).map(({ userId }) => userId)
+          for (let start = 0; start < ids.length; start += MEMBER_SQL_CHUNK_SIZE) {
+            const chunk = ids.slice(start, start + MEMBER_SQL_CHUNK_SIZE)
+            await connection.execute(
+              `update document_members set role = ?, updated_at = utc_timestamp(3)
+               where document_id = ? and user_id in (${chunk.map(() => '?').join(', ')})
+                 and role <> 'owner'`,
+              [role, documentId, ...chunk],
+            )
+          }
+        }
+        const byId = await readBatchMembers(connection, documentId, userIds)
+        return {
+          members: requestedMembers(requested.map(({ userId }) => userId), byId),
+          updatedUserIds: changed.map(({ userId }) => userId),
+          unchangedUserIds: requested.filter(({ userId, role }) => roles.get(userId) === role)
+            .map(({ userId }) => userId),
+        }
+      })
+    },
+
+    async removeMembers(ownerId, documentId, userIds) {
+      const requested = normalizeMemberUserIds(userIds)
+      return withDatabaseTransaction(database, async (connection) => {
+        await assertActiveOwner(connection, ownerId, documentId)
+        const roles = await readBatchMemberRoles(connection, documentId, [...requested].sort())
+        assertBatchOwnersImmutable(roles)
+        const removedUserIds = requested.filter((userId) => roles.has(userId))
+        for (let start = 0; start < removedUserIds.length; start += MEMBER_SQL_CHUNK_SIZE) {
+          const chunk = removedUserIds.slice(start, start + MEMBER_SQL_CHUNK_SIZE)
+          await connection.execute(
+            `delete from document_members
+             where document_id = ? and user_id in (${chunk.map(() => '?').join(', ')})
+               and role <> 'owner'`,
+            [documentId, ...chunk],
+          )
+        }
+        return {
+          removedUserIds,
+          absentUserIds: requested.filter((userId) => !roles.has(userId)),
+        }
+      })
+    },
+
     async addMember(ownerId, documentId, memberUserId, role) {
       const connection = await database.getConnection()
 
