@@ -5,17 +5,20 @@ import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import { WebsocketProvider } from 'y-websocket'
 import * as Y from 'yjs'
+import * as decoding from 'lib0/decoding'
 
 import {
   CollaborationDocumentNotFoundError,
   createMySqlCollaborationPersistence,
   createObjectStorageCollaborationSnapshotStore,
+  type CollaborationSnapshotStore,
 } from '@weaveoffice/collaboration-core'
 import {
   createMySqlDatabase,
   readDatabaseConfig,
+  type AppDatabase,
 } from '@weaveoffice/database'
-import { createCollaborationRoomName } from '@weaveoffice/shared'
+import { createCollaborationRoomName, COLLABORATION_PERSISTENCE_MESSAGE_TYPE } from '@weaveoffice/shared'
 import {
   createS3ObjectStorage,
   readOptionalObjectStorageConfig,
@@ -29,6 +32,7 @@ const NodeWebSocket = WebSocket as unknown as typeof globalThis.WebSocket
 interface TestClient {
   document: Y.Doc
   provider: WebsocketProvider
+  persistenceStatus: string
 }
 
 function createUpdate(key: string, value: string): Uint8Array {
@@ -57,7 +61,11 @@ function createClient(serverUrl: string, documentId: string): TestClient {
     { WebSocketPolyfill: NodeWebSocket, disableBc: true },
   )
 
-  return { document, provider }
+  const client = { document, provider, persistenceStatus: 'healthy' }
+  provider.messageHandlers[COLLABORATION_PERSISTENCE_MESSAGE_TYPE] = (_encoder, decoder) => {
+    client.persistenceStatus = decoding.readVarString(decoder)
+  }
+  return client
 }
 
 function waitForSync(provider: WebsocketProvider): Promise<void> {
@@ -121,6 +129,80 @@ function destroyClient(client: TestClient): void {
   client.document.destroy()
 }
 
+async function verifySlowCompactionWithThirtyClients(database: AppDatabase, snapshots: CollaborationSnapshotStore, documentKey: string): Promise<void> {
+  const previousMaxListeners = process.getMaxListeners()
+  process.setMaxListeners(previousMaxListeners + 30) // Each test provider legitimately adds one exit listener.
+  let blocked = false
+  let attemptedUploads = 0
+  const persistence = createMySqlCollaborationPersistence(database, {
+    compactionTimeoutMs: 1000,
+    snapshots: { ...snapshots, async save(_input, options) {
+      attemptedUploads++
+      blocked = true
+      const signal = options?.signal
+      assert.ok(signal, 'Total compaction deadline must reach S3 upload')
+      return new Promise((_resolve, reject) => {
+        if (signal.aborted) reject(signal.reason)
+        else signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    } },
+  })
+  const server = createCollaborationServer({ host: '127.0.0.1', port: 0, compactAfterUpdates: 1,
+    persistence, persistenceLimits: { pendingMaxAgeMs: 3000 } })
+  const clients: TestClient[] = []
+  const reader = createMySqlCollaborationPersistence(database, { snapshots })
+  const until = async (condition: () => boolean | Promise<boolean>) => {
+    const end = Date.now() + 10_000
+    while (!await condition()) { assert.ok(Date.now() < end, 'Slow compaction verification timed out'); await new Promise(resolve => setTimeout(resolve, 10)) }
+  }
+  try {
+    const address = await server.listen()
+    const url = `ws://127.0.0.1:${address.port}/collaboration`
+    for (let index = 0; index < 30; index++) clients.push(createClient(url, documentKey))
+    await Promise.all(clients.map(client => waitForSync(client.provider)))
+    clients[0]!.document.getMap('plan-a').set('start', true)
+    await until(() => blocked)
+    for (let round = 0; round < 10; round++) {
+      clients.forEach((client, index) => client.document.getMap('plan-a').set(`client-${index}-${round}`, round))
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    await until(() => clients.every(client => client.document.getMap('plan-a').size === 301))
+    await until(async () => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/health`)
+      const health = await response.json() as { persistence: { pendingUpdates: number; activeCompactions: number; pausedRooms: number; status: string } }
+      assert.equal(health.persistence.pausedRooms, 0, 'Compaction cancellation must preserve healthy room editing')
+      return health.persistence.pendingUpdates === 0 && health.persistence.activeCompactions === 0 && health.persistence.status === 'warning'
+    })
+    assert.equal(attemptedUploads, 1, 'Failed compaction must respect cooldown, not retry on each edit')
+    const persisted = new Y.Doc()
+    try {
+      Y.applyUpdate(persisted, (await reader.load(documentKey))!)
+      assert.equal(persisted.getMap('plan-a').size, 301, 'All thirty clients updates must survive reload from real MySQL')
+    } finally { persisted.destroy() }
+    assert.ok(clients.every(client => client.provider.wsconnected))
+    assert.ok(clients.every(client => client.persistenceStatus === 'healthy'))
+    clients[0]!.document.getMap('plan-a').set('continued', true)
+    await until(() => clients.every(client => client.document.getMap('plan-a').has('continued')))
+  } finally {
+    clients.forEach(destroyClient)
+    await server.close()
+    await reader.close()
+    process.setMaxListeners(previousMaxListeners)
+  }
+  // Fresh persistence instance: successful S3 publication still compacts all
+  // retained SQL increments, including writes accepted after the timeout.
+  const recovered = createMySqlCollaborationPersistence(database, { snapshots })
+  try {
+    await recovered.compact(documentKey)
+    const reloaded = new Y.Doc()
+    try {
+      Y.applyUpdate(reloaded, (await recovered.load(documentKey))!)
+      assert.equal(reloaded.getMap('plan-a').size, 302)
+    } finally { reloaded.destroy() }
+  } finally { await recovered.close() }
+  console.log('Real MySQL/S3 slow compaction: 30 WebSocket clients, 300 concurrent updates, timeout rollback, no pause/disconnect, continued edits and fresh snapshot reload passed (not a capacity/latency benchmark).')
+}
+
 async function verify(): Promise<void> {
   const database = createMySqlDatabase(readDatabaseConfig())
   const storageConfig = readOptionalObjectStorageConfig()
@@ -129,7 +211,13 @@ async function verify(): Promise<void> {
     throw new Error('Object storage is required for MySQL persistence verification.')
   }
   const objectStorage = createS3ObjectStorage(storageConfig)
-  const snapshots = createObjectStorageCollaborationSnapshotStore(objectStorage)
+  const snapshotStore = createObjectStorageCollaborationSnapshotStore(objectStorage)
+  const createdSnapshotKeys = new Set<string>()
+  const snapshots: CollaborationSnapshotStore = { ...snapshotStore, async save(input, options) {
+    const result = await snapshotStore.save(input, options)
+    createdSnapshotKeys.add(result.objectKey)
+    return result
+  } }
   const suffix = randomUUID()
   const documentKey = `mysql-${suffix}`
   let userId: string | null = null
@@ -229,6 +317,7 @@ async function verify(): Promise<void> {
     })
     await assert.rejects(unreadableBase.load(documentKey), /Injected missing base snapshot/)
     await unreadableBase.close()
+    await verifySlowCompactionWithThirtyClients(database, snapshots, documentKey)
     await firstPersistence.close()
     await concurrentPersistence.close()
 
@@ -371,7 +460,7 @@ async function verify(): Promise<void> {
           [userId],
         )
         await Promise.all(
-          snapshotRows.map((row) => objectStorage.deleteObject(row.object_key)),
+          [...new Set([...createdSnapshotKeys, ...snapshotRows.map(row => row.object_key)])].map(key => objectStorage.deleteObject(key)),
         )
         await cleanupDatabaseTestUsers(database, [userId])
       }

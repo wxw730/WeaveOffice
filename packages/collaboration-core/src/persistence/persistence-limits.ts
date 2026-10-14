@@ -11,7 +11,7 @@ export const DEFAULT_COLLABORATION_PERSISTENCE_LIMITS: Readonly<CollaborationPer
   batchMaxBytes: 256 * 1024,
   pendingMaxUpdates: 4096,
   pendingMaxBytes: 32 * 1024 * 1024,
-  pendingMaxAgeMs: 30_000,
+  pendingMaxAgeMs: 45_000,
 })
 
 export function resolveCollaborationPersistenceLimits(input: Partial<CollaborationPersistenceLimits> = {}): CollaborationPersistenceLimits {

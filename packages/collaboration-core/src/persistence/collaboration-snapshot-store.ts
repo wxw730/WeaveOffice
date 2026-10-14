@@ -6,6 +6,7 @@ const SNAPSHOT_CONTENT_TYPE = 'application/vnd.weaveoffice.yjs-update'
 export const DEFAULT_COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS = 30_000
 
 export interface CollaborationSnapshotStoreOptions { requestTimeoutMs?: number }
+export interface SnapshotRequestOptions { signal?: AbortSignal }
 
 export interface CollaborationSnapshotDescriptor {
   byteSize: number
@@ -22,9 +23,9 @@ export interface SaveCollaborationSnapshotInput {
 
 export interface CollaborationSnapshotStore {
   close?(): Promise<void>
-  delete(descriptor: Pick<CollaborationSnapshotDescriptor, 'objectKey'>): Promise<void>
-  load(descriptor: CollaborationSnapshotDescriptor): Promise<Uint8Array>
-  save(input: SaveCollaborationSnapshotInput): Promise<CollaborationSnapshotDescriptor>
+  delete(descriptor: Pick<CollaborationSnapshotDescriptor, 'objectKey'>, options?: SnapshotRequestOptions): Promise<void>
+  load(descriptor: CollaborationSnapshotDescriptor, options?: SnapshotRequestOptions): Promise<Uint8Array>
+  save(input: SaveCollaborationSnapshotInput, options?: SnapshotRequestOptions): Promise<CollaborationSnapshotDescriptor>
 }
 
 function sha256(body: Uint8Array): string {
@@ -52,17 +53,19 @@ export function createObjectStorageCollaborationSnapshotStore(
 ): CollaborationSnapshotStore {
   const timeoutMs = options.requestTimeoutMs ?? DEFAULT_COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) throw new TypeError('Snapshot requestTimeoutMs must be between 1 and 2147483647.')
-  const request = async <T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+  const request = async <T>(operation: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal): Promise<T> => {
+    parent?.throwIfAborted()
     const controller = new AbortController()
+    const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal
     const timeoutError = new Error('Collaboration snapshot request timed out.')
     timeoutError.name = 'SnapshotRequestTimeoutError'
     const timer = setTimeout(() => controller.abort(timeoutError), timeoutMs)
     try {
-      const result = await operation(controller.signal)
-      controller.signal.throwIfAborted()
+      const result = await operation(signal)
+      signal.throwIfAborted()
       return result
     } catch (error) {
-      if (controller.signal.aborted) throw timeoutError
+      if (signal.aborted) throw signal.reason
       throw error
     } finally { clearTimeout(timer) }
   }
@@ -71,13 +74,13 @@ export function createObjectStorageCollaborationSnapshotStore(
       await storage.close()
     },
 
-    async delete(descriptor) {
-      await request(signal => storage.deleteObject(descriptor.objectKey, { signal }))
+    async delete(descriptor, options) {
+      await request(signal => storage.deleteObject(descriptor.objectKey, { signal }), options?.signal)
     },
 
-    async load(descriptor) {
+    async load(descriptor, options) {
       assertValidDescriptor(descriptor)
-      const stored = await request(signal => storage.getObject(descriptor.objectKey, { signal }))
+      const stored = await request(signal => storage.getObject(descriptor.objectKey, { signal }), options?.signal)
 
       if (stored.body.byteLength !== descriptor.byteSize) {
         throw new Error(
@@ -93,7 +96,8 @@ export function createObjectStorageCollaborationSnapshotStore(
       return stored.body
     },
 
-    async save(input) {
+    async save(input, options) {
+      options?.signal?.throwIfAborted()
       if (!Number.isSafeInteger(input.sequence) || input.sequence < 0) {
         throw new TypeError('Collaboration snapshot sequence must be non-negative.')
       }
@@ -117,7 +121,7 @@ export function createObjectStorageCollaborationSnapshotStore(
           sequence: String(input.sequence),
           sha256: digest,
         },
-      }, { signal }))
+      }, { signal }), options?.signal)
 
       return {
         byteSize: input.snapshot.byteLength,

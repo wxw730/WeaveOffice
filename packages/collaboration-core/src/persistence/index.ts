@@ -3,6 +3,7 @@ export {
   type CollaborationPersistence,
 } from './collaboration-persistence.js'
 export { DEFAULT_COLLABORATION_PERSISTENCE_LIMITS, resolveCollaborationPersistenceLimits, type CollaborationPersistenceLimits } from './persistence-limits.js'
+export { DEFAULT_COLLABORATION_COMPACTION_TIMEOUT_MS, DEFAULT_COLLABORATION_COMPACTION_MAX_CONCURRENCY } from './compaction-maintenance.js'
 export {
   createCollaborationRoomPersistence,
   DEFAULT_COLLABORATION_COMPACTION_THRESHOLD,

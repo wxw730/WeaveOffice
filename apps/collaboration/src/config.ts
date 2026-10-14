@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { access, mkdir, stat } from 'node:fs/promises'
 import { parse, resolve } from 'node:path'
 
-import { DEFAULT_COLLABORATION_COMPACTION_THRESHOLD, DEFAULT_COLLABORATION_PERSISTENCE_LIMITS,
+import { DEFAULT_COLLABORATION_COMPACTION_THRESHOLD, DEFAULT_COLLABORATION_COMPACTION_TIMEOUT_MS, DEFAULT_COLLABORATION_COMPACTION_MAX_CONCURRENCY, DEFAULT_COLLABORATION_PERSISTENCE_LIMITS,
   DEFAULT_COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS, resolveCollaborationPersistenceLimits, type CollaborationPersistenceLimits } from '@weaveoffice/collaboration-core'
 
 function positiveSetting(environment: NodeJS.ProcessEnv, name: string, fallback: number): number {
@@ -27,6 +27,14 @@ export function readCollaborationSnapshotRequestTimeout(environment: NodeJS.Proc
   const value = positiveSetting(environment, 'COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS', DEFAULT_COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS)
   if (value > 2_147_483_647) throw new TypeError('COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS exceeds the supported timer range.')
   return value
+}
+
+export function readCollaborationCompactionSettings(environment: NodeJS.ProcessEnv = process.env): { timeoutMs: number; maxConcurrency: number } {
+  const timeoutMs = positiveSetting(environment, 'COLLABORATION_COMPACTION_TIMEOUT_MS', DEFAULT_COLLABORATION_COMPACTION_TIMEOUT_MS)
+  if (timeoutMs > 2_147_483_647) throw new TypeError('COLLABORATION_COMPACTION_TIMEOUT_MS exceeds the supported timer range.')
+  const pendingMaxAgeMs = positiveSetting(environment, 'COLLABORATION_PERSISTENCE_PENDING_MAX_AGE_MS', DEFAULT_COLLABORATION_PERSISTENCE_LIMITS.pendingMaxAgeMs)
+  if (timeoutMs >= pendingMaxAgeMs) throw new TypeError('COLLABORATION_COMPACTION_TIMEOUT_MS must be less than COLLABORATION_PERSISTENCE_PENDING_MAX_AGE_MS; leave time for rollback and saving.')
+  return { timeoutMs, maxConcurrency: positiveSetting(environment, 'COLLABORATION_COMPACTION_MAX_CONCURRENCY', DEFAULT_COLLABORATION_COMPACTION_MAX_CONCURRENCY) }
 }
 
 const PERSISTENCE_DIRECTORY_VARIABLE = 'COLLABORATION_DATA_DIR'

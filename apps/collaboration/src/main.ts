@@ -50,6 +50,7 @@ import {
   readCollaborationInternalToken,
   readCollaborationPersistenceLimits,
   readCollaborationSnapshotRequestTimeout,
+  readCollaborationCompactionSettings,
 } from './config.js'
 import { setupGuardedWebSocketConnection, sendPersistenceStatus, closeGuardedConnection, sendExportConfirmation } from './read-only-websocket-connection.js'
 import { createSessionDocumentAuthorizer } from './session-document-authorizer.js'
@@ -75,6 +76,7 @@ export interface CollaborationServerOptions {
   idleRoomTimeoutMs?: number
   persistence?: CollaborationPersistence
   compactAfterUpdates?: number
+  compactionMaxConcurrency?: number
   persistenceLimits?: Partial<CollaborationPersistenceLimits>
   websocketCompression?: boolean
   websocketCompressionThresholdBytes?: number
@@ -250,6 +252,7 @@ export function createCollaborationServer(
   const roomPersistence = options.persistence
     ? createCollaborationRoomPersistence(options.persistence, {
         compactAfterUpdates: compactionThreshold,
+        compactionMaxConcurrency: options.compactionMaxConcurrency,
         limits: options.persistenceLimits,
         onStatusChange(roomName, document, status) {
           if (docs.get(roomName) !== document) return
@@ -872,6 +875,7 @@ export function createCollaborationServer(
 async function startFromCommandLine(): Promise<void> {
   const persistenceLimits = readCollaborationPersistenceLimits()
   const snapshotRequestTimeoutMs = readCollaborationSnapshotRequestTimeout()
+  const compactionSettings = readCollaborationCompactionSettings()
   const configuredPort = Number(process.env.PORT ?? DEFAULT_PORT)
 
   if (!Number.isInteger(configuredPort) || configuredPort < 0) {
@@ -930,6 +934,7 @@ async function startFromCommandLine(): Promise<void> {
     persistence = createMySqlCollaborationPersistence(database, {
       closeDatabaseOnClose: true,
       closeSnapshotsOnClose: true,
+      compactionTimeoutMs: compactionSettings.timeoutMs,
       snapshots: createObjectStorageCollaborationSnapshotStore(objectStorage, { requestTimeoutMs: snapshotRequestTimeoutMs }),
     })
     const authentication = createMySqlAuthenticationService(database)
@@ -939,6 +944,7 @@ async function startFromCommandLine(): Promise<void> {
       host: process.env.HOST ?? DEFAULT_HOST,
       port: configuredPort,
       compactAfterUpdates: compactionThreshold,
+      compactionMaxConcurrency: compactionSettings.maxConcurrency,
       persistenceLimits,
       websocketCompression,
       websocketCompressionThresholdBytes,
@@ -960,6 +966,7 @@ async function startFromCommandLine(): Promise<void> {
     host: process.env.HOST ?? DEFAULT_HOST,
     port: configuredPort,
     compactAfterUpdates: compactionThreshold,
+    compactionMaxConcurrency: compactionSettings.maxConcurrency,
     persistenceLimits,
     websocketCompression,
     websocketCompressionThresholdBytes,

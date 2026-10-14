@@ -12,6 +12,7 @@ import type {
   CollaborationSnapshotDescriptor,
   CollaborationSnapshotStore,
 } from './collaboration-snapshot-store.js'
+import { createSnapshotCleanupQueue, DEFAULT_COLLABORATION_COMPACTION_TIMEOUT_MS, type CompactionReport } from './compaction-maintenance.js'
 
 interface DocumentRow {
   generation: number | string
@@ -36,6 +37,7 @@ export interface MySqlCollaborationPersistenceOptions {
   closeDatabaseOnClose?: boolean
   closeSnapshotsOnClose?: boolean
   snapshots: CollaborationSnapshotStore
+  compactionTimeoutMs?: number
 }
 
 function parseNonNegativeInteger(
@@ -100,6 +102,12 @@ export function createMySqlCollaborationPersistence(
   options: MySqlCollaborationPersistenceOptions,
 ): CollaborationPersistence {
   let closed = false
+  const compactionTimeoutMs = options.compactionTimeoutMs ?? DEFAULT_COLLABORATION_COMPACTION_TIMEOUT_MS
+  if (!Number.isSafeInteger(compactionTimeoutMs) || compactionTimeoutMs < 1 || compactionTimeoutMs > 2_147_483_647) {
+    throw new TypeError('compactionTimeoutMs must be between 1 and 2147483647.')
+  }
+  const cleanup = createSnapshotCleanupQueue(options.snapshots)
+  let lastCompaction: CompactionReport | null = null
 
   const assertOpen = (): void => {
     if (closed) {
@@ -246,54 +254,85 @@ export function createMySqlCollaborationPersistence(
 
     async compact(documentId) {
       assertOpen()
-      const connection = await database.getConnection()
+      const started = performance.now()
+      const controller = new AbortController()
+      const timeoutError = new Error('Collaboration compaction exceeded its total time budget.')
+      timeoutError.name = 'CompactionTimeoutError'
+      const timer = setTimeout(() => controller.abort(timeoutError), compactionTimeoutMs)
+      const checkBudget = (): void => {
+        // A synchronous Yjs calculation can delay the timer callback.
+        if (performance.now() - started >= compactionTimeoutMs && !controller.signal.aborted) controller.abort(timeoutError)
+        controller.signal.throwIfAborted()
+      }
+      const report: CompactionReport = { outcome: 'failed', durationMs: 0, failedStage: null, stageMs: {}, updateCount: 0, updateBytes: 0, snapshotBytes: 0 }
+      let stage = 'connection'
+      let stageStarted = started
+      const measure = async <T>(name: string, operation: () => Promise<T> | T): Promise<T> => {
+        stage = name
+        checkBudget()
+        const start = performance.now()
+        stageStarted = start
+        try { return await operation() } finally { report.stageMs[name] = performance.now() - start }
+      }
+      let connection: DatabaseConnection | undefined
       let released = false
-      const release = (): void => { if (!released) { released = true; connection.release() } }
+      const release = (): void => { if (connection && !released) { released = true; connection.release() } }
       let writtenSnapshot: CollaborationSnapshotDescriptor | undefined
       let obsoleteSnapshots: CollaborationSnapshotDescriptor[] = []
       let commitAttempted = false
 
       try {
-        await connection.beginTransaction()
-        const document = await findLockedDocument(connection, documentId)
+        connection = await measure('connection', () => database.getConnection())
+        checkBudget()
+        const transaction = connection
+        const { document, snapshotRows, updateRows } = await measure('readDatabase', async () => {
+          await transaction.beginTransaction()
+          checkBudget()
+          const document = await findLockedDocument(transaction, documentId)
+          checkBudget()
+          const snapshotRows = await readSnapshotRows(transaction, document.id)
+          const previousSequence = snapshotRows[0] ? parseSequence(snapshotRows[0].revision_no) : -1
+          checkBudget()
+          const updateRows = await transaction.queryRows<PersistedUpdateRow>(
+            `select revision_no, \`update\` as \`update\`
+             from yjs_document_updates
+             where document_id = ? and revision_no > ? and revision_no <= ?
+             order by revision_no`,
+            [document.id, previousSequence, parseSequence(document.sequence)],
+          )
+          return { document, snapshotRows, updateRows }
+        })
         const currentSequence = parseSequence(document.sequence)
-        const snapshotRows = await readSnapshotRows(connection, document.id)
         const previousSnapshot = snapshotRows[0]
-        const previousSequence = previousSnapshot
-          ? parseSequence(previousSnapshot.revision_no)
-          : -1
-        const updateRows = await connection.queryRows<PersistedUpdateRow>(
-          `select revision_no, \`update\` as \`update\`
-           from yjs_document_updates
-           where document_id = ?
-             and revision_no > ?
-             and revision_no <= ?
-           order by revision_no`,
-          [document.id, previousSequence, currentSequence],
-        )
+        report.updateCount = updateRows.length
+        report.updateBytes = updateRows.reduce((sum, row) => sum + row.update.byteLength, 0)
+        const previous = previousSnapshot ? await measure('download', () => options.snapshots.load(
+          toSnapshotDescriptor(previousSnapshot), { signal: controller.signal },
+        )) : null
         const yDocument = new Y.Doc()
 
         try {
-          if (previousSnapshot) {
-            Y.applyUpdate(
-              yDocument,
-              await options.snapshots.load(
-                toSnapshotDescriptor(previousSnapshot),
-              ),
-            )
-          }
-
-          for (const persistedUpdate of updateRows) {
-            parseSequence(persistedUpdate.revision_no)
-            Y.applyUpdate(yDocument, persistedUpdate.update)
-          }
-
-          writtenSnapshot = await options.snapshots.save({
+          const snapshot = await measure('mergeEncode', () => {
+            if (previous) Y.applyUpdate(yDocument, previous)
+            for (const persistedUpdate of updateRows) {
+              checkBudget()
+              parseSequence(persistedUpdate.revision_no)
+              Y.applyUpdate(yDocument, persistedUpdate.update)
+            }
+            checkBudget()
+            return Y.encodeStateAsUpdate(yDocument)
+          })
+          report.snapshotBytes = snapshot.byteLength
+          writtenSnapshot = await measure('upload', () => options.snapshots.save({
             documentId: document.id,
             sequence: currentSequence,
-            snapshot: Y.encodeStateAsUpdate(yDocument),
-          })
-          await connection.execute(
+            snapshot,
+          }, { signal: controller.signal }))
+          checkBudget()
+          stage = 'publishDatabase'
+          const publishStarted = performance.now()
+          stageStarted = publishStarted
+          await transaction.execute(
             `insert into yjs_document_snapshots
                (document_id, revision_no, object_key, byte_size, sha256, etag)
              values (?, ?, ?, ?, ?, ?)
@@ -310,39 +349,63 @@ export function createMySqlCollaborationPersistence(
               writtenSnapshot.etag,
             ],
           )
+          checkBudget()
+          await transaction.execute(
+            `delete from yjs_document_updates
+             where document_id = ? and revision_no <= ?`,
+            [document.id, currentSequence],
+          )
+          checkBudget()
+          await transaction.execute(
+            `delete from yjs_document_snapshots
+             where document_id = ? and revision_no < ?`,
+            [document.id, currentSequence],
+          )
+          report.stageMs.publishDatabase = performance.now() - publishStarted
+          checkBudget()
+          stage = 'commit'
+          // Once COMMIT is issued, await its actual result. A budget expiring
+          // during commit must never delete a possibly published snapshot.
+          commitAttempted = true
+          const commitStarted = performance.now()
+          stageStarted = commitStarted
+          await transaction.commit()
+          report.stageMs.commit = performance.now() - commitStarted
+          report.outcome = 'success'
         } finally {
           yDocument.destroy()
         }
-
-        await connection.execute(
-          `delete from yjs_document_updates
-           where document_id = ? and revision_no <= ?`,
-          [document.id, currentSequence],
-        )
-        await connection.execute(
-          `delete from yjs_document_snapshots
-           where document_id = ? and revision_no < ?`,
-          [document.id, currentSequence],
-        )
-        commitAttempted = true
-        await connection.commit()
         obsoleteSnapshots = snapshotRows
           .map(toSnapshotDescriptor)
           .filter(
             (descriptor) => descriptor.objectKey !== writtenSnapshot?.objectKey,
           )
       } catch (error) {
-        await rollbackQuietly(connection)
+        report.failedStage = stage
+        report.stageMs[stage] ??= performance.now() - stageStarted
+        const rollbackStarted = performance.now()
+        if (connection) await rollbackQuietly(connection)
+        report.stageMs.rollback = performance.now() - rollbackStarted
         release() // Object cleanup must not continue holding a pool connection.
         if (writtenSnapshot && !commitAttempted) {
-          await options.snapshots.delete(writtenSnapshot).catch(() => undefined)
+          cleanup.enqueue([writtenSnapshot.objectKey])
         }
         throw error
       } finally {
+        clearTimeout(timer)
         release()
+        report.durationMs = performance.now() - started
+        lastCompaction = report
+        if (report.outcome === 'failed' || report.durationMs >= 5000) {
+          console.warn('Collaboration snapshot compaction slow or failed.', { documentId, ...report })
+        }
       }
 
-      await deleteSnapshotsQuietly(options.snapshots, obsoleteSnapshots)
+      cleanup.enqueue(obsoleteSnapshots.map(snapshot => snapshot.objectKey))
+    },
+
+    getCompactionDiagnostics() {
+      return { timeoutMs: compactionTimeoutMs, last: lastCompaction ? { ...lastCompaction, stageMs: { ...lastCompaction.stageMs } } : null, ...cleanup.metrics() }
     },
 
     async replace(documentId, snapshot) {
@@ -431,6 +494,8 @@ export function createMySqlCollaborationPersistence(
     async close() {
       if (closed) return
       closed = true
+
+      await cleanup.close()
 
       await Promise.all([
         options.closeDatabaseOnClose ? database.close() : Promise.resolve(),

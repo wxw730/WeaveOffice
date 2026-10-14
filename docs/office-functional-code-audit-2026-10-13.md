@@ -196,6 +196,9 @@ Astra 的 5 个前端 `tsx` CLI 命令最初遇到沙箱 IPC EPERM，随后以�
 
 ### AUD2-04：慢快照合并阻塞顺序增量队列，间接暂停房间（P2）
 
+2026-10-14 修复进展：已按用户选择实施方案一，详见[实现与验收](./collaboration-compaction-plan-a.md)。
+下文保留原审计证据。修复降低慢合并造成的积压风险，不宣称所有 SQL/CPU 卡顿下均不再暂停。
+
 位置：`packages/collaboration-core/src/persistence/collaboration-room-persistence.ts:116`、`:170`；`persistence-limits.ts:14`。
 
 当前 drain 每批 SQL 成功后直接 `await compactRoom(state)`。如果这段时间收到新增量，它们等待合并结束，最老未保存增量达到默认 30 秒会触发 backlog pause。每个 S3 操作有 30 秒期限，不代表整个包含多次顺序 I/O 的合并在 30 秒内结束。

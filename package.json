@@ -42,6 +42,7 @@
     "verify:collaboration": "tsx apps/collaboration/test/verify-collaboration.ts",
     "verify:collaboration-metrics": "tsx packages/collaboration-core/test/verify-collaboration-document-metrics.ts",
     "verify:snapshot-migration": "node --import tsx packages/collaboration-core/test/verify-collaboration-snapshot-migration.ts",
+    "verify:compaction": "node --import tsx packages/collaboration-core/test/verify-compaction-budget.ts && node --import tsx packages/collaboration-core/test/verify-snapshot-timeout.ts",
     "verify:api": "tsx apps/api/test/verify-api.ts && tsx apps/api/test/verify-xlsx-export-permissions.ts",
     "verify:authentication": "node --env-file=.env --import tsx apps/collaboration/test/verify-authentication.ts",
     "verify:access-refresh": "node --import tsx apps/collaboration/test/verify-access-refresh.ts && node --import tsx apps/web/test/verify-collaboration-access-change.ts",

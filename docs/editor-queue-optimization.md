@@ -96,8 +96,12 @@ Yjs 事务发生异常不会自动回滚。因此至多 128 格先暂存转换�
 | `COLLABORATION_PERSISTENCE_BATCH_MAX_BYTES` | 262144 | 单批原始更新字节预算，256 KiB |
 | `COLLABORATION_PERSISTENCE_PENDING_MAX_UPDATES` | 4096 | 单房间待确认更新条数保护线 |
 | `COLLABORATION_PERSISTENCE_PENDING_MAX_BYTES` | 33554432 | 单房间待确认字节保护线，32 MiB |
-| `COLLABORATION_PERSISTENCE_PENDING_MAX_AGE_MS` | 30000 | 最老待确认更新的等待期限，毫秒 |
+| `COLLABORATION_PERSISTENCE_PENDING_MAX_AGE_MS` | 45000 | 最老待确认更新的等待期限，毫秒；2026-10-14 从 30000 调整 |
 | `COLLABORATION_SNAPSHOT_REQUEST_TIMEOUT_MS` | 30000 | 单次快照对象存储请求期限，毫秒 |
+
+2026-10-14 后续修复 AUD2-04：新增整次合并预算 30 秒、合并并发默认 2、积压先保存和有界后台
+旧对象清理。上文为 AUD-10 实施时的行为，当前合并调度、预算边界和配置以
+[快照合并方案一](./collaboration-compaction-plan-a.md) 为准。
 
 必须是正整数，批次条数/字节数不能大于对应积压上限；两个计时字段不得超出 Node 定时器
 范围 2,147,483,647 毫秒。设 `BATCH_MAX_UPDATES=1` 可关闭多条合并；不支持设置 0 关闭积压保护。

@@ -3,6 +3,7 @@ import * as Y from 'yjs'
 import { parseCollaborationRoomName, type CollaborationPersistenceStatus } from '@weaveoffice/shared'
 import type { CollaborationPersistence } from './collaboration-persistence.js'
 import { resolveCollaborationPersistenceLimits, type CollaborationPersistenceLimits } from './persistence-limits.js'
+import { DEFAULT_COLLABORATION_COMPACTION_MAX_CONCURRENCY, type CompactionDiagnostics } from './compaction-maintenance.js'
 
 interface PendingUpdate { update: Uint8Array; receivedAt: number }
 
@@ -24,6 +25,8 @@ interface PersistedRoomState {
   status: CollaborationPersistenceStatus
   discarded: boolean
   updatesSinceCompaction: number
+  bytesSinceCompaction: number
+  uncompactedSince: number | null
   compactionFailed: boolean
   nextCompactionAt: number
   updateListener: (update: Uint8Array) => void
@@ -33,6 +36,7 @@ export const DEFAULT_COLLABORATION_COMPACTION_THRESHOLD = 500
 const COMPACTION_FAILURE_COOLDOWN_MS = 60_000
 export interface CollaborationRoomPersistenceOptions {
   compactAfterUpdates?: number
+  compactionMaxConcurrency?: number
   limits?: Partial<CollaborationPersistenceLimits>
   onStatusChange?(roomName: string, document: WSSharedDoc, status: CollaborationPersistenceStatus): void
 }
@@ -52,6 +56,13 @@ export interface CollaborationPersistenceHealth {
   oldestPendingMs: number
   savingRooms: number
   backlogPausedRooms: number
+  activeCompactions: number
+  deferredCompactions: number
+  compactionMaxConcurrency: number
+  trackedUncompactedUpdates: number
+  trackedUncompactedBytes: number
+  oldestTrackedUncompactedMs: number
+  compactionDiagnostics: CompactionDiagnostics | null
 }
 export interface CollaborationRoomPersistence {
   captureExport(roomName: string, document: WSSharedDoc, timeoutMs?: number): { snapshot: Uint8Array; saved: Promise<void> }
@@ -70,10 +81,16 @@ export function createCollaborationRoomPersistence(
 ): CollaborationRoomPersistence {
   const limits = resolveCollaborationPersistenceLimits(options.limits)
   const compactionThreshold = options.compactAfterUpdates ?? DEFAULT_COLLABORATION_COMPACTION_THRESHOLD
+  const compactionMaxConcurrency = options.compactionMaxConcurrency ?? DEFAULT_COLLABORATION_COMPACTION_MAX_CONCURRENCY
+  if (!Number.isSafeInteger(compactionMaxConcurrency) || compactionMaxConcurrency < 1) {
+    throw new TypeError('compactionMaxConcurrency must be a positive safe integer.')
+  }
   if (!Number.isSafeInteger(compactionThreshold) || compactionThreshold < 0) {
     throw new TypeError('compactAfterUpdates must be a non-negative integer.')
   }
   const roomStates = new Map<string, PersistedRoomState>()
+  const deferredCompactions = new Map<PersistedRoomState, string>()
+  let activeCompactions = 0
   let closed = false
   let compactionCount = 0
   let failureCount = 0
@@ -116,19 +133,45 @@ export function createCollaborationRoomPersistence(
     state.pendingTimer = setTimeout(() => pauseForBacklog(roomName, state), Math.max(1, limits.pendingMaxAgeMs - (Date.now() - first.receivedAt)))
     state.pendingTimer.unref?.()
   }
-  const compactRoom = async (state: PersistedRoomState): Promise<void> => {
-    if (Date.now() < state.nextCompactionAt || state.discarded) return
+  const resumeDeferredCompactions = (): void => {
+    if (closed) return
+    let available = compactionMaxConcurrency - activeCompactions
+    for (const [state, roomName] of deferredCompactions) {
+      if (state.discarded || state.status !== 'healthy') { deferredCompactions.delete(state); continue }
+      if (available <= 0) break
+      if (state.draining) continue
+      deferredCompactions.delete(state)
+      available--
+      // Re-enter the SAME sequential runner; drain any newly arrived edits
+      // before checking the compaction threshold and taking a slot.
+      void startDrain(roomName, state)
+    }
+  }
+  const compactRoom = async (roomName: string, state: PersistedRoomState): Promise<void> => {
+    if (Date.now() < state.nextCompactionAt || state.discarded || state.status !== 'healthy') return
+    if (activeCompactions >= compactionMaxConcurrency) {
+      if (!closed) deferredCompactions.set(state, roomName)
+      return // Never wait for a global slot inside the increment save queue.
+    }
+    deferredCompactions.delete(state)
+    activeCompactions++
     try {
       await persistence.compact(state.documentId)
       state.updatesSinceCompaction = 0
+      state.bytesSinceCompaction = 0
+      state.uncompactedSince = null
       state.compactionFailed = false
       state.nextCompactionAt = 0
       compactionCount += 1
     } catch (error) {
-      // Increments are durable. Snapshot failures never suspend editing.
+      // Increments are durable. Failure itself is a warning; backlog limits
+      // remain active if new edits arrive during compaction.
       state.compactionFailed = true
       state.nextCompactionAt = Date.now() + COMPACTION_FAILURE_COOLDOWN_MS
       recordFailure('compact', error, state.documentId)
+    } finally {
+      activeCompactions--
+      resumeDeferredCompactions()
     }
   }
   const drain = async (roomName: string, state: PersistedRoomState): Promise<void> => {
@@ -161,13 +204,14 @@ export function createCollaborationRoomPersistence(
       state.saved += batch.length
       for (const waiter of [...state.waiters]) if (waiter.target <= state.saved) waiter.resolve()
       state.updatesSinceCompaction += batch.length
+      state.bytesSinceCompaction += bytes
+      state.uncompactedSince ??= batch[0]!.receivedAt
       batch.length = 0 // Do not retain committed buffers while awaiting S3 compaction.
       if (state.pendingIndex >= 1024) {
         state.pendingUpdates = state.pendingUpdates.slice(state.pendingIndex)
         state.pendingIndex = 0
       }
       armPendingTimer(roomName, state)
-      if (compactionThreshold > 0 && state.updatesSinceCompaction >= compactionThreshold) await compactRoom(state)
     }
     if (state.pendingIndex === state.pendingUpdates.length) {
       state.pendingUpdates = []
@@ -177,6 +221,9 @@ export function createCollaborationRoomPersistence(
       state.pendingIndex = 0
     }
     armPendingTimer(roomName, state)
+    if (!state.discarded && state.pendingUpdates.length === 0 && compactionThreshold > 0 && state.updatesSinceCompaction >= compactionThreshold) {
+      await compactRoom(roomName, state)
+    }
   }
   const startDrain = (roomName: string, state: PersistedRoomState): Promise<void> => {
     if (state.draining || state.discarded || state.status === 'paused' && !state.backlogPaused) return state.persistenceQueue
@@ -185,6 +232,7 @@ export function createCollaborationRoomPersistence(
     state.persistenceQueue = Promise.resolve().then(() => drain(roomName, state)).finally(() => {
       state.draining = false
       if (!state.discarded && (state.status !== 'paused' || state.backlogPaused) && state.pendingIndex < state.pendingUpdates.length) void startDrain(roomName, state)
+      resumeDeferredCompactions()
     })
     return state.persistenceQueue
   }
@@ -195,6 +243,7 @@ export function createCollaborationRoomPersistence(
   const detach = (roomName: string, state: PersistedRoomState): void => {
     for (const waiter of [...state.waiters]) waiter.reject(new Error('Document room was released or replaced.'))
     state.discarded = true
+    deferredCompactions.delete(state)
     clearPendingTimer(state)
     state.document.off('update', state.updateListener)
     if (state.status !== 'healthy' && state.pendingUpdates.length > state.pendingIndex) {
@@ -224,7 +273,7 @@ export function createCollaborationRoomPersistence(
         initialization: Promise.resolve(), persistenceQueue: Promise.resolve(), recovery: null,
         pendingUpdates: [], pendingIndex: 0, pendingBytes: 0, draining: false,
         backlogPaused: false, pendingTimer: null, status: 'healthy', discarded: false,
-        updatesSinceCompaction: 0, compactionFailed: false, nextCompactionAt: 0,
+        updatesSinceCompaction: 0, bytesSinceCompaction: 0, uncompactedSince: null, compactionFailed: false, nextCompactionAt: 0,
         updateListener(update) {
           if (state.discarded) return
           state.pendingUpdates.push({ update, receivedAt: Date.now() })
@@ -293,7 +342,7 @@ export function createCollaborationRoomPersistence(
       if (state.status !== 'healthy') state.discarded = true
       await waitForQueue(state)
       if (document.conns.size > 0) return false
-      if (state.status === 'healthy') await compactRoom(state)
+      if (state.status === 'healthy') await compactRoom(roomName, state)
       detach(roomName, state)
       return true
     },
@@ -314,6 +363,12 @@ export function createCollaborationRoomPersistence(
         }, 0),
         savingRooms: states.filter(state => state.draining).length,
         backlogPausedRooms: states.filter(state => state.backlogPaused).length,
+        activeCompactions, deferredCompactions: deferredCompactions.size, compactionMaxConcurrency,
+        // Observed since this process loaded each room, not a SQL-wide total.
+        trackedUncompactedUpdates: states.reduce((sum, state) => sum + state.updatesSinceCompaction, 0),
+        trackedUncompactedBytes: states.reduce((sum, state) => sum + state.bytesSinceCompaction, 0),
+        oldestTrackedUncompactedMs: states.reduce((age, state) => Math.max(age, state.uncompactedSince === null ? 0 : Date.now() - state.uncompactedSince), 0),
+        compactionDiagnostics: persistence.getCompactionDiagnostics?.() ?? null,
       }
     },
     async replace(roomName, document, snapshot) {
@@ -341,13 +396,14 @@ export function createCollaborationRoomPersistence(
     async close() {
       if (closed) return
       closed = true
+      deferredCompactions.clear()
       let closeError: unknown = null
       for (const [roomName, state] of roomStates) {
         try {
           await state.initialization
           if (state.status !== 'healthy') state.discarded = true
           await waitForQueue(state)
-          if (state.status === 'healthy') await compactRoom(state)
+          if (state.status === 'healthy') await compactRoom(roomName, state)
         } catch (error) {
           closeError ??= error
         } finally { detach(roomName, state) }
