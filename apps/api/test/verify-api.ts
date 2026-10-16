@@ -32,6 +32,7 @@ async function verify(): Promise<void> {
   assert.deepEqual(readApiServerRuntimeConfig({}), {
     collaborationInternalToken: 'weaveoffice-local-internal-token',
     collaborationInternalUrl: 'http://127.0.0.1:1234',
+    collaborationShards: [],
     host: '0.0.0.0',
     port: 3000,
     secureCookies: false,
@@ -47,6 +48,7 @@ async function verify(): Promise<void> {
     {
       collaborationInternalToken: 'production-internal-token',
       collaborationInternalUrl: 'http://collaboration:1234',
+      collaborationShards: [],
       host: '127.0.0.1',
       port: 0,
       secureCookies: true,
@@ -76,9 +78,11 @@ async function verify(): Promise<void> {
     {
       accessKeyId: 'local-access-key',
       bucket: 'weaveoffice',
+      connectionTimeoutMs: 10000,
       endpoint: 'http://127.0.0.1:9000',
       forcePathStyle: false,
       region: 'ap-shanghai',
+      requestTimeoutMs: 120000,
       secretAccessKey: 'local-secret-key',
     },
   )

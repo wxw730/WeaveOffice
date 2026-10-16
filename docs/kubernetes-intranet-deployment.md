@@ -7,7 +7,7 @@
 - MySQL 8 和青云 QingStor S3 已由内网平台提供；
 - 构建机不能直接向内网拉取镜像，需要离线复制镜像包，或导入内网镜像仓库；
 - 内网部署人员只接收镜像、配置文件和 SQL，不需要项目源代码；
-- 当前 Collaboration 只运行一个副本。
+- Collaboration 默认固定两个副本，同一文档的全部连接固定到一个实例；扩缩容允许停机。
 
 部署文件：
 
@@ -16,17 +16,20 @@ deploy/kubernetes/
 ├── weaveoffice-web.yaml
 ├── weaveoffice-api.yaml
 ├── weaveoffice-collaboration.yaml
+├── weaveoffice-collaboration-shards.yaml
 ├── weaveoffice-conversion.yaml
 ├── config/
 │   ├── server.env.example
 │   ├── conversion.env.example
+│   ├── collaboration-shards.json
+│   ├── collaboration-upstreams.conf
 │   └── runtime-config.json
 └── mysql/
     └── weaveoffice-schema-v0008.sql
 ```
 
 真正复制到内网的交付物只有四个镜像、`server.env`、`conversion.env`、`nginx.conf`、
-`runtime-config.json` 和 MySQL DDL；四份 YAML 只作为可视化平台配置参考，不要求导入源码。
+`runtime-config.json`、分片 JSON/生成的 upstream 和 MySQL DDL；YAML 作为可视化平台配置参考，不要求导入源码。
 本次增加独立转换服务不改变数据库 Schema，已建库无需重新执行 DDL。
 详细预算与保存确认见[独立转换服务](office-conversion-service.md)。
 
@@ -41,7 +44,9 @@ Kubernetes 内只运行：
   ↓
 web:8080（Nginx + Vue 静态资源）
   ├─ /api/*           → api:3000
-  └─ /collaboration/* → collaboration:1234
+  └─ /collaboration/* → 按 roomKey 哈希 → collaboration-0:1234 / collaboration-1:1234
+
+api → collaboration-router:8081（Web Nginx 的内部路由端口，同一个哈希环）
 
 api、collaboration
   ├─ MySQL 8（内网托管服务）
@@ -71,9 +76,12 @@ MySQL 和 QingStor 不需要 Kubernetes PVC；Pod 重建不会丢失业务数据
 6. 当前内网入口只有 HTTP，因此 `SESSION_COOKIE_SECURE=false`；浏览器会通过同源 `ws://` 建立协作
    连接。后续接入 HTTPS 时必须同步改为 `true`。
 
-当前代码还没有 Redis/Valkey 跨实例广播。`collaboration` 必须保持 `replicas: 1` 和 `Recreate`
-发布策略。直接扩成多个副本会让同一房间落到不同 Y.Doc，导致实时状态不完整。Web 和 API 后续可以
-独立增加副本。
+当前使用无 Redis 的固定分片：StatefulSet 默认两个副本、`OnDelete` 更新，每个 Pod 对应独立稳定 Service。
+不能只增加副本数、使用普通多副本负载均衡 Service 或开启失败转发；扩缩容必须先停掉全部旧协同 Pod，
+同步更新 JSON、Nginx、专属 Service 和副本数，再重启 API/Web。
+首次从旧 Deployment 切换也必须先停止旧控制器，避免两套服务并存。
+详见[固定分片部署与 2→3 运维说明](collaboration-fixed-shards.md)。Web 和 API 可独立增加副本，但每个
+Web 的 Nginx 与每个 API 必须使用同一份分片配置。
 
 ## 3. 构建四个离线镜像
 
@@ -200,12 +208,14 @@ Pod 模板不可原地修改。
 
 ## 5. 准备外置配置
 
-在内网可视化平台创建一个普通 ConfigMap，名称建议为 `weaveoffice-config`，向其中上传三个文件：
+在内网可视化平台创建一个普通 ConfigMap，名称建议为 `weaveoffice-config`，向其中上传五个文件：
 
 | ConfigMap Key | 交付文件来源 | 绑定的容器与路径 |
 | --- | --- | --- |
 | `server.env` | 填好真实测试值的 `deploy/kubernetes/config/server.env.example` | API、Collaboration：`/etc/weaveoffice/server.env` |
 | `nginx.conf` | `deploy/container/nginx.conf` | Web：`/etc/nginx/nginx.conf` |
+| `collaboration-shards.json` | `deploy/kubernetes/config/collaboration-shards.json` | API、Collaboration：`/etc/weaveoffice/collaboration-shards.json` |
+| `collaboration-upstreams.conf` | `deploy/kubernetes/config/collaboration-upstreams.conf` | Web：`/etc/nginx/collaboration-upstreams.conf` |
 | `runtime-config.json` | `deploy/kubernetes/config/runtime-config.json` | Web：`/usr/share/nginx/html/runtime-config.json` |
 
 另建 ConfigMap `weaveoffice-conversion`，Key `conversion.env`，内容取自
@@ -224,6 +234,9 @@ ConfigMap 文件。
 必须修改：
 
 - `COLLABORATION_INTERNAL_TOKEN`：至少 32 位随机值；API 与 Collaboration 必须一致。
+- `COLLABORATION_INTERNAL_URL=http://collaboration-router:8081`：使用内部路由 Service，不直连某个分片。
+- `COLLABORATION_SHARDS_FILE=/etc/weaveoffice/collaboration-shards.json`：API 与协同挂载同一份清单。
+  `COLLABORATION_INSTANCE_ID` 由 StatefulSet 自动注入，不在共用文件里写死。
 - `CONVERSION_INTERNAL_URL=http://conversion:3001`：改为实际内部 Service 名。
 - `CONVERSION_INTERNAL_TOKEN`：API 和 `conversion.env` 必须一致；生产替换占位符。
 - `DATABASE_URL`：内网 MySQL URL。用户名或密码中的 `@`、`:`、`/`、`#`、`%` 等保留字符必须
@@ -249,6 +262,9 @@ Conversion 的 Dockerfile 同样自带启动命令并读取 `/etc/weaveoffice/co
 自动离房时间。`nginx.conf` 控制 API/WebSocket 上游、gzip、上传大小、代理超时和缓存。两个文件
 分别只读挂载到 `/usr/share/nginx/html/runtime-config.json` 和 `/etc/nginx/nginx.conf`；只挂载单个
 Nginx 主配置文件，不覆盖镜像自带的 `/etc/nginx/mime.types`。
+
+另把生成的 `collaboration-upstreams.conf` 单文件挂载至 `/etc/nginx/collaboration-upstreams.conf`。
+该文件按固定 Service 列出两个实例；ConfigMap/Service/副本数必须通过生成脚本同步维护。
 
 ## 6. 修改镜像地址
 
@@ -293,11 +309,12 @@ kubectl apply \
 
 ```bash
 kubectl apply --filename=deploy/kubernetes/weaveoffice-collaboration.yaml
+kubectl apply --filename=deploy/kubernetes/weaveoffice-collaboration-shards.yaml
 kubectl apply --filename=deploy/kubernetes/weaveoffice-conversion.yaml
 kubectl apply --filename=deploy/kubernetes/weaveoffice-web.yaml
 
 kubectl --namespace weaveoffice rollout status deployment/api
-kubectl --namespace weaveoffice rollout status deployment/collaboration
+kubectl --namespace weaveoffice rollout status statefulset/collaboration
 kubectl --namespace weaveoffice rollout status deployment/conversion
 kubectl --namespace weaveoffice rollout status deployment/web
 ```
@@ -325,8 +342,8 @@ Port: 8080
 - `/collaboration/` 连接读写超时至少 3600 秒；
 - 请求体限制至少 110 MiB。
 
-Web 容器内 Nginx 会继续将 `/api/` 转发到 `api:3000`，将 `/collaboration/` 转发到
-`collaboration:1234`。因此无需给后两个 Service 配置公网或内网入口。
+Web 容器内 Nginx 会继续将 `/api/` 转发到 `api:3000`，将 `/collaboration/` 按 `roomKey` 固定转发到
+对应协同实例。内部路由 `collaboration-router:8081` 不暴露给浏览器；Ingress 只转发 Web 的 8080。
 
 没有 Ingress 时可以临时检查：
 
@@ -367,12 +384,13 @@ kubectl --namespace weaveoffice exec deployment/api -- \
 
 - 修改 `server.env`：重启 API 和 Collaboration；
 - 修改 `nginx.conf` 或 `runtime-config.json`：重启 Web。
+- 修改分片 JSON/upstream、实例数或分片地址：走完整停机流程，不能分别滚动修改；参见固定分片说明。
 - 修改 `conversion.env`：重启 Conversion；改转换 token 时同时更新并重启 API。
 
 服务端配置在进程启动时读取，不热加载；Web 运行时配置在浏览器重新加载页面时读取。
 
 新版本发布顺序为：备份 MySQL 和 QingStor → 导入四个同版本镜像 → 有 Schema 变化才运行迁移 →
-发布 Conversion/API/Collaboration → 发布 Web → 双客户端回归。首次引入保存确认协议需协调更新
+按固定分片维护流程停止旧连接/协同 Pod → 更新配置并启动 Conversion/API/Collaboration → 发布 Web → 双客户端回归。首次引入保存确认协议需协调更新
 Web/API/Collaboration，不能混用旧服务。本次不需要 DDL 变更。数据库迁移只向前执行，回滚前必须
 确认旧代码兼容新 Schema。
 

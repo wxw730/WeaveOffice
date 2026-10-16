@@ -60,6 +60,8 @@ spec:
             items:
               - key: server.env
                 path: server.env
+              - key: collaboration-shards.json
+                path: collaboration-shards.json
         - name: temporary-files
           emptyDir:
             medium: Memory
@@ -155,6 +157,8 @@ spec:
             items:
               - key: server.env
                 path: server.env
+              - key: collaboration-shards.json
+                path: collaboration-shards.json
         - name: temporary-files
           emptyDir:
             medium: Memory

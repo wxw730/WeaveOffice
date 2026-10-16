@@ -61,6 +61,7 @@ async function startFromCommandLine(): Promise<void> {
     accessRefresher: createCollaborationAccessRefresher({
       baseUrl: config.collaborationInternalUrl,
       token: config.collaborationInternalToken,
+      shards: config.collaborationShards,
     }),
     authentication,
     database,

@@ -29,6 +29,11 @@ export function createCollaborationRoomName(documentId: string): string {
   return `${ROOM_PREFIX}${assertDocumentId(documentId)}`
 }
 
+/** Stable ASCII routing key. Database collaboration identifiers are case-insensitive. */
+export function getCollaborationRoomKey(documentId: string): string {
+  return assertDocumentId(documentId).toLowerCase()
+}
+
 export function parseCollaborationRoomName(roomName: string): string | null {
   if (!roomName.startsWith(ROOM_PREFIX)) {
     return null

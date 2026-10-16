@@ -29,8 +29,9 @@ weaveoffice-collaboration
   └── QingStor / S3（Yjs 自动快照）
 ```
 
-当前四个应用均为一个副本。Web、API 和 Conversion 后续可以独立增加副本；Collaboration 在 Redis/Valkey
-跨实例广播完成前必须保持一个副本，不能通过 Compose `--scale` 扩容。
+本 Compose 基线的四个应用均为一个副本，不能直接通过 Compose `--scale` 扩协同服务。
+K8s 已支持不依赖 Redis 的固定房间分片，默认两个协同实例；使用独立稳定 Service 和同一份哈希环，
+扩缩容必须停机，详见[固定分片运维说明](collaboration-fixed-shards.md)。
 
 对于测试服务器或小型单机环境，可以叠加 `compose.standalone.yaml`，形成 Web、API、
 Collaboration、Conversion、MySQL、MinIO 各一个副本的完整栈。正式内网若已有 MySQL 和青云对象存储，继续只用
@@ -392,7 +393,7 @@ Collaboration 的停止宽限期为 60 秒，用于房间更新持久化和最�
 ## 12. 当前边界
 
 - 四个服务初始各一个副本；转换可独立扩容，每副本预算独立，不提供全局任务调度。
-- Collaboration 尚未接入 Redis/Valkey 跨实例广播，不能水平扩容。
+- Compose 的 Collaboration 保持单实例；K8s 可按固定分片说明停机扩容，不支持动态 HPA 或跨实例房间广播。
 - Compose 不负责 MySQL、QingStor、TLS 证书、备份和监控基础设施。
 - 服务端首版镜像沿用工作区 `tsx` 运行方式；生产依赖进一步裁剪作为后续优化。
 - 普通附件 UI、导出文件归档和孤儿对象定时清理仍按路线图后续实现。

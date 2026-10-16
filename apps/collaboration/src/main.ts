@@ -19,6 +19,9 @@ import {
   CollaborationDocumentNotFoundError,
   type CollaborationPersistence,
   type CollaborationPersistenceLimits,
+  createCollaborationShardRing,
+  readCollaborationShards,
+  type FixedCollaborationShard,
 } from '@weaveoffice/collaboration-core'
 import { createMySqlAuthenticationService } from '@weaveoffice/auth'
 import {
@@ -37,6 +40,7 @@ import {
   DOCUMENT_ACCESS_CHANGED_CLOSE_REASON,
   createCollaborationRoomName,
   parseCollaborationRoomName,
+  getCollaborationRoomKey,
 } from '@weaveoffice/shared'
 
 import {
@@ -81,6 +85,7 @@ export interface CollaborationServerOptions {
   websocketCompression?: boolean
   websocketCompressionThresholdBytes?: number
   internalToken?: string
+  fixedShard?: FixedCollaborationShard
   authorize?: (
     context: CollaborationConnectionContext,
   ) =>
@@ -218,6 +223,28 @@ function writeJson(
 export function createCollaborationServer(
   options: CollaborationServerOptions = {},
 ): CollaborationServer {
+  const fixedShard = options.fixedShard
+  const ring = fixedShard ? createCollaborationShardRing(fixedShard.shards) : null
+  if (ring && !ring.shards.some(shard => shard.id === fixedShard?.instanceId)) {
+    throw new TypeError('Collaboration instance id is not in the fixed shard list.')
+  }
+  const routingHealth = {
+    mode: ring ? 'fixed-shards' : 'single',
+    instanceId: fixedShard?.instanceId ?? null,
+    shardCount: ring?.shards.length ?? 1,
+    configurationId: ring?.configurationId ?? null,
+  }
+  const routeStatus = (url: URL, documentId: string): number => {
+    let key: string
+    try { key = getCollaborationRoomKey(documentId) } catch { return 400 }
+    const values = url.searchParams.getAll('roomKey')
+    if (!values.length && !ring) return 0 // Legacy direct single-instance clients.
+    // Nginx hashes the raw query value. Reject encoded, duplicate or mismatched
+    // variants before creating a room, reading a ticket or changing persistence.
+    const raw = url.search.slice(1).split('&').filter(part => part.startsWith('roomKey='))
+    if (values.length !== 1 || values[0] !== key || raw.length !== 1 || raw[0] !== `roomKey=${key}`) return 400
+    return ring && ring.owner(key).id !== fixedShard?.instanceId ? 409 : 0
+  }
   const host = options.host ?? DEFAULT_HOST
   const port = options.port ?? DEFAULT_PORT
   const idleRoomTimeoutMs =
@@ -254,6 +281,7 @@ export function createCollaborationServer(
         compactAfterUpdates: compactionThreshold,
         compactionMaxConcurrency: options.compactionMaxConcurrency,
         limits: options.persistenceLimits,
+        compactOnClose: !ring,
         onStatusChange(roomName, document, status) {
           if (docs.get(roomName) !== document) return
           for (const websocket of document.conns.keys()) sendPersistenceStatus(document, websocket, status)
@@ -348,6 +376,7 @@ export function createCollaborationServer(
     if (request.method === 'GET' && request.url === '/health') {
       writeJson(response, 200, {
         status: 'ok',
+        routing: routingHealth,
         activeRooms: docs.size,
         connectedClients: websocketServer.clients.size,
         websocketCompression: {
@@ -369,6 +398,7 @@ export function createCollaborationServer(
 
       writeJson(response, ready ? 200 : 503, {
         status: ready ? 'ready' : 'not_ready',
+        routing: routingHealth,
         persistence,
       })
       return
@@ -400,6 +430,12 @@ export function createCollaborationServer(
           writeJson(response, 400, { error: 'Invalid access refresh' })
           return
         }
+        if ('documentId' in event) {
+          const status = routeStatus(requestUrl, event.documentId)
+          if (status) { writeJson(response, status, { error: 'Invalid room routing or wrong shard' }); return }
+        } else if (requestUrl.searchParams.has('roomKey')) {
+          writeJson(response, 400, { error: 'Session invalidation must be broadcast without a room key' }); return
+        }
         try {
           const checkedConnections = await connectionAccess.refresh(event)
           writeJson(response, 200, { checkedConnections })
@@ -414,6 +450,8 @@ export function createCollaborationServer(
     const exportMatch = requestUrl.pathname.match(/^\/internal\/exports\/([0-9a-f-]{36})$/u)
     if (request.method === 'GET' && exportMatch) {
       if (!options.internalToken || request.headers.authorization !== `Bearer ${options.internalToken}`) { writeJson(response, 401, { error: 'Unauthorized' }); return }
+      const route = routeStatus(requestUrl, requestUrl.searchParams.get('documentId') ?? '')
+      if (route) { writeJson(response, route, { error: 'Invalid room routing or wrong shard' }); return }
       pruneExportTickets()
       const ticket = exportMatch[1]!
       const entry = exportTickets.get(ticket)
@@ -447,7 +485,9 @@ export function createCollaborationServer(
           return
         }
 
-        const documentId = restoreMatch[1]!
+        const route = routeStatus(requestUrl, restoreMatch[1]!)
+        if (route) { writeJson(response, route, { error: 'Invalid room routing or wrong shard' }); return }
+        const documentId = requestUrl.searchParams.has('roomKey') ? getCollaborationRoomKey(restoreMatch[1]!) : restoreMatch[1]!
         const roomName = createCollaborationRoomName(documentId)
         if (restoringRooms.has(roomName)) {
           writeJson(response, 409, { error: 'Restore already in progress' })
@@ -610,7 +650,7 @@ export function createCollaborationServer(
     let exportPending = false
     sendPersistenceStatus(document, websocket, roomPersistence?.getStatus(roomName) ?? 'healthy')
     setupGuardedWebSocketConnection(websocket, request, document, {
-      canWrite: () => access.canWrite() && !restoringRooms.has(roomName) &&
+      canWrite: () => !closing && access.canWrite() && !restoringRooms.has(roomName) &&
         (roomPersistence?.getStatus(roomName) ?? 'healthy') === 'healthy',
       onExport(requestId) {
         pruneExportTickets()
@@ -714,6 +754,13 @@ export function createCollaborationServer(
       if (!context) {
         rejectUpgrade(socket, 404, 'Not Found')
         return
+      }
+      const requestUrl = new URL(request.url ?? '/', 'http://localhost')
+      const route = routeStatus(requestUrl, context.documentId)
+      if (route) { rejectUpgrade(socket, route, route === 409 ? 'Wrong Collaboration Shard' : 'Invalid Room Key'); return }
+      if (requestUrl.searchParams.has('roomKey')) {
+        context.documentId = getCollaborationRoomKey(context.documentId)
+        context.roomName = createCollaborationRoomName(context.documentId)
       }
 
       if (restoringRooms.has(context.roomName)) {
@@ -823,11 +870,10 @@ export function createCollaborationServer(
           clearTimeout(timer)
         }
         idleRoomTimers.clear()
-        await Promise.all(releasingRooms.values())
-
         for (const websocket of websocketServer.clients) {
           websocket.terminate()
         }
+        await Promise.all(releasingRooms.values())
 
         let closeError: unknown = null
 
@@ -873,6 +919,10 @@ export function createCollaborationServer(
 }
 
 async function startFromCommandLine(): Promise<void> {
+  const shards = readCollaborationShards()
+  const instanceId = process.env.COLLABORATION_INSTANCE_ID?.trim()
+  if (shards.length && (!instanceId || !shards.some(shard => shard.id === instanceId))) throw new TypeError('COLLABORATION_INSTANCE_ID must identify this fixed shard.')
+  const fixedShard = shards.length ? { instanceId: instanceId!, shards } : undefined
   const persistenceLimits = readCollaborationPersistenceLimits()
   const snapshotRequestTimeoutMs = readCollaborationSnapshotRequestTimeout()
   const compactionSettings = readCollaborationCompactionSettings()
@@ -898,6 +948,7 @@ async function startFromCommandLine(): Promise<void> {
     )
   let persistence: CollaborationPersistence | undefined
   let persistenceDescription = 'in-memory'
+  if (fixedShard && persistenceMode !== 'mysql') throw new TypeError('Fixed shard deployments require shared MySQL/object-storage persistence.')
 
   if (persistenceMode === 'leveldb') {
     const persistenceDirectory = await prepareCollaborationDataDirectory(
@@ -946,6 +997,7 @@ async function startFromCommandLine(): Promise<void> {
       compactAfterUpdates: compactionThreshold,
       compactionMaxConcurrency: compactionSettings.maxConcurrency,
       persistenceLimits,
+      fixedShard,
       websocketCompression,
       websocketCompressionThresholdBytes,
       internalToken: readCollaborationInternalToken(),
@@ -968,6 +1020,7 @@ async function startFromCommandLine(): Promise<void> {
     compactAfterUpdates: compactionThreshold,
     compactionMaxConcurrency: compactionSettings.maxConcurrency,
     persistenceLimits,
+    fixedShard,
     websocketCompression,
     websocketCompressionThresholdBytes,
     internalToken: readCollaborationInternalToken(),

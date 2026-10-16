@@ -49,6 +49,7 @@ RUN npm run build --workspace=@weaveoffice/web
 FROM ${NGINX_IMAGE} AS web
 
 COPY deploy/container/nginx.conf /etc/nginx/nginx.conf
+COPY deploy/container/collaboration-upstreams.conf /etc/nginx/collaboration-upstreams.conf
 COPY --from=web-build /app/dist/web /usr/share/nginx/html
 
 RUN chown -R nginx:nginx \
@@ -58,7 +59,8 @@ RUN chown -R nginx:nginx \
 
 USER nginx
 
-EXPOSE 8080
+# 8081 仅限集群内控制请求；公网 Service/Ingress 只开放 8080。
+EXPOSE 8080 8081
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget --quiet --output-document=- http://127.0.0.1:8080/healthz >/dev/null || exit 1

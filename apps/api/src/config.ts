@@ -1,9 +1,12 @@
+import { readCollaborationShards, type CollaborationShard } from '@weaveoffice/collaboration-core'
+
 export const DEFAULT_API_HOST = '0.0.0.0'
 export const DEFAULT_API_PORT = 3000
 
 export interface ApiServerRuntimeConfig {
   collaborationInternalToken: string
   collaborationInternalUrl: string
+  collaborationShards: CollaborationShard[]
   host: string
   port: number
   secureCookies: boolean
@@ -58,6 +61,7 @@ export function readApiServerRuntimeConfig(
 
   return {
     collaborationInternalToken,
+    collaborationShards: readCollaborationShards(environment),
     collaborationInternalUrl:
       environment.COLLABORATION_INTERNAL_URL?.trim().replace(/\/$/u, '') ||
       'http://127.0.0.1:1234',

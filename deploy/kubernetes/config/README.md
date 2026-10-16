@@ -10,11 +10,70 @@
 | `server.env.example` | `server.env` | API、Collaboration | `/etc/weaveoffice/server.env` |
 | `conversion.env.example` | `conversion.env` | Conversion | `/etc/weaveoffice/conversion.env` |
 | `../../container/nginx.conf` | `nginx.conf` | Web | `/etc/nginx/nginx.conf` |
+| `collaboration-shards.json` | `collaboration-shards.json` | API、Collaboration | `/etc/weaveoffice/collaboration-shards.json` |
+| `collaboration-upstreams.conf` | `collaboration-upstreams.conf` | Web | `/etc/nginx/collaboration-upstreams.conf` |
 | `runtime-config.json` | `runtime-config.json` | Web | `/usr/share/nginx/html/runtime-config.json` |
 
 转换参考 YAML 使用 ConfigMap `weaveoffice-conversion`，其余参考 YAML 使用 `weaveoffice-config`。
 可视化平台可以分成多个 ConfigMap，确保绑定服务、文件 Key 与容器路径对应即可。
 不要把整个 ConfigMap 覆盖静态资源目录或 `/etc/nginx`。本说明文件供部署人员阅读，**不用挂载**。
+
+## 与之前内网单实例部署的差异
+
+仍复用 Web 镜像内的 Nginx，不额外部署一套 Nginx，也不增加第五种业务服务。
+原 `weaveoffice-config` 的三个 Key 更新为五个；独立的 `weaveoffice-conversion` 不变。
+
+| ConfigMap Key | 本次操作 |
+| --- | --- |
+| `server.env` | 保留内网实际数据库、对象存储、内部令牌及其他参数；修改协同内部地址，新增分片文件路径，见下方两行。不要用 example 中的占位值覆盖原凭据。 |
+| `nginx.conf` | 使用 `deploy/container/nginx.conf` 更新原 Key：增加同一哈希环的 WebSocket/内部请求路由，内部端口为 8081。 |
+| `runtime-config.json` | 内容无需修改，继续保留同源 `/collaboration`。 |
+| `collaboration-shards.json` | 新增，取本目录同名文件；API 与全部协同实例挂载同一份。 |
+| `collaboration-upstreams.conf` | 新增，取本目录同名文件；只挂到 Web 的 `/etc/nginx/collaboration-upstreams.conf`。 |
+
+合并到原 `server.env` 的配置：
+
+```dotenv
+COLLABORATION_INTERNAL_URL=http://collaboration-router:8081
+COLLABORATION_SHARDS_FILE=/etc/weaveoffice/collaboration-shards.json
+```
+
+**不要把 `deploy/container/collaboration-upstreams.conf` 上传到内网双实例配置中：那个文件用于
+单实例 Compose；K8s 必须使用 `deploy/kubernetes/config/collaboration-upstreams.conf`。**
+
+更新 ConfigMap 之外，还需要同步以下部署设置：
+
+| 之前 | 现在 |
+| --- | --- |
+| 协同 Deployment 单副本 | 协同 StatefulSet，默认两个固定身份 Pod，`OnDelete` 更新策略 |
+| 普通 `collaboration:1234` Service | `collaboration-0:1234`、`collaboration-1:1234` 各自只选一个 Pod；另有 StatefulSet 使用的 headless Service |
+| API 内部请求直连协同 Service | 文档级请求经 `collaboration-router:8081`，与浏览器 WebSocket 使用相同哈希环；会话撤销直接通知所有实例 |
+| Web 只挂载主配置和运行时配置 | 新增 upstream 挂载；API/协同新增分片 JSON 挂载，协同 Pod 名通过 Downward API 注入 |
+
+外部访问地址、域名/端口、Ingress 指向 `web:8080` 的方式保持不变；8081 不暴露给浏览器。
+MySQL 表结构、Bucket、图片访问方式不变，不需要清库或迁移数据。
+本次需要更新 Web、API、Collaboration 三个镜像；Conversion 镜像和 `conversion.env` 无需因分片改造更新。
+
+首次切换须停流量、确认持久化健康、停止旧协同 Deployment 并等待旧 Pod 全部退出，再更新配置、
+创建新 Service 和 StatefulSet，启动 API/Web 后验收。不能只更新 ConfigMap 或只把旧 Deployment 改成两个副本。
+已有 StatefulSet 后，改镜像或扩缩容也遵循停机流程；`OnDelete` 不会因 `apply` 自动替换旧 Pod。
+完整步骤见[固定分片运维说明](../../../docs/collaboration-fixed-shards.md)。
+
+## 固定多实例配置
+
+K8s 默认两个协同实例，`collaboration-shards.json` 是 API、协同服务的共同分片表。
+`collaboration-upstreams.conf` 根据该表生成，Nginx 使用相同规则路由 WebSocket 和内部控制请求。
+两者不含用户密码/存储密钥，但必须同版本交付；不能只修改其中一个。
+
+在项目根目录执行 `npm run configure:collaboration-shards -- --replicas 2` 生成默认配置；
+改为 3 个时使用 `--replicas 3`，并在完整停机期间应用 ConfigMap、专属 Service 与 StatefulSet 清单。
+`npm run configure:collaboration-shards -- --check` 可离线检查配置同步。
+实例 ID 由 Pod 名注入，不能在共用 env 中固定成一个值。
+
+API 内部地址为 `http://collaboration-router:8081`；公开 Web Service 仅暴露 8080。
+8081 只供集群内 API 使用。不要把 upstream 改为负载均衡到全部协同副本的普通 Service，
+不要启用失败转发，也不要只改副本数或配置 HPA。
+具体首次切换、2→3 和故障行为见[固定分片运维说明](../../../docs/collaboration-fixed-shards.md)。
 
 ## runtime-config.json 字段说明
 
@@ -54,9 +113,11 @@
 - `server.env`：更新 ConfigMap 后重启 API、Collaboration。
 - `conversion.env`：更新 ConfigMap 后重启 Conversion；变更转换内部令牌时同时更新 API 并重启。
 - `nginx.conf`：更新 ConfigMap 后重启 Web，或按平台支持的流程更新挂载并重新加载 Nginx。
+- 分片 JSON、upstream：必须完整停机后同步更新，并重启 API、全部协同实例和 Web，不能单独热切环。
 - `runtime-config.json`：确保 Web 挂载已更新后刷新浏览器。K8s `subPath` 文件挂载不会自动更新，
   使用参考 YAML 的 `subPath` 挂载时先重建/重启 Web Pod，再刷新页面。
 - 服务端同名环境变量优先于 env 文件；排查配置未生效时检查平台是否还单独注入了旧值。
 
-以上均不需要重建镜像。配置默认值与 AUD-09 预算详见
+在已经运行支持固定分片的新代码版本后，仅调整这些配置不需要重建镜像；首次引入本次改造仍须更新
+Web、API、Collaboration 镜像与部署清单。配置默认值与 AUD-09 预算详见
 [独立转换服务](../../../docs/office-conversion-service.md)。

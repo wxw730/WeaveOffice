@@ -36,6 +36,9 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+            - name: internal-route
+              containerPort: 8081
+              protocol: TCP
           readinessProbe:
             httpGet:
               path: /healthz
@@ -75,6 +78,10 @@ spec:
               mountPath: /usr/share/nginx/html/runtime-config.json
               subPath: runtime-config.json
               readOnly: true
+            - name: web-config
+              mountPath: /etc/nginx/collaboration-upstreams.conf
+              subPath: collaboration-upstreams.conf
+              readOnly: true
             - name: temporary-files
               mountPath: /tmp
       volumes:
@@ -86,6 +93,8 @@ spec:
                 path: nginx.conf
               - key: runtime-config.json
                 path: runtime-config.json
+              - key: collaboration-upstreams.conf
+                path: collaboration-upstreams.conf
         - name: temporary-files
           emptyDir:
             medium: Memory
@@ -109,3 +118,19 @@ spec:
       port: 8080
       targetPort: http
       protocol: TCP
+---
+# 只供 API 访问，不配置 Ingress/NodePort；复用 Web Nginx，无新增业务服务。
+apiVersion: v1
+kind: Service
+metadata:
+  name: collaboration-router
+  namespace: weaveoffice
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: weaveoffice
+    app.kubernetes.io/component: web
+  ports:
+    - name: internal-route
+      port: 8081
+      targetPort: internal-route

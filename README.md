@@ -222,6 +222,8 @@ Cookie 会自动增加 `Secure`；服务端只保存会话令牌的 SHA-256 摘�
 
 项目已经提供 Web、API、Collaboration、Conversion 四个单副本镜像目标及 Docker Compose 基线。完整构建、
 配置、迁移、启动、验收和升级步骤见[镜像容器化部署](docs/container-deployment.md)。
+K8s 支持默认两个协同实例的固定房间分片；同一文档固定命中一个实例，扩缩容需停机，见
+[固定分片部署与扩容](docs/collaboration-fixed-shards.md)。Compose 仍保留单副本基线。
 
 本地开发直接连接安装在主机上的 MySQL 8，默认地址是 `127.0.0.1:3306`，项目数据库为
 `weave_office`。Express API 通过 `mysql2` 和原生参数化 SQL 连接数据库，用户、文档、成员、

@@ -588,7 +588,7 @@ Univer OSS `1.0.2` 的表格/文档功能对标基线、协同与文件转换边
 ### 阶段 I：多实例协作服务
 
 1. 先实现不依赖 Redis 的房间级固定分片：前端 WebSocket 和 API 版本恢复请求统一携带经过服务端
-   校验的 `roomKey=documentId`，集群入口以 `roomKey` 对 Collaboration Pod 做一致性哈希，保证
+   校验的 `roomKey=collaborationKey`（规范小写），集群入口以 `roomKey` 对 Collaboration Pod 做一致性哈希，保证
    同一房间的实时连接和内部控制请求始终命中同一实例。
 2. 将 Collaboration 从单副本改为部署时可配置的固定多副本，增加 Pod 跨节点分布、长连接代理、
    实例重启恢复及双房间分流测试；继续共享 MySQL 增量和 QingStor 快照，但不跨实例传播 Y.Doc
@@ -598,6 +598,12 @@ Univer OSS `1.0.2` 的表格/文档功能对标基线、协同与文件转换边
 4. 需要不停机动态扩缩容时，再引入 Valkey/Redis 房间归属租约，或者进一步实现跨实例 Yjs 更新及
    Awareness 广播；继续按 `userId` 展示去重在线人数。
 5. 验证实例退出、重启、房间回收、版本切换、负载均衡以及故障后的持久化恢复。
+
+2026-10-14：已接入默认两个固定分片的 StatefulSet、每 Pod 专属 ClusterIP Service，以及 Web/Nginx
+公开 WebSocket/内部控制请求共用哈希环；导出确认、版本恢复、文档权限通知定向路由，会话撤销全实例通知。
+实例启动校验分片表，错误归属拒绝，不跨分片故障转移；配置生成命令同步维护列表、upstream、专属 Service
+及副本数。保留单机/Compose 模式，不增加 Redis/DDL；扩缩容、首切与发布要求停机。
+部署及验收步骤见[固定分片运维说明](collaboration-fixed-shards.md)。
 
 ### 阶段 J：并发与容量验收
 

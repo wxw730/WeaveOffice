@@ -9,6 +9,7 @@ import {
   DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
   DOCUMENT_ACCESS_CHANGED_CLOSE_CODE,
   createCollaborationRoomName,
+  getCollaborationRoomKey,
 } from '@weaveoffice/shared'
 import {
   createLocalCollaborativeWorkbook,
@@ -168,7 +169,7 @@ export async function createWebsocketCollaborationSession(
 
   const roomName = createCollaborationRoomName(options.documentId)
   const document = new Y.Doc()
-  const providerParams: Record<string, string> = {}
+  const providerParams: Record<string, string> = { roomKey: getCollaborationRoomKey(options.documentId) }
   if (options.shareToken) providerParams.shareToken = options.shareToken
   if (options.authorizationRole) providerParams.role = options.authorizationRole
   if (options.collaborationGeneration !== undefined) {

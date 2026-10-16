@@ -37,6 +37,9 @@ const COMPACTION_FAILURE_COOLDOWN_MS = 60_000
 export interface CollaborationRoomPersistenceOptions {
   compactAfterUpdates?: number
   compactionMaxConcurrency?: number
+  /** Default true for single-instance compatibility. Fixed shards drain SQL on
+   * shutdown without starting an extra final S3 compaction for every room. */
+  compactOnClose?: boolean
   limits?: Partial<CollaborationPersistenceLimits>
   onStatusChange?(roomName: string, document: WSSharedDoc, status: CollaborationPersistenceStatus): void
 }
@@ -221,7 +224,7 @@ export function createCollaborationRoomPersistence(
       state.pendingIndex = 0
     }
     armPendingTimer(roomName, state)
-    if (!state.discarded && state.pendingUpdates.length === 0 && compactionThreshold > 0 && state.updatesSinceCompaction >= compactionThreshold) {
+    if (!closed && !state.discarded && state.pendingUpdates.length === 0 && compactionThreshold > 0 && state.updatesSinceCompaction >= compactionThreshold) {
       await compactRoom(roomName, state)
     }
   }
@@ -403,7 +406,7 @@ export function createCollaborationRoomPersistence(
           await state.initialization
           if (state.status !== 'healthy') state.discarded = true
           await waitForQueue(state)
-          if (state.status === 'healthy') await compactRoom(roomName, state)
+          if (state.status === 'healthy' && options.compactOnClose !== false) await compactRoom(roomName, state)
         } catch (error) {
           closeError ??= error
         } finally { detach(roomName, state) }
