@@ -1229,13 +1229,16 @@ test('login cookie protects the document route and authenticates WebSocket acces
       )
       .toBe(readOnlyStateVector)
 
+    // Permission refresh already reloads the affected client after its old
+    // WebSocket is invalidated. Do not race that navigation with Page.reload.
+    const roleChangeReload = memberPage.waitForEvent('domcontentloaded')
     await memberRow
       .getByLabel('Browser Member的权限')
       .selectOption('editor')
     await expect(memberDialog.getByRole('status')).toContainText(
       '设置为可编辑',
     )
-    await memberPage.reload()
+    await roleChangeReload
     await expect(
       memberPage.getByTestId('collaboration-connection'),
     ).toHaveAttribute('data-status', 'connected')
@@ -1700,11 +1703,14 @@ test('login cookie protects the document route and authenticates WebSocket acces
     }
 
     page.once('dialog', (dialog) => dialog.accept())
+    const removalReload = memberPage.waitForEvent('domcontentloaded')
     await memberRow.getByRole('button', { name: '移除' }).click()
     await expect(memberRow).toHaveCount(0)
-    await memberPage.reload()
-    await expect(memberPage.getByRole('alert')).toContainText('无法打开文档')
-    await expect(memberPage.getByRole('alert')).toContainText(
+    await removalReload
+    // The access-change notification toast also has role=alert.
+    const memberAccessError = memberPage.locator('.standalone-spreadsheet__error')
+    await expect(memberAccessError).toContainText('无法打开文档')
+    await expect(memberAccessError).toContainText(
       '文档已被删除、移入回收站，或你没有访问权限。',
     )
     await memberDialog

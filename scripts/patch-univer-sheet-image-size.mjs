@@ -1,10 +1,10 @@
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-// 1.0.4 natively preserves Position geometry on resize and activation.
+// 1.1.0 natively preserves Position geometry on resize and activation.
 // Initialization still derives size from stale cell bounds. Keep only that
 // missing fix, limited to floating images; do not patch the new placement API.
-const version = '1.0.4'
+const version = '1.1.0'
 const changes = []
 for (const name of ['sheets-drawing', 'sheets-drawing-ui']) {
   const manifest = JSON.parse(await readFile(resolve(`node_modules/@univerjs/${name}/package.json`), 'utf8'))

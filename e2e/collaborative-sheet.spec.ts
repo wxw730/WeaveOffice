@@ -1247,7 +1247,7 @@ test('native find stays local and native replace synchronizes its cell changes',
     await findReplaceDialog
       .getByPlaceholder('输入替换内容')
       .fill('已替换')
-    await findReplaceDialog.getByRole('button', { name: '查找' }).click()
+    await findReplaceDialog.getByRole('button', { name: '查找', exact: true }).click()
 
     await expect
       .poll(() => getCollaborationStateVector(firstPage))

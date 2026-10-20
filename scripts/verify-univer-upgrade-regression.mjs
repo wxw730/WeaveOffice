@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -17,15 +17,18 @@ const groups = {
     'verify:version-controls', 'verify:files', 'verify:api',
     'verify:collaboration', 'verify:collaboration-metrics', 'verify:persistence',
     'verify:snapshot-migration', 'verify:access-refresh', 'verify:conversion',
+    'verify:compaction', 'verify:object-storage-timeouts', 'verify:document-session-safety',
   ],
   integration: [
     'verify:database', 'verify:documents', 'verify:shares', 'verify:no-foreign-keys',
     'verify:files:integration', 'verify:document-versions', 'verify:imports',
-    'verify:authentication', 'verify:mysql-persistence',
+    'verify:authentication', 'verify:mysql-persistence', 'verify:document-member-batch',
+    'verify:object-storage',
   ],
 }
 if (!Object.hasOwn(groups, group)) throw new Error('Use model or integration.')
-const output = path.join(root, 'test-results', 'univer-1.0.4', group)
+const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
+const output = path.join(root, 'test-results', `univer-${manifest.dependencies['@univerjs/core']}`, group)
 await mkdir(output, { recursive: true })
 const results = []
 for (const script of groups[group]) {

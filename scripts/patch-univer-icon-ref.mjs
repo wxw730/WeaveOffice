@@ -1,10 +1,10 @@
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-// @univerjs/icons 1.43.1 reads ref from props (React 19), although its peer
-// range and Univer 1.0.4 also support React 18. Forward the same SVG ref using
+// @univerjs/icons 1.46.0 reads ref from props (React 19), although its peer
+// range and Univer 1.1.0 also support React 18. Forward the same SVG ref using
 // the React 18/19-compatible API; leave SVG rendering and effects untouched.
-const expectedIconsVersion = '1.43.1'
+const expectedIconsVersion = '1.46.0'
 const originalSignature = 'function IconBase({ ref, ...props }) {'
 const originalEnd = '\n}\n/**\n* use react createElement to render an IconElement with other props'
 const patchedEnd = '\n});\n/**\n* use react createElement to render an IconElement with other props'

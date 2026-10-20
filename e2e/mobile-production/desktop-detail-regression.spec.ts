@@ -74,3 +74,37 @@ test('production desktop Word native find-replace entry becomes usable', async (
     return page.locator('[data-u-comp="find-replace-dialog"]').isVisible()
   }, { timeout: 10000, intervals: [1000] }).toBe(true)
 })
+
+test('production Word native zoom and fullscreen preserve content and independent peer views', async ({ browser }) => {
+  const a = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+  const b = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+  const room = `production-word-view-${randomUUID()}`
+  const errors: string[] = []
+  for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+  try {
+    await open(a, 'document', room)
+    await a.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.appendText('生产资源原生视图验收'))
+    await open(b, 'document', room, 'viewer')
+    const read = (page: Page) => page.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.getDataStream())
+    await expect.poll(() => read(b)).toContain('生产资源原生视图验收')
+    const before = await read(a)
+    for (const page of [a, b]) await page.getByRole('tab', { name: '视图', exact: true }).click()
+    await a.getByRole('button', { name: '缩放', exact: true }).click()
+    await a.getByText('150%', { exact: true }).click()
+    await expect(a.getByRole('textbox', { name: '缩放', exact: true })).toHaveValue('150%')
+    await expect(b.getByRole('textbox', { name: '缩放', exact: true })).toHaveValue('100%')
+    await b.getByRole('button', { name: '缩放', exact: true }).click()
+    await b.getByText('80%', { exact: true }).click()
+    await expect(b.getByRole('textbox', { name: '缩放', exact: true })).toHaveValue('80%')
+    for (const page of [a, b]) {
+      await page.getByRole('button', { name: '全屏', exact: true }).click()
+      await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true)
+      await page.evaluate(() => document.exitFullscreen())
+      await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(false)
+      expect(await read(page)).toBe(before)
+    }
+    await a.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.appendText('继续协同'))
+    await expect.poll(() => read(b)).toContain('继续协同')
+    expect(errors).toEqual([])
+  } finally { await a.close(); await b.close() }
+})

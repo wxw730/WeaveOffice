@@ -734,7 +734,13 @@ export async function createStandaloneSpreadsheet(
     univer.registerPlugin(mobile ? UniverSheetsFilterMobileUIPlugin : UniverSheetsFilterUIPlugin)
     univer.registerPlugin(mobile ? UniverSheetsFindReplaceMobileUIPlugin : UniverSheetsFindReplacePlugin)
     univer.registerPlugin(UniverSheetsFormulaPlugin)
-    univer.registerPlugin(mobile ? UniverSheetsFormulaMobileUIPlugin : UniverSheetsFormulaUIPlugin)
+    univer.registerPlugin(mobile ? UniverSheetsFormulaMobileUIPlugin : UniverSheetsFormulaUIPlugin, {
+      // Keep 1.1.0 iterative calculation at its native disabled default. This
+      // workbook setting has no product collaboration/interchange contract yet.
+      menu: {
+        'sheets-formula-ui.operation.calculation-options': { hidden: true },
+      },
+    })
     univer.registerPlugin(UniverSheetsDataValidationPlugin)
     univer.registerPlugin(mobile ? UniverSheetsDataValidationMobileUIPlugin : UniverSheetsDataValidationUIPlugin)
     univer.registerPlugin(UniverSheetsConditionalFormattingPlugin)
