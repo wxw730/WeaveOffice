@@ -1,0 +1,132 @@
+# 宿主前端反向代理 WeaveOffice；适用于 Nginx OSS 1.26.3。
+# 上游公开入口：http://15.65.1.115:8080。
+#
+# 用法：将本文件内容合并进宿主已有的 server {}，或在其中 include 本文件。
+# 本文件只有 location，不要直接放进 http {} 自动包含的 conf.d/*.conf 中。
+# 不要替换宿主已有的 listen、server_name、root、location / 和业务 API 代理。
+#
+# 合并前检查：
+# 1. 宿主 Nginx 所在容器/主机能访问上述上游 IP 和端口。
+# 2. /api/v1/、/assets/ 等下列路径不能同时属于宿主的另一套接口或资源。
+#    如有冲突，需要单独规划前缀；不能直接把两套内容都代理到相同路径。
+# 3. 已有同名 location 要合并/替换，不能重复添加。
+# 4. 每个 proxy_pass 都不带结尾 /，完整保留请求路径、查询串及 roomKey。
+# 5. Cookie 和 Set-Cookie 正常透传；当前 Office Cookie 没有 Domain，不需改写域。
+#    HTTP 调试使用 SESSION_COOKIE_SECURE=false；正式 HTTPS 建议 true。
+# 6. 不代理宿主的 /、/login、/index.html，不暴露协作内部 8081/Conversion 端口。
+#    Office 登录由宿主页面先调用 /api/v1/auth/host-login 完成。
+
+# API：登录、列表、新建、成员、导入导出、图片/文件、版本。
+location ^~ /api/v1/ {
+    proxy_pass http://15.65.1.115:8080;
+    proxy_http_version 1.1;
+    # 对应 Vue 代理 changeOrigin: true；Host 为上游入口的 IP:端口。
+    proxy_set_header Host $proxy_host;
+    proxy_set_header Connection "";
+    proxy_set_header Cookie $http_cookie;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    # 网关预算与 Office Web 对齐；导入仍受 API/Conversion 默认 20 MiB 等预算限制。
+    client_max_body_size 110m;
+    proxy_connect_timeout 10s;
+    proxy_read_timeout 180s;
+    proxy_send_timeout 180s;
+    # 超时为连续读/写之间的等待，不是转换任务总时限；上游各层仍有各自超时。
+    proxy_cache off;
+    proxy_buffering off;
+    proxy_intercept_errors off;
+    # 不把新建、导入等写操作自动重试到其他上游。
+    proxy_next_upstream off;
+    # 避免宿主继承配置隐藏登录响应的 Set-Cookie。
+    proxy_pass_header Set-Cookie;
+}
+
+# WebSocket：只在此协作路径转发 Upgrade；无需另加 http 级 map。
+# 浏览器自动附加房间路径，roomKey 查询参数原样保留，由 Office 入口继续分片。
+location ^~ /collaboration/ {
+    proxy_pass http://15.65.1.115:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $proxy_host;
+    proxy_set_header Cookie $http_cookie;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    proxy_connect_timeout 10s;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_intercept_errors off;
+    proxy_next_upstream off;
+}
+
+# Excel 详情入口及刷新：返回 Office HTML，不走宿主的 SPA 回退。
+location ^~ /collaborative-sheet/ {
+    proxy_pass http://15.65.1.115:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $proxy_host;
+    proxy_set_header Connection "";
+    proxy_cache off;
+    proxy_intercept_errors off;
+}
+
+# Word 详情入口及刷新。
+location ^~ /collaborative-document/ {
+    proxy_pass http://15.65.1.115:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $proxy_host;
+    proxy_set_header Connection "";
+    proxy_cache off;
+    proxy_intercept_errors off;
+}
+
+# 对应此前 Vue 代理里的分享访问路由；宿主若不用分享，可省略此块。
+location ^~ /share/ {
+    proxy_pass http://15.65.1.115:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $proxy_host;
+    proxy_set_header Connection "";
+    proxy_cache off;
+    proxy_intercept_errors off;
+}
+
+# Office Vite 的 JS/CSS/字体/按需加载资源；^~ 避免宿主通用静态文件正则抢先处理。
+# 重要：确认宿主没有使用同一个 /assets/，再启用此块。
+location ^~ /assets/ {
+    proxy_pass http://15.65.1.115:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $proxy_host;
+    proxy_set_header Connection "";
+    proxy_cache off;
+    proxy_intercept_errors off;
+    # 保留 Office 上游对带哈希资源设置的浏览器缓存头，不强制缓存错误响应。
+}
+
+# 运行时配置：webSocketUrl 应继续为同源 /collaboration，不填上游绝对 IP。
+location = /runtime-config.json {
+    proxy_pass http://15.65.1.115:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $proxy_host;
+    proxy_set_header Connection "";
+    proxy_cache off;
+    proxy_intercept_errors off;
+    proxy_hide_header Cache-Control;
+    add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+}
+
+# 对应此前 Vue 代理里的 Office Logo；当前详情页不依赖它，可按需保留。
+location = /small_logo.png {
+    proxy_pass http://15.65.1.115:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $proxy_host;
+    proxy_set_header Connection "";
+    proxy_cache off;
+    proxy_intercept_errors off;
+}

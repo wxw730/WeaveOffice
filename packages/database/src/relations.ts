@@ -25,7 +25,7 @@ export async function requireDatabaseUser(
   userId: string,
 ): Promise<void> {
   const rows = await connection.queryRows<{ user_id: string }>(
-    'select user_id from users where user_id = ? for share',
+    'select user_name as user_id from sys_user where user_name = ? and status = 1 for share',
     [userId],
   )
   if (!rows[0]) throw new Error('Referenced user does not exist.')

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { login, register } from '../features/auth'
+import { getAuthenticationMode, hostLogin, login, register, type AuthenticationMode } from '../features/auth'
 import { toErrorPresentation } from '../lib/api-client'
 import { useErrorMessage } from '../lib/error-message'
 import { isValidUserId } from '../lib/form-validation'
@@ -14,19 +14,45 @@ const userName = ref('')
 const userId = ref('')
 const password = ref('')
 const submitting = ref(false)
+const authenticationMode = ref<AuthenticationMode>('local')
+const configurationError = ref(false)
+const configurationAbort = new AbortController()
+let configurationActive = true
+const passwordLoginEnabled = computed(() => authenticationMode.value !== 'host')
+const hostLoginEnabled = computed(() => authenticationMode.value !== 'local')
 const errorMessage = useErrorMessage()
-const title = computed(() => (mode.value === 'login' ? '登录' : '创建账号'))
+const title = computed(() => !passwordLoginEnabled.value ? '宿主登录（测试）' : mode.value === 'login' ? '登录' : '创建账号')
+
+onMounted(async () => {
+  // A failed mode lookup must not block ordinary login indefinitely.
+  const timer = window.setTimeout(() => configurationAbort.abort(), 3000)
+  try {
+    const configuredMode = await getAuthenticationMode(configurationAbort.signal)
+    if (!configurationAbort.signal.aborted) {
+      authenticationMode.value = configuredMode
+      if (configuredMode === 'host') mode.value = 'login'
+    }
+  } catch {
+    if (configurationActive) configurationError.value = true
+  } finally { window.clearTimeout(timer) }
+})
+
+onBeforeUnmount(() => {
+  configurationActive = false
+  configurationAbort.abort()
+})
 
 const switchMode = (): void => {
+  if (submitting.value || !passwordLoginEnabled.value) return
   mode.value = mode.value === 'login' ? 'register' : 'login'
   errorMessage.close()
 }
 
-function validateForm(): boolean {
+function validateForm(hostOnly: boolean): boolean {
   const normalizedUserName = userName.value.trim()
   const normalizedUserId = userId.value.trim()
 
-  if (mode.value === 'register' && !normalizedUserName) {
+  if (!hostOnly && mode.value === 'register' && !normalizedUserName) {
     errorMessage.show({
       title: '请输入用户名',
       message: '注册账户时需要填写用户名。',
@@ -50,6 +76,8 @@ function validateForm(): boolean {
     return false
   }
 
+  if (hostOnly) return true
+
   if (!password.value) {
     errorMessage.show({
       title: '请输入密码',
@@ -69,18 +97,21 @@ function validateForm(): boolean {
   return true
 }
 
-const submit = async (): Promise<void> => {
+const submit = async (hostOnly = false): Promise<void> => {
   if (submitting.value) {
     return
   }
+  if (hostOnly && !hostLoginEnabled.value) return
 
   errorMessage.close()
-  if (!validateForm()) return
+  if (!validateForm(hostOnly)) return
 
   submitting.value = true
 
   try {
-    if (mode.value === 'login') {
+    if (hostOnly) {
+      await hostLogin(userId.value.trim())
+    } else if (mode.value === 'login') {
       await login(userId.value, password.value)
     } else {
       await register(userName.value, userId.value, password.value)
@@ -91,7 +122,7 @@ const submit = async (): Promise<void> => {
   } catch (error) {
     errorMessage.show(
       toErrorPresentation(error, {
-        title: mode.value === 'login' ? '登录失败' : '注册失败',
+        title: hostOnly ? '宿主登录失败' : mode.value === 'login' ? '登录失败' : '注册失败',
         message: '暂时无法完成请求，请稍后重试。',
       }),
     )
@@ -103,22 +134,26 @@ const submit = async (): Promise<void> => {
 
 <template>
   <main class="login-page">
-    <form class="login-card" novalidate @submit.prevent="submit">
+    <form class="login-card" novalidate @submit.prevent="submit(!passwordLoginEnabled)">
       <p class="login-card__eyebrow">CebOffice</p>
       <h1>{{ title }}</h1>
+      <p v-if="configurationError" class="login-card__notice" role="status">
+        无法读取登录方式配置，仍可尝试普通登录。测试宿主登录请确认 API 已更新并重启。
+      </p>
 
       <label v-if="mode === 'register'">
         用户名
-        <input v-model.trim="userName" required maxlength="120" autocomplete="name" />
+        <input v-model.trim="userName" :disabled="submitting" required maxlength="120" autocomplete="name" />
       </label>
       <label>
         工号
-        <input v-model.trim="userId" required maxlength="36" autocomplete="username" />
+        <input v-model.trim="userId" :disabled="submitting" required maxlength="36" autocomplete="username" />
       </label>
-      <label>
+      <label v-if="passwordLoginEnabled">
         密码
         <input
           v-model="password"
+          :disabled="submitting"
           required
           minlength="8"
           maxlength="128"
@@ -127,10 +162,16 @@ const submit = async (): Promise<void> => {
         />
       </label>
 
-      <button class="login-card__submit" type="submit" :disabled="submitting">
+      <button v-if="passwordLoginEnabled" class="login-card__submit" type="submit" :disabled="submitting">
         {{ submitting ? '处理中…' : title }}
       </button>
-      <button class="login-card__switch" type="button" @click="switchMode">
+      <template v-if="mode === 'login' && hostLoginEnabled">
+        <button class="login-card__host" data-testid="host-login-button" type="button" :disabled="submitting" @click="submit(true)">
+          {{ submitting ? '处理中…' : '宿主登录（测试）' }}
+        </button>
+        <p class="login-card__notice">仅需填写已有工号，无需密码。此入口信任输入身份，仅用于受控测试。</p>
+      </template>
+      <button v-if="passwordLoginEnabled" class="login-card__switch" type="button" :disabled="submitting" @click="switchMode">
         {{ mode === 'login' ? '没有账号？创建一个' : '已有账号？返回登录' }}
       </button>
     </form>
@@ -208,9 +249,23 @@ const submit = async (): Promise<void> => {
   font-weight: 800;
 }
 
-.login-card__submit:disabled {
+.login-card button:disabled {
   cursor: wait;
   opacity: 0.65;
+}
+
+.login-card__host {
+  border: 1px solid #17735b;
+  color: #17735b;
+  background: #f0fdf4;
+  font-weight: 700;
+}
+
+.login-card__notice {
+  margin: 0;
+  color: #64748b;
+  font-size: 0.8rem;
+  line-height: 1.6;
 }
 
 .login-card__switch {

@@ -15,7 +15,7 @@ export async function cleanupDatabaseTestUsers(database: AppDatabase, userIds: r
     await connection.execute(`delete from uploaded_files where owner_id in (${placeholders})`, userIds)
     await connection.execute(`delete from document_members where user_id in (${placeholders})`, userIds)
     await connection.execute(`delete from sessions where user_id in (${placeholders})`, userIds)
-    await connection.execute(`delete from users where user_id in (${placeholders})`, userIds)
+    await connection.execute(`delete from sys_user where user_name in (${placeholders})`, userIds)
   })
 }
 

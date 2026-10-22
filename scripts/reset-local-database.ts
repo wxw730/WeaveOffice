@@ -5,7 +5,7 @@ import { createMySqlDatabase, readDatabaseConfig } from '@weaveoffice/database'
 const TABLES = [
   'document_versions', 'uploaded_files', 'yjs_document_updates',
   'yjs_document_snapshots', 'document_shares', 'document_members',
-  'sessions', 'documents', 'users', 'database_migrations',
+  'sessions', 'documents', 'sys_user', 'database_migrations',
 ] as const
 
 async function reset(): Promise<void> {
@@ -17,7 +17,7 @@ async function reset(): Promise<void> {
     throw new Error('Local reset requires a loopback DATABASE_URL and --database <exact-name> --confirm-clear-local-data. Stop API/Collaboration first.')
   }
   // Preflight the schema before destructive DDL, not after dropping the tables.
-  const schema = await readFile(new URL('../deploy/kubernetes/mysql/weaveoffice-schema-v0008.sql', import.meta.url), 'utf8')
+  const schema = await readFile(new URL('../deploy/kubernetes/mysql/weaveoffice-schema-v0010.sql', import.meta.url), 'utf8')
   const statements = schema.replace(/^--.*$/gmu, '').split(';').map(value => value.trim()).filter(Boolean)
   const schemaTables = [...schema.matchAll(/^CREATE TABLE (\w+) /gmu)].map(match => match[1])
   if (schemaTables.length !== TABLES.length || TABLES.some(table => !schemaTables.includes(table)) || /FOREIGN KEY/iu.test(schema)) {
@@ -37,7 +37,7 @@ async function reset(): Promise<void> {
     for (const statement of statements) {
       await database.execute(statement)
     }
-    console.log('Local database initialized: v0008, no foreign keys. Previous local records are not recoverable without a backup.')
+    console.log('Local database initialized: v0010, no foreign keys. Previous local records are not recoverable without a backup.')
   } finally {
     await database.close()
   }

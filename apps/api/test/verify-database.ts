@@ -16,8 +16,8 @@ const EXPECTED_TABLES = [
   'document_versions',
   'documents',
   'sessions',
+  'sys_user',
   'uploaded_files',
-  'users',
   'yjs_document_snapshots',
   'yjs_document_updates',
 ]
@@ -83,7 +83,7 @@ async function verify(): Promise<void> {
     try {
       await connection.beginTransaction()
       await connection.execute(
-        `insert into users (user_id, user_name, password_hash)
+        `insert into sys_user (user_name, real_name, password_hash)
          values (?, ?, ?)`,
         [
           userId,

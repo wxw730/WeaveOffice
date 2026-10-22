@@ -1,11 +1,8 @@
-import { randomBytes, randomUUID } from 'node:crypto'
-
 import { withDatabaseTransaction } from '@weaveoffice/database'
 
 import type {
   AppDatabase,
   DatabaseConnection,
-  DatabaseExecutor,
 } from '@weaveoffice/database'
 import {
   hashDocumentShareToken,
@@ -14,19 +11,20 @@ import {
 import {
   AuthUserIdAlreadyRegisteredError,
   type AuthenticatedUser,
-  type AuthenticationGrant,
   type AuthenticationService,
   type DocumentAccess,
   type RegisterUserInput,
 } from './authentication-service.js'
 import { hashPassword, verifyPassword } from './password.js'
 import { hashSessionToken } from './session-token.js'
-
-const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
+import { DEFAULT_SESSION_TTL_MS, insertMySqlSession } from './mysql-session.js'
 
 interface UserRow {
   user_id: string
   user_name: string
+}
+
+interface PasswordUserRow extends UserRow {
   password_hash: string
 }
 
@@ -56,10 +54,6 @@ function normalizeUserId(userId: string): string {
   return userId.trim()
 }
 
-function createSessionToken(): string {
-  return randomBytes(32).toString('base64url')
-}
-
 function toAuthenticatedUser(row: UserRow): AuthenticatedUser {
   return {
     userId: row.user_id,
@@ -82,23 +76,6 @@ async function rollbackQuietly(connection: DatabaseConnection): Promise<void> {
   } catch {
     // Preserve the original transaction error.
   }
-}
-
-async function insertSession(
-  executor: DatabaseExecutor,
-  user: AuthenticatedUser,
-  sessionTtlMs: number,
-): Promise<AuthenticationGrant> {
-  const token = createSessionToken()
-  const expiresAt = new Date(Date.now() + sessionTtlMs)
-
-  await executor.execute(
-    `insert into sessions (id, user_id, token_hash, expires_at)
-     values (?, ?, ?, ?)`,
-    [randomUUID(), user.userId, hashSessionToken(token), expiresAt],
-  )
-
-  return { expiresAt, token, user }
 }
 
 export function createMySqlAuthenticationService(
@@ -133,11 +110,11 @@ export function createMySqlAuthenticationService(
       try {
         await connection.beginTransaction()
         await connection.execute(
-          `insert into users (user_id, user_name, password_hash)
+          `insert into sys_user (user_name, real_name, password_hash)
            values (?, ?, ?)`,
           [user.userId, user.userName, passwordHash],
         )
-        const grant = await insertSession(connection, user, sessionTtlMs)
+        const grant = await insertMySqlSession(connection, user, sessionTtlMs)
         await connection.commit()
         return grant
       } catch (error) {
@@ -154,10 +131,10 @@ export function createMySqlAuthenticationService(
     },
 
     async login(userId, password) {
-      const rows = await database.queryRows<UserRow>(
-        `select user_id, user_name, password_hash
-         from users
-         where user_id = ?`,
+      const rows = await database.queryRows<PasswordUserRow>(
+        `select user_name as user_id, real_name as user_name, password_hash
+         from sys_user
+         where user_name = ? and status = 1`,
         [normalizeUserId(userId)],
       )
       const row = rows[0]
@@ -173,12 +150,12 @@ export function createMySqlAuthenticationService(
       // Password hashing stays outside the short transaction. Recheck the
       // verified record before creating a session now that there is no FK.
       return withDatabaseTransaction(database, async (connection) => {
-        const current = await connection.queryRows<UserRow>(
-          'select user_id, user_name, password_hash from users where user_id = ? for share',
+        const current = await connection.queryRows<PasswordUserRow>(
+          'select user_name as user_id, real_name as user_name, password_hash from sys_user where user_name = ? and status = 1 for share',
           [row.user_id],
         )
         if (!current[0] || current[0].password_hash !== row.password_hash) return null
-        return insertSession(connection, toAuthenticatedUser(current[0]), sessionTtlMs)
+        return insertMySqlSession(connection, toAuthenticatedUser(current[0]), sessionTtlMs)
       })
     },
 
@@ -196,9 +173,9 @@ export function createMySqlAuthenticationService(
       }
 
       const rows = await database.queryRows<UserRow>(
-        `select u.user_id, u.user_name, u.password_hash
+        `select u.user_name as user_id, u.real_name as user_name
          from sessions s
-         join users u on u.user_id = s.user_id
+         join sys_user u on u.user_name = s.user_id and u.status = 1
          where s.token_hash = ? and s.expires_at > utc_timestamp(3)`,
         [tokenHash],
       )
@@ -208,12 +185,12 @@ export function createMySqlAuthenticationService(
     async authorizeDocument(token, collaborationKey, shareToken) {
       const tokenHash = hashSessionToken(token)
       const memberRows = await database.queryRows<AccessRow>(
-        `select u.user_id, u.user_name, u.password_hash, m.role,
+        `select u.user_name as user_id, u.real_name as user_name, m.role,
                 d.id as document_id, d.title, d.type,
                 d.collaboration_generation, s.expires_at as session_expires_at
          from sessions s
-         join users u on u.user_id = s.user_id
-         join document_members m on m.user_id = u.user_id
+         join sys_user u on u.user_name = s.user_id and u.status = 1
+         join document_members m on m.user_id = u.user_name
          join documents d on d.id = m.document_id
          where s.token_hash = ?
            and s.expires_at > utc_timestamp(3)
@@ -244,12 +221,12 @@ export function createMySqlAuthenticationService(
       }
 
       const shareRows = await database.queryRows<AccessRow>(
-        `select u.user_id, u.user_name, u.password_hash, ds.role,
+        `select u.user_name as user_id, u.real_name as user_name, ds.role,
                 d.id as document_id, d.title, d.type,
                 d.collaboration_generation, session.expires_at as session_expires_at,
                 ds.expires_at as share_expires_at
          from sessions session
-         join users u on u.user_id = session.user_id
+         join sys_user u on u.user_name = session.user_id and u.status = 1
          join documents d on d.collaboration_key = ?
          join document_shares ds on ds.document_id = d.id
          where session.token_hash = ?

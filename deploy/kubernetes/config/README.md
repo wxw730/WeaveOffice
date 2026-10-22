@@ -121,3 +121,15 @@ API 内部地址为 `http://collaboration-router:8081`；公开 Web Service 仅�
 在已经运行支持固定分片的新代码版本后，仅调整这些配置不需要重建镜像；首次引入本次改造仍须更新
 Web、API、Collaboration 镜像与部署清单。配置默认值与 AUD-09 预算详见
 [独立转换服务](../../../docs/office-conversion-service.md)。
+
+## 宿主登录配置补充（2026-10-20）
+
+`server.env.example` 增加默认关闭的 `AUTH_MODE` 和宿主会话有效期、过期清理配置，说明见
+[`docs/host-login.md`](../../../docs/host-login.md)。该接口信任前端传入的身份，不验证宿主凭证；
+只有明确接受冒用风险的宿主场景才能启用。原普通部署保持 `AUTH_MODE=local`。
+
+此次本地用户表为 `sys_user`，字段为 `user_name`（ID）、`real_name`（姓名）、`status`（1 正常）。
+已有库依次执行字段迁移 0009、表名迁移 0010，全新空库使用 `deploy/kubernetes/mysql/weaveoffice-schema-v0010.sql`。
+先停止 API/Collaboration，执行迁移并更新两个镜像再启动；不清库，不对宿主原表套用本地迁移。
+宿主登录后续增加了登录页手动测试按钮，使用该按钮还需更新 Web；Conversion 无需更新。
+修改 ConfigMap 后 API 必须重启才读取新认证模式，Web 从 API 读取开关，不需要另配前端环境变量。

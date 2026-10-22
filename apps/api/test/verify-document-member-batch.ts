@@ -55,13 +55,13 @@ async function verify(): Promise<void> {
   try {
     const owner = await authentication.register({ userId: `mb-owner-${suffix}`, userName: 'Batch owner', password: 'verification-password' })
     fixtureIds.push(owner.user.userId)
-    const hashes = await database.queryRows<{ password_hash: string }>('select password_hash from users where user_id = ?', [owner.user.userId])
+    const hashes = await database.queryRows<{ password_hash: string }>('select password_hash from sys_user where user_name = ?', [owner.user.userId])
     assert.ok(hashes[0])
     // Test-only users share a valid fixture hash; never modify existing users.
     const fixtureTargets = [...targets, caseVariant]
     fixtureIds.push(...fixtureTargets)
     await database.execute(
-      `insert into users (user_id, user_name, password_hash) values ${fixtureTargets.map(() => '(?, ?, ?)').join(', ')}`,
+      `insert into sys_user (user_name, real_name, password_hash) values ${fixtureTargets.map(() => '(?, ?, ?)').join(', ')}`,
       fixtureTargets.flatMap((id) => [id, `Batch user ${id}`, hashes[0]!.password_hash]),
     )
     const doc = await documents.create(owner.user.userId, { title: 'Batch spreadsheet', type: 'spreadsheet' })

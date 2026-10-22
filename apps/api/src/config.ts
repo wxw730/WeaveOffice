@@ -1,15 +1,36 @@
 import { readCollaborationShards, type CollaborationShard } from '@weaveoffice/collaboration-core'
+import type { AuthenticationMode } from '@weaveoffice/auth'
 
 export const DEFAULT_API_HOST = '0.0.0.0'
 export const DEFAULT_API_PORT = 3000
 
 export interface ApiServerRuntimeConfig {
+  authenticationMode: AuthenticationMode
+  hostSessionTtlMs: number
+  sessionCleanupIntervalMs: number
+  sessionCleanupBatchSize: number
   collaborationInternalToken: string
   collaborationInternalUrl: string
   collaborationShards: CollaborationShard[]
   host: string
   port: number
   secureCookies: boolean
+}
+
+function readInteger(value: string | undefined, fallback: number, name: string, maximum: number): number {
+  const parsed = value === undefined ? fallback : Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maximum) {
+    throw new TypeError(`${name} must be an integer between 1 and ${maximum}.`)
+  }
+  return parsed
+}
+
+export function readAuthenticationMode(value: string | undefined): AuthenticationMode {
+  const mode = value?.trim().toLowerCase() ?? 'local'
+  if (mode !== 'local' && mode !== 'host' && mode !== 'hybrid') {
+    throw new TypeError('AUTH_MODE must be local, host or hybrid.')
+  }
+  return mode
 }
 
 export function parseSecureCookies(
@@ -60,6 +81,10 @@ export function readApiServerRuntimeConfig(
   }
 
   return {
+    authenticationMode: readAuthenticationMode(environment.AUTH_MODE),
+    hostSessionTtlMs: readInteger(environment.HOST_SESSION_TTL_MS, 2_592_000_000, 'HOST_SESSION_TTL_MS', 2_592_000_000),
+    sessionCleanupIntervalMs: readInteger(environment.SESSION_CLEANUP_INTERVAL_MS, 600_000, 'SESSION_CLEANUP_INTERVAL_MS', 2_147_483_647),
+    sessionCleanupBatchSize: readInteger(environment.SESSION_CLEANUP_BATCH_SIZE, 500, 'SESSION_CLEANUP_BATCH_SIZE', 5000),
     collaborationInternalToken,
     collaborationShards: readCollaborationShards(environment),
     collaborationInternalUrl:

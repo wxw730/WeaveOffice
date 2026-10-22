@@ -146,13 +146,13 @@ async function listMembersWithClient(
   documentId: string,
 ): Promise<DocumentMember[]> {
   const rows = await executor.queryRows<DocumentMemberRow>(
-    `select u.user_id, u.user_name, m.role,
+    `select u.user_name as user_id, u.real_name as user_name, m.role,
             m.created_at, m.updated_at
      from document_members m
-     join users u on u.user_id = m.user_id
+     join sys_user u on u.user_name = m.user_id
      where m.document_id = ?
      order by case m.role when 'owner' then 0 when 'editor' then 1 else 2 end,
-              lower(u.user_name), u.user_id`,
+              lower(u.real_name), u.user_name`,
     [documentId],
   )
 
@@ -187,8 +187,8 @@ async function readBatchMembers(
   for (let start = 0; start < sortedUserIds.length; start += MEMBER_SQL_CHUNK_SIZE) {
     const ids = sortedUserIds.slice(start, start + MEMBER_SQL_CHUNK_SIZE)
     const rows = await connection.queryRows<DocumentMemberRow>(
-      `select m.user_id, u.user_name, m.role, m.created_at, m.updated_at
-       from document_members m join users u on u.user_id = m.user_id
+      `select m.user_id, u.real_name as user_name, m.role, m.created_at, m.updated_at
+       from document_members m join sys_user u on u.user_name = m.user_id
        where m.document_id = ? and m.user_id in (${ids.map(() => '?').join(', ')})`,
       [documentId, ...ids],
     )
@@ -239,8 +239,8 @@ export function createMySqlDocumentService(
         for (let start = 0; start < userIds.length; start += MEMBER_SQL_CHUNK_SIZE) {
           const ids = userIds.slice(start, start + MEMBER_SQL_CHUNK_SIZE)
           const users = await connection.queryRows<{ user_id: string }>(
-            `select user_id from users where user_id in (${ids.map(() => '?').join(', ')})
-             order by user_id for share`,
+            `select user_name as user_id from sys_user where user_name in (${ids.map(() => '?').join(', ')})
+             and status = 1 order by user_name for share`,
             ids,
           )
           for (const { user_id } of users) validIds.add(user_id)
@@ -343,7 +343,7 @@ export function createMySqlDocumentService(
         await assertActiveOwner(connection, ownerId, documentId)
 
         const userRows = await connection.queryRows<{ user_id: string }>(
-          'select user_id from users where user_id = ? for share',
+          'select user_name as user_id from sys_user where user_name = ? and status = 1 for share',
           [memberUserId.trim()],
         )
         const user = userRows[0]
@@ -375,10 +375,10 @@ export function createMySqlDocumentService(
         )
 
         const rows = await connection.queryRows<DocumentMemberRow>(
-          `select m.user_id, u.user_name, m.role,
+          `select m.user_id, u.real_name as user_name, m.role,
                   m.created_at, m.updated_at
            from document_members m
-           join users u on u.user_id = m.user_id
+           join sys_user u on u.user_name = m.user_id
            where m.document_id = ? and m.user_id = ?`,
           [documentId, user.user_id],
         )
@@ -760,10 +760,10 @@ export function createMySqlDocumentService(
         )
 
         const rows = await connection.queryRows<DocumentMemberRow>(
-          `select m.user_id, u.user_name, m.role,
+          `select m.user_id, u.real_name as user_name, m.role,
                   m.created_at, m.updated_at
            from document_members m
-           join users u on u.user_id = m.user_id
+           join sys_user u on u.user_name = m.user_id
            where m.document_id = ? and m.user_id = ?`,
           [documentId, memberUserId],
         )

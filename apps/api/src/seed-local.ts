@@ -17,15 +17,15 @@ async function seedLocalDatabase(): Promise<void> {
   try {
     await connection.beginTransaction()
     await connection.execute(
-      `insert into users (user_id, user_name, password_hash)
+      `insert into sys_user (user_name, real_name, password_hash)
        values (?, ?, ?)
-       on duplicate key update user_name = values(user_name),
+       on duplicate key update real_name = values(real_name),
                                password_hash = values(password_hash),
                                updated_at = utc_timestamp(3)`,
       [LOCAL_USER_ID, LOCAL_USER_NAME, passwordHash],
     )
     const users = await connection.queryRows<{ user_id: string }>(
-      'select user_id from users where user_id = ?',
+      'select user_name as user_id from sys_user where user_name = ?',
       [LOCAL_USER_ID],
     )
     const userId = users[0]?.user_id

@@ -7,6 +7,7 @@ import { readApiError, requestApi } from '../../lib/api-client'
 export { ApiError as AuthApiError } from '../../lib/api-client'
 
 export type DocumentMemberRole = 'owner' | 'editor' | 'viewer'
+export type AuthenticationMode = 'local' | 'host' | 'hybrid'
 
 export interface AuthUser {
   userId: string
@@ -46,6 +47,28 @@ let initialized = false
 let initializationPromise: Promise<AuthUser | null> | null = null
 
 export const currentUser = readonly(mutableCurrentUser)
+
+export async function getAuthenticationMode(signal?: AbortSignal): Promise<AuthenticationMode> {
+  const response = await requestApi('/api/v1/auth/config', { signal })
+  if (!response.ok) throw await readApiError(response)
+  const body = await response.json() as { mode?: unknown }
+  if (body.mode !== 'local' && body.mode !== 'host' && body.mode !== 'hybrid') {
+    throw new Error('服务器返回的登录方式配置不正确。')
+  }
+  return body.mode
+}
+
+export async function hostLogin(userId: string): Promise<AuthUser> {
+  const response = await requestApi('/api/v1/auth/host-login', {
+    method: 'POST',
+    body: JSON.stringify({ userId }),
+  })
+  if (!response.ok) throw await readApiError(response)
+  const body = await response.json() as AuthResponse
+  initialized = true
+  mutableCurrentUser.value = body.user
+  return body.user
+}
 
 export async function refreshCurrentUser(): Promise<AuthUser | null> {
   const response = await requestApi('/api/v1/auth/me')

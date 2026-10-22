@@ -113,7 +113,7 @@ interface DocumentVersionRow {
 }
 
 const VERSION_COLUMNS = `v.id, v.document_id, v.file_id, v.created_by,
-  v.created_at, f.byte_size, u.user_name as creator_name`
+  v.created_at, f.byte_size, u.real_name as creator_name`
 
 function toDocumentVersion(row: DocumentVersionRow): DocumentVersion {
   const byteSize = Number(row.byte_size)
@@ -146,7 +146,7 @@ export function createMySqlDocumentVersionService(
       `select ${VERSION_COLUMNS}
        from document_versions v
        join uploaded_files f on f.id = v.file_id and f.status = 'ready'
-       join users u on u.user_id = v.created_by
+       join sys_user u on u.user_name = v.created_by
        where v.id = ? and v.document_id = ? and v.deleted_at is null`,
       [versionId, documentId],
     )
@@ -232,7 +232,7 @@ export function createMySqlDocumentVersionService(
         `select ${VERSION_COLUMNS}
          from document_versions v
          join uploaded_files f on f.id = v.file_id and f.status = 'ready'
-         join users u on u.user_id = v.created_by
+         join sys_user u on u.user_name = v.created_by
          where v.document_id = ? and v.deleted_at is null
          order by v.created_at desc, v.id desc`,
         [documentId],

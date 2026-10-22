@@ -8,6 +8,8 @@ import {
   hashSessionToken,
   type AuthenticatedUser,
   type AuthenticationService,
+  type AuthenticationMode,
+  type HostLoginService,
 } from '@weaveoffice/auth'
 import type { CollaborationAccessRefresher } from '../collaboration-admin-client.js'
 import { notifyCollaborationAccess } from './notify-collaboration-access.js'
@@ -143,6 +145,8 @@ async function authenticateRequest(
 }
 
 export interface RegisterAuthRoutesOptions {
+  authenticationMode?: AuthenticationMode
+  hostLogin?: HostLoginService
   accessRefresher?: CollaborationAccessRefresher
   authentication: AuthenticationService
   secureCookies: boolean
@@ -153,68 +157,117 @@ export function registerAuthRoutes(
   options: RegisterAuthRoutesOptions,
 ): void {
   const { authentication, secureCookies } = options
+  const mode = options.authenticationMode ?? 'local'
 
-  server.post<{ Body: RegisterBody }>(
-    '/api/v1/auth/register',
-    {
-      schema: {
-        body: registerBodySchema,
-        response: {
-          201: authResponseSchema,
-          409: errorResponseSchema,
+  // Public UI capabilities only. Never expose credentials or deployment secrets.
+  server.get('/api/v1/auth/config', { schema: { response: { 200: {
+    type: 'object', additionalProperties: false, required: ['mode'],
+    properties: { mode: { type: 'string', enum: ['local', 'host', 'hybrid'] } },
+  } } } }, async (_request, reply) => {
+    reply.header('cache-control', 'no-store')
+    return { mode }
+  })
+
+  if (mode !== 'host') {
+    server.post<{ Body: RegisterBody }>(
+      '/api/v1/auth/register',
+      {
+        schema: {
+          body: registerBodySchema,
+          response: {
+            201: authResponseSchema,
+            409: errorResponseSchema,
+          },
         },
       },
-    },
-    async (request, reply) => {
-      try {
-        const grant = await authentication.register(request.body)
-        setSessionCookie(reply, grant, secureCookies)
-        return reply.code(201).send({ user: grant.user })
-      } catch (error) {
-        if (error instanceof AuthUserIdAlreadyRegisteredError) {
-          return reply.code(409).send({
+      async (request, reply) => {
+        try {
+          const grant = await authentication.register(request.body)
+          setSessionCookie(reply, grant, secureCookies)
+          return reply.code(201).send({ user: grant.user })
+        } catch (error) {
+          if (error instanceof AuthUserIdAlreadyRegisteredError) {
+            return reply.code(409).send({
+              error: {
+                code: 'USER_ID_ALREADY_REGISTERED',
+                message: '该工号已注册，请直接登录或更换工号。',
+              },
+            })
+          }
+
+          throw error
+        }
+      },
+    )
+
+    server.post<{ Body: LoginBody }>(
+      '/api/v1/auth/login',
+      {
+        schema: {
+          body: loginBodySchema,
+          response: {
+            200: authResponseSchema,
+            401: errorResponseSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const grant = await authentication.login(
+          request.body.userId,
+          request.body.password,
+        )
+
+        if (!grant) {
+          return reply.code(401).send({
             error: {
-              code: 'USER_ID_ALREADY_REGISTERED',
-              message: '该工号已注册，请直接登录或更换工号。',
+              code: 'INVALID_CREDENTIALS',
+              message: '工号或密码不正确，请重新输入。',
             },
           })
         }
 
-        throw error
-      }
-    },
-  )
-
-  server.post<{ Body: LoginBody }>(
-    '/api/v1/auth/login',
-    {
-      schema: {
-        body: loginBodySchema,
-        response: {
-          200: authResponseSchema,
-          401: errorResponseSchema,
-        },
+        setSessionCookie(reply, grant, secureCookies)
+        return { user: grant.user }
       },
-    },
-    async (request, reply) => {
-      const grant = await authentication.login(
-        request.body.userId,
-        request.body.password,
-      )
+    )
+  }
 
-      if (!grant) {
-        return reply.code(401).send({
-          error: {
-            code: 'INVALID_CREDENTIALS',
-            message: '工号或密码不正确，请重新输入。',
-          },
-        })
-      }
-
-      setSessionCookie(reply, grant, secureCookies)
-      return { user: grant.user }
-    },
-  )
+  if (mode !== 'local' && options.hostLogin) {
+    const hostLogin = options.hostLogin
+    server.post<{ Body: { userId: string } }>(
+      '/api/v1/auth/host-login',
+      { schema: {
+        body: { type: 'object', additionalProperties: false, required: ['userId'],
+          properties: { userId: loginBodySchema.properties.userId } },
+        response: { 200: authResponseSchema, 401: errorResponseSchema, 503: errorResponseSchema },
+      } },
+      async (request, reply) => {
+        reply.header('cache-control', 'no-store')
+        const grant = await hostLogin.login(request.body.userId, readSessionToken(request.headers.cookie))
+        if (!grant) return reply.code(401).send({ error: {
+          code: 'HOST_USER_UNAVAILABLE', message: '宿主用户不存在或已停用。',
+        } })
+        if (grant.revokedSessionTokenHash && options.accessRefresher) {
+          try {
+            await options.accessRefresher.refresh({ sessionTokenHash: grant.revokedSessionTokenHash })
+          } catch {
+            // Keep the original cookie so a retry can re-notify the revoked hash.
+            // Do not leave a fresh, undisclosed session behind on normal failures.
+            try { await authentication.logout(grant.token) } catch {
+              server.log.error(null, 'Failed to discard an unissued host session; it will expire normally.')
+            }
+            server.log.error(null, 'Host session switch committed, but collaboration refresh failed.')
+            return reply.code(503).send({ error: {
+              code: 'HOST_SESSION_SWITCH_REFRESH_FAILED',
+              message: '旧会话已撤销，但协作连接更新未完成。请重试宿主登录；若仍失败请联系管理员。',
+            } })
+          }
+        }
+        setSessionCookie(reply, grant, secureCookies)
+        return { user: grant.user }
+      },
+    )
+  }
 
   server.get(
     '/api/v1/auth/me',

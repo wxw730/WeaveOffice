@@ -30,6 +30,10 @@ async function verify(): Promise<void> {
   assert.equal(await verifyPassword('wrong password', 'legacy-value'), false)
 
   assert.deepEqual(readApiServerRuntimeConfig({}), {
+    authenticationMode: 'local',
+    hostSessionTtlMs: 2_592_000_000,
+    sessionCleanupIntervalMs: 600_000,
+    sessionCleanupBatchSize: 500,
     collaborationInternalToken: 'weaveoffice-local-internal-token',
     collaborationInternalUrl: 'http://127.0.0.1:1234',
     collaborationShards: [],
@@ -46,6 +50,10 @@ async function verify(): Promise<void> {
       NODE_ENV: 'production',
     }),
     {
+      authenticationMode: 'local',
+      hostSessionTtlMs: 2_592_000_000,
+      sessionCleanupIntervalMs: 600_000,
+      sessionCleanupBatchSize: 500,
       collaborationInternalToken: 'production-internal-token',
       collaborationInternalUrl: 'http://collaboration:1234',
       collaborationShards: [],

@@ -1,0 +1,760 @@
+<!--
+  宿主工作台：Vue 2.6.14 + Element UI 2.15，单文件、无 axios、无本项目内部依赖。
+  1. 宿主需已全局注册 Element UI 并加载其 CSS；本文件不是给 Vue 3 编辑器应用使用的。
+  2. 在下方 HOST_USER_ID 修改工号，或改写 getHostUserId() 对接宿主现有用户信息。
+  3. API、详情页、/assets、/runtime-config.json、/collaboration 均需经过宿主同源代理。
+  4. API 开启 AUTH_MODE=host（或有完整密码字段时使用 hybrid）。登录响应的 Set-Cookie
+     由浏览器自动保存；本文件不读写 Cookie、不在 URL/localStorage 中保存登录凭证。
+  5. 保留“我的文档/我参与的”、新建、导入、重命名、成员管理；不提供分享、回收站操作。
+  6. HTTP 超时/断开不代表写入回滚；不会自动重试创建、导入或权限修改，请先刷新确认。
+  7. 已有文档直接 window.open(真实相对地址)；新建/导入先 Loading，成功后尝试自动打开。
+     不显示保存成功提示；若被拦截，可从列表打开。不预约空白窗口，也不依赖返回句柄。
+  8. 打开时请求窗口铺满屏幕可用区域，不是真正的无边框全屏；宿主可能忽略尺寸参数。
+-->
+<template>
+  <div class="host-office-home">
+    <aside class="host-office-home__sidebar">
+      <p class="host-office-home__sidebar-label">工作空间</p>
+      <el-menu :default-active="currentView" @select="switchView">
+        <el-menu-item index="owned" :disabled="!ready">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h4l2 2h5A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z" />
+          </svg>
+          <span>我的文档</span>
+        </el-menu-item>
+        <el-menu-item index="participating" :disabled="!ready">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6m6-1a2.5 2.5 0 0 1 0 5m1.5 1a3 3 0 0 1 2.5 3" />
+          </svg>
+          <span>我参与的</span>
+        </el-menu-item>
+      </el-menu>
+    </aside>
+
+    <main class="host-office-home__workspace">
+      <div class="host-office-home__heading">
+        <div>
+          <h1>{{ pageTitle }}</h1>
+          <p>{{ pageDescription }}</p>
+        </div>
+        <div class="host-office-home__actions">
+          <input ref="xlsxInput" class="host-office-home__file-input" type="file"
+            accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            aria-label="选择 XLSX 文件" @change="importFile($event, 'xlsx')" />
+          <input ref="docxInput" class="host-office-home__file-input" type="file"
+            accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            aria-label="选择 DOCX 文件" @change="importFile($event, 'docx')" />
+          <el-button :loading="importingType === 'docx'" :disabled="!ready || operationBusy"
+            @click="selectFile('docx')">
+            <i v-if="importingType !== 'docx'" class="el-icon-upload2" aria-hidden="true"></i>
+            {{ importingType === 'docx' ? '导入中…' : '导入 DOCX' }}
+          </el-button>
+          <el-button :loading="importingType === 'xlsx'" :disabled="!ready || operationBusy"
+            @click="selectFile('xlsx')">
+            <i v-if="importingType !== 'xlsx'" class="el-icon-upload2" aria-hidden="true"></i>
+            {{ importingType === 'xlsx' ? '导入中…' : '导入 XLSX' }}
+          </el-button>
+          <el-button type="primary" :disabled="!ready || operationBusy" @click="openCreate('document')">
+            <i class="el-icon-document-add" aria-hidden="true"></i>新建文档
+          </el-button>
+          <el-button type="primary" :disabled="!ready || operationBusy" @click="openCreate('spreadsheet')">
+            <i class="el-icon-plus" aria-hidden="true"></i>新建表格
+          </el-button>
+        </div>
+      </div>
+
+      <div v-if="loginError" class="host-office-home__notice">
+        <el-alert title="协作系统登录未完成" :description="loginError" type="error" show-icon :closable="false" />
+        <el-button size="small" :loading="initializing" @click="initializeOffice">重新登录并加载</el-button>
+      </div>
+      <el-alert v-if="importWarnings.length" class="host-office-home__notice" title="文件已导入，请留意兼容性提示"
+        :description="importWarnings.join('；')" type="warning" show-icon @close="importWarnings = []" />
+      <section v-loading="initializing || loading || operationBusy" class="host-office-home__panel"
+        :element-loading-text="initializing ? '正在登录协作系统…' : creating ? '正在创建文档…' : importingType ? '正在导入文件…' : '正在加载文档…'" aria-live="polite">
+        <div class="host-office-home__summary">
+          <strong>{{ pageTitle }}</strong>
+          <div>
+            <span v-if="ready && !loading">共 {{ visibleDocuments.length }} 个文档</span>
+            <el-button type="text" :disabled="!ready || loading" @click="loadDocuments">
+              <i class="el-icon-refresh" aria-hidden="true"></i>刷新
+            </el-button>
+          </div>
+        </div>
+        <div v-if="listError" class="host-office-home__list-error">
+          <el-alert title="文档列表加载失败" :description="listError" type="error" show-icon :closable="false" />
+          <el-button v-if="ready" size="small" @click="loadDocuments">重新加载列表</el-button>
+        </div>
+        <el-table v-if="ready && visibleDocuments.length" :data="visibleDocuments" row-key="id"
+          class="host-office-home__table" data-testid="host-office-list" style="width: 100%">
+          <el-table-column label="文档名称" min-width="300">
+            <template slot-scope="scope">
+              <div class="host-office-home__document">
+                <div class="host-office-home__document-icon" :class="'host-office-home__document-icon--' + scope.row.type" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <path v-if="scope.row.type === 'spreadsheet'" d="M6 3h9l4 4v14H6zM15 3v5h4M9 11h7M9 15h7M12 11v7" />
+                    <path v-else d="M6 3h9l4 4v14H6zM15 3v5h4M9 12h7M9 16h5" />
+                  </svg>
+                </div>
+                <el-form v-if="editingDocumentId === scope.row.id" class="host-office-home__rename"
+                  @submit.native.prevent="saveRename(scope.row)">
+                  <el-input v-model="renameTitle" class="host-office-home__rename-input" maxlength="255"
+                    :disabled="savingDocumentId === scope.row.id" label="文档名称" aria-label="文档名称" autocomplete="off"
+                    @keydown.esc.native="cancelRename" />
+                  <el-button native-type="submit" type="primary" size="small"
+                    :loading="savingDocumentId === scope.row.id">保存</el-button>
+                  <el-button size="small" :disabled="!!savingDocumentId" @click="cancelRename">取消</el-button>
+                </el-form>
+                <div v-else class="host-office-home__document-name">
+                  <a :href="documentHref(scope.row)" class="host-office-home__document-title"
+                    target="_blank" rel="noopener noreferrer" :title="scope.row.title"
+                    @click.prevent="openDocument(scope.row)">{{ scope.row.title }}</a>
+                  <small>{{ scope.row.type === 'spreadsheet' ? '电子表格' : '在线文档' }}</small>
+                </div>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="权限" width="100">
+            <template slot-scope="scope">
+              <el-tag :type="roleTagType(scope.row.role)" size="small">{{ roleLabel(scope.row.role) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="最近修改" width="185">
+            <template slot-scope="scope">
+              <time class="host-office-home__time" :datetime="scope.row.updatedAt">{{ formatDate(scope.row.updatedAt) }}</time>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="160" align="right">
+            <template slot-scope="scope">
+              <el-button type="text" @click="openMembers(scope.row)">成员</el-button>
+              <el-button v-if="scope.row.role !== 'viewer'" type="text" :disabled="!!savingDocumentId"
+                @click="startRename(scope.row)">重命名</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-empty v-else-if="ready && !loading && !listError" :description="emptyDescription">
+          <template v-if="currentView === 'owned'">
+            <el-button :disabled="operationBusy" @click="openCreate('document')">新建在线文档</el-button>
+            <el-button type="primary" :disabled="operationBusy" @click="openCreate('spreadsheet')">新建第一张表格</el-button>
+          </template>
+        </el-empty>
+        <div v-else-if="!initializing && !authenticated" class="host-office-home__unauthenticated">
+          请先完成协作系统登录，再查看文档。
+        </div>
+      </section>
+    </main>
+
+    <el-dialog :visible.sync="createDialogVisible" :title="createDialogTitle" width="440px"
+      :close-on-click-modal="!creating" :close-on-press-escape="!creating" :show-close="!creating"
+      @opened="focusCreateInput">
+      <el-form label-position="top" @submit.native.prevent="createDocument">
+        <el-form-item :label="newDocumentType === 'spreadsheet' ? '表格名称' : '文档名称'" required>
+          <el-input ref="createTitleInput" v-model="newDocumentTitle" maxlength="255" autocomplete="off"
+            label="新建名称" aria-label="新建名称" :disabled="creating" />
+        </el-form-item>
+        <p class="host-office-home__hint">创建成功后自动打开；如果被拦截，可从列表点击文档名称打开。</p>
+        <div class="host-office-home__dialog-actions">
+          <el-button :disabled="creating" @click="createDialogVisible = false">取消</el-button>
+          <el-button native-type="submit" type="primary" :loading="creating">{{ creating ? '创建中…' : '创建' }}</el-button>
+        </div>
+      </el-form>
+    </el-dialog>
+
+    <el-dialog :visible.sync="membersDialogVisible" title="成员与权限" width="760px"
+      :close-on-click-modal="!memberBusy" :close-on-press-escape="!memberBusy" :show-close="!memberBusy"
+      @close="closeMembers">
+      <template v-if="memberDocument">
+        <h3 class="host-office-home__member-title">{{ memberDocument.title }}</h3>
+        <el-form v-if="canManageMembers" class="host-office-home__member-invite" inline
+          @submit.native.prevent="addMember">
+          <el-form-item label="成员工号">
+            <el-input v-model="memberUserId" placeholder="请输入已有工号" maxlength="36" autocomplete="off"
+              label="成员工号" aria-label="成员工号" :disabled="memberBusy" />
+          </el-form-item>
+          <el-form-item>
+            <el-select v-model="newMemberRole" aria-label="新成员权限" :disabled="memberBusy">
+              <el-option label="可编辑" value="editor" />
+              <el-option label="只读" value="viewer" />
+            </el-select>
+          </el-form-item>
+          <el-form-item><el-button native-type="submit" type="primary" :loading="memberBusy">添加成员</el-button></el-form-item>
+          <p class="host-office-home__hint">工号需存在于 sys_user 中，且 status 为 1。</p>
+        </el-form>
+        <p v-else class="host-office-home__hint">你可以查看成员列表；只有文档所有者可以调整权限。</p>
+        <el-table v-loading="membersLoading" :data="members" row-key="userId" class="host-office-home__members-table">
+          <el-table-column prop="userName" label="姓名" min-width="120" show-overflow-tooltip />
+          <el-table-column prop="userId" label="工号" min-width="140" show-overflow-tooltip />
+          <el-table-column label="权限" width="120">
+            <template slot-scope="scope">
+              <el-select v-if="canManageMembers && scope.row.role !== 'owner'" :value="scope.row.role"
+                size="small" :disabled="memberBusy" :aria-label="scope.row.userName + '的权限'"
+                @change="changeMemberRole(scope.row, $event)">
+                <el-option label="可编辑" value="editor" />
+                <el-option label="只读" value="viewer" />
+              </el-select>
+              <el-tag v-else :type="roleTagType(scope.row.role)" size="small">{{ roleLabel(scope.row.role) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column v-if="canManageMembers" label="操作" width="190" align="right">
+            <template slot-scope="scope">
+              <template v-if="scope.row.role !== 'owner'">
+                <el-button type="text" :disabled="memberBusy" @click="transferOwnership(scope.row)">转让所有权</el-button>
+                <el-button class="host-office-home__remove" type="text" :disabled="memberBusy"
+                  @click="removeMember(scope.row)">移除</el-button>
+              </template>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+      <div slot="footer"><el-button :disabled="memberBusy" @click="membersDialogVisible = false">关闭</el-button></div>
+    </el-dialog>
+  </div>
+</template>
+
+<script>
+// TODO：将这里替换成宿主 sys_user.user_name，不是宿主 sys_user.id。
+const HOST_USER_ID = 'wxw730'
+const API_PREFIX = '/api/v1'
+// 与现有首页默认限制一致；如果服务端调整了导入预算，可同步修改此值。
+const MAX_IMPORT_BYTES = 20 * 1024 * 1024
+const USER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,35}$/
+const IMPORT_CONTENT_TYPES = {
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+}
+const ERROR_MESSAGES = {
+  HOST_USER_UNAVAILABLE: '该工号不存在或已停用，请确认 sys_user 中的 user_name 和 status。',
+  HOST_SESSION_SWITCH_REFRESH_FAILED: '账号切换尚未完成，请重新登录；如仍失败，请检查 API 到协作实例的连接。',
+  AUTHENTICATION_REQUIRED: '协作登录已失效，请重新登录后操作。',
+  DOCUMENT_USER_NOT_FOUND: '未找到该工号对应的正常用户，请确认用户目录及状态。',
+  DOCUMENT_MEMBER_ALREADY_EXISTS: '该用户已是文档成员。',
+  DOCUMENT_MEMBER_MANAGE_DENIED: '只有文档所有者可以管理成员，请刷新确认当前权限。',
+  DOCUMENT_MEMBER_LIST_DENIED: '无法查看成员，你可能已被移除或文档状态已变化。',
+  DOCUMENT_MEMBER_NOT_FOUND: '该用户已不是文档成员，请刷新成员列表。',
+  DOCUMENT_MEMBER_OWNER_IMMUTABLE: '不能直接修改或移除所有者，请先转让所有权。',
+  DOCUMENT_OWNER_TRANSFER_TARGET_INVALID: '只能向当前文档的其他成员转让所有权。',
+  DOCUMENT_RENAME_DENIED: '当前没有重命名权限，或文档状态已变化。',
+  COLLABORATION_ACCESS_REFRESH_FAILED: '操作已经保存，但协作权限通知未完成。请先刷新确认，不要重复添加或转让。',
+}
+
+export default {
+  name: 'HostOfficeHome',
+  data() {
+    return {
+      currentView: 'owned',
+      currentUser: null,
+      authenticated: false,
+      initializing: true,
+      loading: false,
+      loginError: '',
+      listError: '',
+      documents: [],
+      creating: false,
+      createDialogVisible: false,
+      newDocumentType: 'spreadsheet',
+      newDocumentTitle: '未命名表格',
+      importingType: '',
+      importWarnings: [],
+      editingDocumentId: '',
+      renameTitle: '',
+      savingDocumentId: '',
+      membersDialogVisible: false,
+      memberDocument: null,
+      members: [],
+      membersLoading: false,
+      memberBusy: false,
+      memberUserId: '',
+      newMemberRole: 'editor',
+    }
+  },
+  computed: {
+    ready() { return this.authenticated && !this.initializing },
+    operationBusy() { return this.creating || !!this.importingType },
+    visibleDocuments() {
+      return this.documents.filter(item => this.currentView === 'owned' ? item.role === 'owner' : item.role !== 'owner')
+    },
+    pageTitle() { return this.currentView === 'owned' ? '我的文档' : '我参与的' },
+    pageDescription() {
+      return this.currentView === 'owned'
+        ? '管理你创建的表格，或开始一份新的协作文档。'
+        : '查看其他成员邀请你参与编辑或阅读的文档。'
+    },
+    emptyDescription() {
+      return this.currentView === 'owned'
+        ? '还没有自己创建的文档。新建空白内容，或从 XLSX、DOCX 文件导入。'
+        : '还没有参与的文档。其他用户将你添加为成员后，文档会显示在这里。'
+    },
+    createDialogTitle() { return this.newDocumentType === 'spreadsheet' ? '创建协作表格' : '创建在线文档' },
+    canManageMembers() { return this.ready && !!this.memberDocument && this.memberDocument.role === 'owner' },
+  },
+  created() {
+    // 控制器不放进 Vue 2 响应式数据，避免监听原生对象。
+    this._officeRuntime = { active: false, generation: 0, listSequence: 0, memberSequence: 0,
+      controllers: new Set(), errorMessage: null, pendingAutoOpen: null }
+  },
+  mounted() { this.activateOffice() },
+  activated() { this.activateOffice() },
+  deactivated() { this.deactivateOffice() },
+  beforeDestroy() { this.deactivateOffice() },
+  methods: {
+    getHostUserId() {
+      // TODO：宿主用户信息接入点，例如 return this.$store.state.user.user_name。
+      // 如用户信息异步加载，可将本方法改成 async 并等待宿主现有用户查询。
+      return HOST_USER_ID
+    },
+    activateOffice() {
+      if (this._officeRuntime.active) return
+      this._officeRuntime.active = true
+      this.initializeOffice()
+    },
+    deactivateOffice() {
+      const runtime = this._officeRuntime
+      runtime.active = false
+      runtime.pendingAutoOpen = null
+      runtime.generation++
+      runtime.listSequence++
+      runtime.memberSequence++
+      runtime.controllers.forEach(controller => controller.abort())
+      if (runtime.errorMessage) runtime.errorMessage.close()
+      this.authenticated = false
+      this.createDialogVisible = false
+      this.membersDialogVisible = false
+    },
+    isActive(generation) {
+      return this._officeRuntime.active && this._officeRuntime.generation === generation
+    },
+    async initializeOffice() {
+      const runtime = this._officeRuntime
+      if (!runtime.active) return
+      runtime.controllers.forEach(controller => controller.abort())
+      const generation = ++runtime.generation
+      this.authenticated = false
+      this.initializing = true
+      this.loginError = ''
+      this.listError = ''
+      this.documents = []
+      this.currentUser = null
+      this.loading = false
+      this.creating = false
+      this.importingType = ''
+      this.savingDocumentId = ''
+      this.memberBusy = false
+      this.membersLoading = false
+      runtime.pendingAutoOpen = null
+      this.importWarnings = []
+      this.cancelRename()
+      try {
+        const userId = await this.getHostUserId()
+        if (!this.isActive(generation)) return
+        if (typeof userId !== 'string' || !USER_ID_PATTERN.test(userId)) {
+          throw new Error('请在 HOST_USER_ID 或 getHostUserId() 中填写正确的宿主工号（1～36 个合法字符）。')
+        }
+        const body = await this.request('/auth/host-login', { method: 'POST', json: { userId } })
+        if (!this.isActive(generation)) return
+        if (!body || !body.user || typeof body.user.userId !== 'string') throw new Error('宿主登录响应不正确，请检查代理是否转发到了 API。')
+        this.currentUser = body.user
+        this.authenticated = true
+        // 此时浏览器已处理 Set-Cookie；下一条列表请求会自动携带 Cookie。
+        await this.loadDocuments()
+      } catch (error) {
+        if (this.isActive(generation)) this.loginError = this.errorText(error)
+      } finally {
+        if (this.isActive(generation)) this.initializing = false
+      }
+    },
+    async request(path, options) {
+      const settings = options || {}
+      const runtime = this._officeRuntime
+      const generation = runtime.generation
+      const controller = new AbortController()
+      let timedOut = false
+      runtime.controllers.add(controller)
+      const timer = window.setTimeout(() => { timedOut = true; controller.abort() }, settings.timeout || 30000)
+      const headers = { Accept: 'application/json' }
+      let body = settings.body
+      if (settings.json !== undefined) {
+        headers['Content-Type'] = 'application/json'
+        body = JSON.stringify(settings.json)
+      } else if (settings.contentType) {
+        headers['Content-Type'] = settings.contentType
+      }
+      try {
+        const response = await fetch(API_PREFIX + path, {
+          method: settings.method || 'GET', headers, body,
+          credentials: 'include', cache: 'no-store', signal: controller.signal,
+        })
+        const text = await response.text()
+        let result = null
+        try { result = text ? JSON.parse(text) : null } catch (_) { /* 代理错误有时返回 HTML，不能直接展示 HTML。 */ }
+        if (!response.ok) {
+          const serverError = result && result.error
+          const code = serverError && serverError.code
+          let message = ERROR_MESSAGES[code] || (serverError && serverError.message)
+          if (!message && response.status === 404 && path === '/auth/host-login') {
+            message = '宿主登录接口不存在。请更新内网 API，开启 AUTH_MODE=host 或 hybrid，并检查代理路径。'
+          }
+          if (!message) message = '请求失败（HTTP ' + response.status + '），请检查代理和服务状态。'
+          const error = new Error(message)
+          error.code = code
+          error.status = response.status
+          if (response.status === 401 && path !== '/auth/host-login' && this.isActive(generation)) {
+            this.authenticated = false
+            this.documents = []
+            this.currentUser = null
+            this.createDialogVisible = false
+            this.membersDialogVisible = false
+            this.loginError = ERROR_MESSAGES.AUTHENTICATION_REQUIRED
+          }
+          throw error
+        }
+        if (response.status !== 204 && (!result || typeof result !== 'object')) {
+          throw new Error('接口未返回正确的 JSON，请检查代理是否错误返回了宿主页面。')
+        }
+        return result
+      } catch (error) {
+        if (timedOut) {
+          throw new Error((settings.method && settings.method !== 'GET')
+            ? '请求超时，操作可能已经完成。请先刷新列表核实，不要重复提交。'
+            : '请求超时，请检查网络后重试。')
+        }
+        if (error.name === 'AbortError') throw error
+        if (error instanceof TypeError) throw new Error((settings.method && settings.method !== 'GET')
+          ? '连接中断，操作可能已经完成。请先刷新列表核实，再检查网络和宿主代理。'
+          : '无法连接协作服务，请检查网络和宿主代理。')
+        throw error
+      } finally {
+        window.clearTimeout(timer)
+        runtime.controllers.delete(controller)
+      }
+    },
+    errorText(error) { return error && error.message ? error.message : '操作未完成，请稍后重试。' },
+    showError(error) {
+      if (!this._officeRuntime.active || (error && error.name === 'AbortError')) return
+      if (this._officeRuntime.errorMessage) this._officeRuntime.errorMessage.close()
+      this._officeRuntime.errorMessage = this.$message({ type: 'error', message: this.errorText(error), duration: 6000, showClose: true })
+    },
+    async loadDocuments() {
+      if (!this.authenticated) return
+      const runtime = this._officeRuntime
+      const generation = runtime.generation
+      const sequence = ++runtime.listSequence
+      this.loading = true
+      this.listError = ''
+      try {
+        const body = await this.request('/documents?status=active')
+        if (!body || !Array.isArray(body.documents)) throw new Error('文档列表响应格式不正确。')
+        if (!this.isActive(generation) || sequence !== runtime.listSequence) return
+        this.documents = body.documents
+        if (this.memberDocument) {
+          const selected = this.documents.find(item => item.id === this.memberDocument.id)
+          if (selected) this.memberDocument = selected
+          else this.membersDialogVisible = false
+        }
+      } catch (error) {
+        if (this.isActive(generation) && sequence === runtime.listSequence && error.name !== 'AbortError') this.listError = this.errorText(error)
+      } finally {
+        if (this.isActive(generation) && sequence === runtime.listSequence) this.loading = false
+      }
+    },
+    switchView(view) {
+      if (!this.ready || (view !== 'owned' && view !== 'participating')) return
+      this.currentView = view
+      this.membersDialogVisible = false
+      this.cancelRename()
+      this.loadDocuments()
+    },
+    documentHref(document) {
+      if (!document || typeof document.collaborationKey !== 'string' || !document.collaborationKey) return ''
+      const prefix = document.type === 'spreadsheet' ? '/collaborative-sheet/'
+        : document.type === 'document' ? '/collaborative-document/' : ''
+      return prefix ? prefix + encodeURIComponent(document.collaborationKey) : ''
+    },
+    openDocument(document) {
+      if (!this.ready) return
+      const href = this.documentHref(document)
+      if (!href) { this.showError(new Error('文档地址不正确。')); return }
+      try {
+        // 手动点击或保存成功后一次性传入真实地址，兼容宿主接管 window.open。
+        // 不读写返回窗口的 document/location/opener，也不把 null 当作失败。
+        window.open(href, '_blank', [
+          'popup=yes',
+          'left=0',
+          'top=0',
+          `width=${window.screen.availWidth}`,
+          `height=${window.screen.availHeight}`,
+          'resizable=yes',
+          'scrollbars=yes',
+        ].join(','))
+      } catch (_) {
+        this.showError(new Error('无法打开文档窗口，请检查客户端的窗口设置，或稍后从列表中重试。'))
+      }
+    },
+    async openSavedDocument(document, generation) {
+      // 先解除 Loading，再尝试打开一次；被拦截时仍可从列表打开，不自动重复提交。
+      await this.$nextTick()
+      const runtime = this._officeRuntime
+      if (!this.isActive(generation) || this.operationBusy || runtime.pendingAutoOpen !== document) return
+      runtime.pendingAutoOpen = null
+      this.openDocument(document)
+    },
+    openCreate(type) {
+      if (!this.ready || this.operationBusy) return
+      this.newDocumentType = type
+      this.newDocumentTitle = type === 'spreadsheet' ? '未命名表格' : '未命名文档'
+      this.createDialogVisible = true
+    },
+    focusCreateInput() { if (this.$refs.createTitleInput) this.$refs.createTitleInput.focus() },
+    upsertDocument(document) {
+      const index = this.documents.findIndex(item => item.id === document.id)
+      if (index < 0) this.documents.unshift(document)
+      else this.$set(this.documents, index, document)
+    },
+    async createDocument() {
+      if (!this.ready || this.operationBusy) return
+      const title = this.newDocumentTitle.trim()
+      if (!title) { this.showError(new Error('请输入文档名称。')); return }
+      const generation = this._officeRuntime.generation
+      let savedDocument = null
+      this.creating = true
+      this._officeRuntime.pendingAutoOpen = null
+      try {
+        const body = await this.request('/documents', { method: 'POST', json: { title, type: this.newDocumentType } })
+        if (!this.isActive(generation)) return
+        if (!body || !body.document || !this.documentHref(body.document)) throw new Error('创建结果不正确，请刷新列表确认文档是否已创建。')
+        this.upsertDocument(body.document)
+        this.currentView = 'owned'
+        this.createDialogVisible = false
+        this._officeRuntime.pendingAutoOpen = body.document
+        savedDocument = body.document
+      } catch (error) {
+        if (this.isActive(generation)) this.showError(error)
+      } finally { if (this.isActive(generation)) this.creating = false }
+      if (savedDocument) await this.openSavedDocument(savedDocument, generation)
+    },
+    selectFile(type) {
+      if (!this.ready || this.operationBusy) return
+      const input = type === 'xlsx' ? this.$refs.xlsxInput : this.$refs.docxInput
+      if (input) input.click()
+    },
+    async importFile(event, type) {
+      const input = event.target
+      const file = input.files && input.files[0]
+      input.value = '' // 支持再次选择同一文件。
+      if (!file || !this.ready || this.operationBusy) return
+      if (!file.name.toLowerCase().endsWith('.' + type)) { this.showError(new Error('请选择 .' + type + ' 格式的文件。')); return }
+      if (!file.size || file.size > MAX_IMPORT_BYTES) {
+        this.showError(new Error('请选择非空且不超过 ' + (MAX_IMPORT_BYTES / 1024 / 1024) + ' MB 的文件。'))
+        return
+      }
+      const generation = this._officeRuntime.generation
+      let savedDocument = null
+      this.importingType = type
+      this._officeRuntime.pendingAutoOpen = null
+      this.importWarnings = []
+      try {
+        // 接口接收文件二进制，不是 FormData，也不能将文件 JSON.stringify。
+        const body = await this.request('/imports/' + type + '?fileName=' + encodeURIComponent(file.name), {
+          method: 'POST', body: file, contentType: IMPORT_CONTENT_TYPES[type], timeout: 180000,
+        })
+        if (!this.isActive(generation)) return
+        if (!body || !body.document || !this.documentHref(body.document)) throw new Error('导入结果不正确，请刷新列表确认文档是否已导入。')
+        this.upsertDocument(body.document)
+        this.currentView = 'owned'
+        this.importWarnings = body.import && Array.isArray(body.import.warnings) ? body.import.warnings : []
+        this._officeRuntime.pendingAutoOpen = body.document
+        savedDocument = body.document
+      } catch (error) {
+        if (this.isActive(generation)) this.showError(error)
+      } finally { if (this.isActive(generation)) this.importingType = '' }
+      if (savedDocument) await this.openSavedDocument(savedDocument, generation)
+    },
+    startRename(document) {
+      if (!this.ready || this.savingDocumentId || document.role === 'viewer') return
+      this.editingDocumentId = document.id
+      this.renameTitle = document.title
+      this.$nextTick(() => {
+        const input = this.$el.querySelector('.host-office-home__rename-input input')
+        if (input) { input.focus(); input.select() }
+      })
+    },
+    cancelRename() { if (!this.savingDocumentId) { this.editingDocumentId = ''; this.renameTitle = '' } },
+    async saveRename(document) {
+      if (!this.ready || this.savingDocumentId || document.role === 'viewer') return
+      const title = this.renameTitle.trim()
+      if (!title) { this.showError(new Error('请输入文档名称。')); return }
+      const generation = this._officeRuntime.generation
+      this.savingDocumentId = document.id
+      try {
+        const body = await this.request('/documents/' + encodeURIComponent(document.id), { method: 'PATCH', json: { title } })
+        if (!this.isActive(generation)) return
+        if (!body || !body.document) throw new Error('重命名响应不正确，请刷新列表确认。')
+        this.upsertDocument(body.document)
+        this.editingDocumentId = ''
+        this.renameTitle = ''
+      } catch (error) { if (this.isActive(generation)) this.showError(error) }
+      finally { if (this.isActive(generation)) this.savingDocumentId = '' }
+    },
+    roleLabel(role) { return { owner: '所有者', editor: '可编辑', viewer: '只读' }[role] || role },
+    roleTagType(role) { return { owner: 'success', editor: '', viewer: 'info' }[role] || '' },
+    formatDate(value) {
+      const date = new Date(value)
+      if (!Number.isFinite(date.getTime())) return '—'
+      const pad = number => String(number).padStart(2, '0')
+      return date.getFullYear() + '/' + pad(date.getMonth() + 1) + '/' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
+    },
+    openMembers(document) {
+      if (!this.ready || this.memberBusy) return
+      this.memberDocument = document
+      this.members = []
+      this.memberUserId = ''
+      this.newMemberRole = 'editor'
+      this.membersDialogVisible = true
+      this.loadMembers()
+    },
+    closeMembers() {
+      this._officeRuntime.memberSequence++
+      this.memberDocument = null
+      this.members = []
+    },
+    memberPath(userId) {
+      const base = '/documents/' + encodeURIComponent(this.memberDocument.id) + '/members'
+      return userId ? base + '/' + encodeURIComponent(userId) : base
+    },
+    async loadMembers() {
+      if (!this.ready || !this.memberDocument || !this.membersDialogVisible) return
+      const runtime = this._officeRuntime
+      const generation = runtime.generation
+      const sequence = ++runtime.memberSequence
+      this.membersLoading = true
+      try {
+        const body = await this.request(this.memberPath())
+        if (!this.isActive(generation) || sequence !== runtime.memberSequence) return
+        if (!body || !Array.isArray(body.members)) throw new Error('成员列表响应格式不正确。')
+        const order = { owner: 0, editor: 1, viewer: 2 }
+        this.members = body.members.slice().sort((a, b) => order[a.role] - order[b.role] || String(a.userName).localeCompare(String(b.userName), 'zh-CN'))
+      } catch (error) {
+        if (this.isActive(generation) && sequence === runtime.memberSequence) this.showError(error)
+      } finally {
+        if (this.isActive(generation) && sequence === runtime.memberSequence) this.membersLoading = false
+      }
+    },
+    async runMemberMutation(path, options, successMessage) {
+      const generation = this._officeRuntime.generation
+      try {
+        await this.request(path, options)
+        if (!this.isActive(generation)) return
+        this.$message.success(successMessage)
+      } catch (error) {
+        if (this.isActive(generation)) this.showError(error)
+      } finally {
+        if (this.isActive(generation)) {
+          // 503 可能是 SQL 已提交但协作通知失败；读取真实结果，不重放写请求。
+          await this.loadDocuments()
+          if (this.isActive(generation)) await this.loadMembers()
+          if (this.isActive(generation)) this.memberBusy = false
+        }
+      }
+    },
+    addMember() {
+      if (!this.canManageMembers || this.memberBusy || this.membersLoading) return
+      const userId = this.memberUserId.trim()
+      if (!USER_ID_PATTERN.test(userId)) { this.showError(new Error('请输入正确的成员工号（1～36 个合法字符）。')); return }
+      this.memberBusy = true
+      return this.runMemberMutation(this.memberPath(), { method: 'POST', json: { userId, role: this.newMemberRole } }, '成员添加操作已完成。')
+    },
+    changeMemberRole(member, role) {
+      if (!this.canManageMembers || this.memberBusy || member.role === 'owner' || role === member.role) return
+      if (role !== 'editor' && role !== 'viewer') return
+      this.memberBusy = true
+      return this.runMemberMutation(this.memberPath(member.userId), { method: 'PATCH', json: { role } }, '成员权限已更新。')
+    },
+    confirmMemberAction(member, transfer) {
+      if (!this.canManageMembers || this.memberBusy || member.role === 'owner') return
+      const documentId = this.memberDocument.id
+      // 与现有首页成员操作一致，使用原生确认；不会留下跨路由的全局弹窗。
+      const confirmed = window.confirm(transfer
+        ? '确定将“' + this.memberDocument.title + '”转让给“' + member.userName + '”吗？你将变为编辑者。'
+        : '确定移除成员“' + member.userName + '”吗？')
+      if (!confirmed) return
+      this.memberBusy = true
+      return this.runMemberMutation(transfer
+        ? '/documents/' + encodeURIComponent(documentId) + '/transfer-ownership' : this.memberPath(member.userId),
+      transfer ? { method: 'POST', json: { memberUserId: member.userId } } : { method: 'DELETE' },
+      transfer ? '所有权转让操作已完成。' : '成员已移除。')
+    },
+    removeMember(member) { return this.confirmMemberAction(member, false) },
+    transferOwnership(member) { return this.confirmMemberAction(member, true) },
+  },
+}
+</script>
+
+<!-- 所有选择器都限定在本页面下，不修改宿主的 body、全局 Element UI 主题或组件。 -->
+<style>
+.host-office-home {
+  display: flex;
+  min-width: 0;
+  min-height: 640px;
+  height: 100%;
+  color: #303133;
+  background: #f2f3f5;
+  font: 14px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+.host-office-home *, .host-office-home *::before, .host-office-home *::after { box-sizing: border-box; }
+.host-office-home__sidebar { width: 220px; flex: 0 0 220px; border-right: 1px solid #e4e7ed; background: #fff; }
+.host-office-home__sidebar-label { margin: 24px 20px 8px; color: #a8abb2; font-size: 12px; font-weight: 600; }
+.host-office-home__sidebar .el-menu { border-right: 0; }
+.host-office-home__sidebar .el-menu-item { display: flex; align-items: center; }
+.host-office-home__sidebar svg {
+  width: 18px; height: 18px; margin-right: 10px; fill: none; stroke: currentColor;
+  stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7;
+}
+.host-office-home__workspace { min-width: 0; flex: 1; padding: 24px; }
+.host-office-home__heading { display: flex; min-height: 68px; align-items: flex-end; justify-content: space-between; gap: 24px; }
+.host-office-home__heading h1 { margin: 0; color: #303133; font-size: 26px; font-weight: 650; line-height: 1.35; }
+.host-office-home__heading p { margin: 8px 0 0; color: #909399; font-size: 14px; }
+.host-office-home__actions { display: flex; flex: 0 0 auto; align-items: center; }
+.host-office-home__actions i { margin-right: 3px; }
+.host-office-home__file-input { display: none; }
+.host-office-home__panel { min-height: 420px; margin-top: 20px; overflow: hidden; border: 1px solid #e4e7ed; border-radius: 4px; background: #fff; }
+.host-office-home__summary { display: flex; min-height: 56px; align-items: center; justify-content: space-between; gap: 16px; padding: 0 16px; border-bottom: 1px solid #ebeef5; }
+.host-office-home__summary strong { font-size: 14px; }
+.host-office-home__summary span { margin-right: 16px; color: #909399; font-size: 12px; }
+.host-office-home__table .el-table__cell { padding: 12px 0; }
+.host-office-home__table th { color: #909399; font-size: 13px; }
+.host-office-home__table::before { background-color: #ebeef5; }
+.host-office-home__document { display: flex; min-width: 0; align-items: center; gap: 12px; }
+.host-office-home__document-icon { display: flex; width: 38px; height: 38px; flex: 0 0 auto; align-items: center; justify-content: center; border: 1px solid #b3d8ff; border-radius: 4px; color: #409eff; background: #ecf5ff; }
+.host-office-home__document-icon--spreadsheet { border-color: #c2e7b0; color: #67c23a; background: #f0f9eb; }
+.host-office-home__document-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.6; }
+.host-office-home__document-name { min-width: 0; }
+.host-office-home__document-title { display: block; overflow: hidden; color: #303133; font-size: 14px; font-weight: 600; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+.host-office-home__document-title:hover { color: #409eff; }
+.host-office-home__document-name small { display: block; margin-top: 3px; color: #a8abb2; font-size: 12px; }
+.host-office-home__time { color: #909399; font-size: 13px; white-space: nowrap; }
+.host-office-home__rename { display: flex; min-width: 0; flex: 1; align-items: center; }
+.host-office-home__rename .el-input { min-width: 100px; margin-right: 8px; }
+.host-office-home__rename .el-button + .el-button { margin-left: 6px; }
+.host-office-home .el-empty { min-height: 340px; }
+.host-office-home__notice { margin-top: 16px; }
+.host-office-home__notice > .el-button, .host-office-home__list-error > .el-button { margin-top: 10px; }
+.host-office-home__list-error { padding: 16px; }
+.host-office-home__unauthenticated { padding: 90px 20px; color: #909399; text-align: center; }
+.host-office-home__hint { margin: -4px 0 20px; color: #909399; font-size: 13px; }
+.host-office-home__dialog-actions { display: flex; justify-content: flex-end; }
+.host-office-home__member-title { margin: 0 0 20px; overflow-wrap: anywhere; color: #303133; font-size: 18px; }
+.host-office-home__member-invite .el-input { width: 175px; }
+.host-office-home__member-invite .el-select { width: 105px; }
+.host-office-home__member-invite .host-office-home__hint { margin: 0 0 16px; }
+.host-office-home__members-table .el-select { width: 100%; }
+.host-office-home__remove { color: #f56c6c; }
+.host-office-home .el-dialog__body { padding-top: 16px; }
+@media (max-width: 1200px) {
+  .host-office-home__heading { align-items: flex-start; flex-direction: column; gap: 16px; }
+  .host-office-home__actions { flex-wrap: wrap; gap: 8px; }
+  .host-office-home__actions .el-button + .el-button { margin-left: 0; }
+}
+@media (max-width: 800px) {
+  .host-office-home__sidebar { width: 160px; flex-basis: 160px; }
+  .host-office-home__workspace { padding: 20px 16px; }
+  .host-office-home .el-dialog { max-width: calc(100vw - 32px); }
+}
+</style>

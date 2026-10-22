@@ -268,7 +268,8 @@ export async function exportXlsxDocument(
   const params = new URLSearchParams()
   if (shareToken) params.set('shareToken', shareToken)
   if (exportTicket) params.set('exportTicket', exportTicket)
-  const query = params.size ? `?${params}` : ''
+  const queryString = params.toString()
+  const query = queryString ? `?${queryString}` : ''
   const response = await requestApi(
     `/api/v1/documents/${encodeURIComponent(collaborationKey)}/export/xlsx${query}`,
     { signal },
@@ -308,7 +309,8 @@ export async function exportDocxDocument(
   const params = new URLSearchParams()
   if (shareToken) params.set('shareToken', shareToken)
   if (exportTicket) params.set('exportTicket', exportTicket)
-  const query = params.size ? `?${params}` : ''
+  const queryString = params.toString()
+  const query = queryString ? `?${queryString}` : ''
   const response = await requestApi(
     `/api/v1/documents/${encodeURIComponent(collaborationKey)}/export/docx${query}`,
     { signal },

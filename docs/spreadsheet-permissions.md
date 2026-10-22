@@ -36,7 +36,7 @@ sheet.permissionRules（Yjs）
 ```
 
 权限规则属于文档协同状态，不新增 MySQL 业务表。它随现有 Yjs Update 和 Snapshot 持久化；成员工号、
-用户名和角色仍以 `users` 与 `document_members` 为准，Yjs 只保存主体类型和稳定 `userId`。权限事务使用独立 origin，
+用户名和角色仍以 `sys_user` 与 `document_members` 为准，Yjs 只保存主体类型和稳定 `userId`。权限事务使用独立 origin，
 不进入普通内容的 `Y.UndoManager`，避免 Ctrl/Command+Z 撤销权限配置。
 
 Univer 编辑已有规则的成员名单时可能替换 `permissionId`，但原生规则 `id` 保持不变。适配器将旧

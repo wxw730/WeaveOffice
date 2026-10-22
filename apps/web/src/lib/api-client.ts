@@ -13,6 +13,14 @@ export interface ErrorPresentation {
 }
 
 const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
+  HOST_USER_UNAVAILABLE: {
+    title: '宿主登录失败',
+    message: '该工号不存在或账号已停用，请确认 sys_user 中的 user_name 和 status。',
+  },
+  HOST_SESSION_SWITCH_REFRESH_FAILED: {
+    title: '账号切换未完成',
+    message: '旧会话已撤销，但协作连接更新失败。请重新点击宿主登录；若仍失败请联系管理员。',
+  },
   DOCUMENT_LISTS_TOO_LARGE: {
     title: '文档列表规则过多',
     message: '文档的编号或项目符号规则超过当前限制，已停止本次操作以避免丢失格式。请精简原文件后重新导入，或联系管理员。',

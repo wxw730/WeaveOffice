@@ -1,4 +1,4 @@
-import type { AuthenticationService } from '@weaveoffice/auth'
+import { startSessionCleanup, type AuthenticationService, type AuthenticationMode, type HostLoginService } from '@weaveoffice/auth'
 import type { DocumentService } from '@weaveoffice/documents'
 import type { DocumentExporter } from '@weaveoffice/document-export'
 import type { DocumentImporter } from '@weaveoffice/document-import'
@@ -69,6 +69,9 @@ const apiStatusResponseSchema = {
 } as const
 
 export interface CreateApiServerOptions {
+  authenticationMode?: AuthenticationMode
+  hostLogin?: HostLoginService
+  sessionCleanup?: { intervalMs: number; runBatch(): Promise<number> }
   conversion?: OfficeConversionClient
   maximumImportBytes?: number
   maximumConversionRequests?: number
@@ -101,6 +104,11 @@ export function createApiServer(
   const database = options.database
   const objectStorage = options.objectStorage
   const server = createExpressApiServer(options.logger ?? false)
+  const authenticationMode = options.authenticationMode ?? 'local'
+  if (!['local', 'host', 'hybrid'].includes(authenticationMode)) throw new TypeError('Invalid authenticationMode.')
+  if (authenticationMode !== 'local' && (!options.authentication || !options.hostLogin)) {
+    throw new TypeError('Host authentication requires authentication and hostLogin services.')
+  }
   const maxRequests = options.maximumConversionRequests ?? 2
   if (!Number.isSafeInteger(maxRequests) || maxRequests < 1 || maxRequests > 100) throw new TypeError('maximumConversionRequests must be between 1 and 100.')
   let conversionRequests = 0
@@ -109,6 +117,15 @@ export function createApiServer(
     conversionRequests++
     return () => { conversionRequests-- }
   } : undefined
+
+  if (options.sessionCleanup) {
+    const cleanup = startSessionCleanup({
+      ...options.sessionCleanup,
+      onError(error) { server.log.error(error, 'Expired session cleanup failed; next interval will retry.') },
+    })
+    // Stop and drain the task BEFORE closing its database dependency.
+    server.addHook('onClose', () => cleanup.stop())
+  }
 
   if (database) {
     server.addHook('onClose', async () => {
@@ -171,6 +188,8 @@ export function createApiServer(
 
   if (options.authentication) {
     registerAuthRoutes(server, {
+      authenticationMode,
+      hostLogin: options.hostLogin,
       authentication: options.authentication,
       secureCookies: options.secureCookies ?? false,
       accessRefresher: options.accessRefresher,

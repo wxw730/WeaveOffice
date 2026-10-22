@@ -1,6 +1,6 @@
 # WeaveOffice 数据库结构与迁移
 
-最后更新：2026-10-10
+最后更新：2026-10-20
 
 ## 当前边界
 
@@ -16,7 +16,7 @@ SQL 和 InnoDB 事务；项目内轻量迁移器负责按版本执行 SQL 文件
 | 表 | 用途 |
 | --- | --- |
 | `database_migrations` | 已执行迁移版本、SHA-256 校验值和执行时间 |
-| `users` | 唯一工号 `user_id`、用户名 `user_name` 和密码哈希；不保存邮箱 |
+| `sys_user` | 唯一用户 ID `user_name`、姓名 `real_name`、状态 `status`（1 正常）和普通登录密码哈希；不保存邮箱 |
 | `sessions` | 登录会话的令牌摘要、到期时间和最后访问时间；不保存原始令牌 |
 | `documents` | 文档元数据、公开协作键、文档内序号、协作代际、类型、所有者、回收站状态和模型版本 |
 | `document_members` | 文档成员及 `owner`、`editor`、`viewer` 角色 |
@@ -29,7 +29,7 @@ SQL 和 InnoDB 事务；项目内轻量迁移器负责按版本执行 SQL 文件
 `spreadsheet` 和 `document`（Word/DOCX）共用 `documents`，但使用独立的编辑器适配器。Yjs
 增量使用 `LONGBLOB`，完整自动快照二进制和状态向量均不进入 MySQL。需要状态向量时从恢复后的
 `Y.Doc` 即时计算。文档、会话、文件等技术主键由 Node.js 应用层生成 UUID，以 `CHAR(36)` 和
-`ascii_bin` 保存。用户表直接以工号 `user_id` 作为稳定主键，最长 36 个 ASCII 字符；
+`ascii_bin` 保存。用户表直接以 `user_name` 作为稳定用户 ID 主键，最长 36 个 ASCII 字符；
 所有用户关联字段均保存该工号。当前最终结构不使用 MySQL 外键，关联校验和清理由应用事务负责。
 业务文本统一使用 `utf8mb4_0900_ai_ci`。
 
@@ -100,8 +100,15 @@ SQL 审查。
 `revision_no`；`documents.collaboration_sequence` 作为文档级修订号分配器保持不变。
 
 `0008_remove_foreign_keys.sql` 移除全部 13 个外键，保留主键、唯一约束、索引和字段；历史 0001～0007
-保持原校验值。全新空库可以直接执行 `deploy/kubernetes/mysql/weaveoffice-schema-v0008.sql`，
-避免经过带外键的中间建表结构。旧 v0007 完整 SQL 仅保留历史参考，不再作为当前部署入口。
+保持原校验值。全新空库可以直接执行 `deploy/kubernetes/mysql/weaveoffice-schema-v0010.sql`，
+避免经过带外键的中间建表结构。旧 v0007/v0008/v0009 完整 SQL 保留历史参考。
+
+`0009_host_user_fields.sql` 将原用户姓名列改为 `real_name`、原用户 ID 列改为 `user_name`，新增
+默认值为 1 的 `status`。已有用户 ID、姓名及文档关联保留，不清库；其余表关联字段名称不变。
+API/前端仍使用 `userId`（ID）、`userName`（姓名）。宿主登录模式及边界见[宿主登录](host-login.md)。
+
+`0010_rename_sys_user.sql` 将 `users` 重命名为 `sys_user`，保留全部数据和关联值；当前代码统一
+使用 `sys_user`，不兼容未执行该迁移的旧表名。若已有同名表，迁移失败而不是覆盖。
 
 `0004`/`0005` 是受控的数据迁移：先暂存对象元数据列，逐份上传旧 `snapshot`、核对大小与
 SHA-256，再删除 MySQL 二进制列。该首次迁移必须在 API 和协作服务停止写入后执行；失败时可直接

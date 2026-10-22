@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url'
 
-import { createMySqlAuthenticationService } from '@weaveoffice/auth'
+import { createMySqlAuthenticationService, createMySqlHostLoginService, deleteExpiredSessions } from '@weaveoffice/auth'
 import {
   createMySqlDatabase,
   readDatabaseConfig,
@@ -58,6 +58,12 @@ async function startFromCommandLine(): Promise<void> {
     token: config.collaborationInternalToken,
   })
   const server = createApiServer({
+    authenticationMode: config.authenticationMode,
+    hostLogin: config.authenticationMode === 'local' ? undefined : createMySqlHostLoginService(database, { sessionTtlMs: config.hostSessionTtlMs }),
+    sessionCleanup: config.authenticationMode === 'local' ? undefined : {
+      intervalMs: config.sessionCleanupIntervalMs,
+      runBatch: () => deleteExpiredSessions(database, config.sessionCleanupBatchSize),
+    },
     accessRefresher: createCollaborationAccessRefresher({
       baseUrl: config.collaborationInternalUrl,
       token: config.collaborationInternalToken,

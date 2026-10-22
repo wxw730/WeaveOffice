@@ -36,7 +36,7 @@ async function verify(): Promise<void> {
     const userId = randomUUID()
     const documentId = randomUUID()
     await connection.execute(
-      `insert into users (user_id, user_name, password_hash)
+      `insert into sys_user (user_name, real_name, password_hash)
        values (?, ?, ?)`,
       [
         userId,
