@@ -1,0 +1,154 @@
+<!--
+  宿主文档根页面：Vue 2.6.14 + Element UI 2.15。
+  1. 本文件保存为 HostOfficeRoot.vue；HostOfficeHome.txt 保存为 HostOfficeHome.vue。
+     默认两者放在同一目录，也可自行修改下面的 import 路径。
+  2. 接入旧列表：取消 HostLegacyList 的 import 注释，替换成你的真实路径，
+     然后删除 const HostLegacyList = null；未配置时只展示明确提示，不模拟旧列表。
+  3. 宿主需已全局注册 Element UI 并加载 CSS；这里不重复安装 Vue/Element UI。
+  4. 父容器需要有明确高度。宿主有顶栏时，可传入：
+     <host-office-root height="calc(100vh - 120px)" />
+     120px 只是示例，替换为宿主顶栏、导航和外层间距的实际合计高度。
+  5. 使用 v-if 切换真实 Vue 组件，不使用 iframe、跳转或 keep-alive。
+     切走会销毁子页面，回切重新加载，筛选/分页等临时状态不会缓存。
+     HostOfficeHome 会在销毁时取消请求；有效 Cookie/Session 仍然保留。
+  6. 新建、导入、重命名或成员权限提交期间阻止切走协作 Tab。
+     旧列表自己的定时器/监听器仍需在其 beforeDestroy 中正常清理。
+  7. 旧列表如依赖 props，请配置下面的 legacyListProps；如果只在
+     beforeRouteEnter 中初始化，请改为 mounted/created 或提供可复用列表组件，
+     因为这里不是第二个 router-view，不会替旧页面触发路由进入钩子。
+  8. 这是宿主集成文件，不接入本项目 Vue 3 路由，不修改四个服务或认证接口。
+-->
+<template>
+  <div class="host-office-root" :style="{ height: height }">
+    <el-tabs v-model="activeTab" class="host-office-root__tabs" :before-leave="beforeTabLeave">
+      <el-tab-pane label="协作文档" name="office" lazy>
+        <div class="host-office-root__office-pane">
+          <host-office-home v-if="activeTab === 'office'" ref="officeHome" />
+        </div>
+      </el-tab-pane>
+
+      <el-tab-pane label="原文档列表" name="legacy" lazy>
+        <div v-if="activeTab === 'legacy'" class="host-office-root__legacy-pane">
+          <component v-if="legacyListComponent" :is="legacyListComponent"
+            ref="legacyList" v-bind="legacyListProps" />
+          <div v-else class="host-office-root__placeholder">
+            <el-empty description="请先配置宿主旧列表组件">
+              <p>在 HostOfficeRoot.vue 中导入旧列表，并删除空组件占位配置。</p>
+            </el-empty>
+          </div>
+        </div>
+      </el-tab-pane>
+    </el-tabs>
+  </div>
+</template>
+
+<script>
+import HostOfficeHome from './HostOfficeHome.vue'
+
+// TODO：配置宿主旧列表的真实路径，取消下一行注释，并删除 const HostLegacyList = null。
+// import HostLegacyList from '@/views/your-old-document-list/index.vue'
+const HostLegacyList = null
+
+export default {
+  name: 'HostOfficeRoot',
+  components: { HostOfficeHome },
+  props: {
+    // 默认填满已设置高度的父容器，也支持传入 calc(100vh - 宿主顶部高度)。
+    height: { type: String, default: '100%' },
+  },
+  data() {
+    return {
+      activeTab: 'office',
+      // TODO：如旧列表声明了 props，在此填写；不要将登录凭证作为组件参数传递。
+      legacyListProps: {},
+    }
+  },
+  computed: {
+    legacyListComponent() { return HostLegacyList },
+  },
+  methods: {
+    beforeTabLeave(nextName, currentName) {
+      if (nextName === currentName || currentName !== 'office') return true
+      const office = this.$refs.officeHome
+      if (office && (office.operationBusy || office.savingDocumentId || office.memberBusy)) {
+        this.$message.warning('协作文档正在提交操作，请完成后再切换列表。')
+        return false
+      }
+      return true
+    },
+  },
+}
+</script>
+
+<!-- 只调整此根页面及其内部列表，不修改 body 或宿主其他页面的 Element UI 样式。 -->
+<style>
+.host-office-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: #303133;
+  background: #f2f3f5;
+}
+.host-office-root > .host-office-root__tabs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.host-office-root > .host-office-root__tabs > .el-tabs__header {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0 24px;
+  background: #fff;
+}
+.host-office-root > .host-office-root__tabs > .el-tabs__header .el-tabs__item {
+  height: 48px;
+  line-height: 48px;
+  font-size: 15px;
+}
+.host-office-root > .host-office-root__tabs > .el-tabs__content {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.host-office-root > .host-office-root__tabs > .el-tabs__content > .el-tab-pane,
+.host-office-root__office-pane {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.host-office-root__legacy-pane {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.host-office-root__placeholder {
+  padding: 40px 20px;
+  text-align: center;
+}
+.host-office-root__placeholder p { color: #909399; font-size: 13px; }
+.host-office-root .host-office-home { min-height: 0; overflow: hidden; }
+.host-office-root .host-office-home__sidebar { min-height: 0; overflow: auto; }
+.host-office-root .host-office-home__workspace {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.host-office-root .host-office-home__heading,
+.host-office-root .host-office-home__notice { flex-shrink: 0; }
+.host-office-root .host-office-home__panel {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+</style>

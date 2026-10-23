@@ -50,6 +50,7 @@
     "verify:host-login": "node --env-file=.env --import tsx apps/api/test/verify-host-login.ts",
     "verify:browser:host-login": "playwright test --config playwright.host-login.config.ts",
     "verify:host-home": "node --env-file=.env --import tsx scripts/verify-host-office-home.mjs",
+    "verify:host-root": "node scripts/verify-host-office-root.mjs",
     "verify:access-refresh": "node --import tsx apps/collaboration/test/verify-access-refresh.ts && node --import tsx apps/web/test/verify-collaboration-access-change.ts",
     "verify:browser:access": "playwright test --config playwright.access.config.ts",
     "verify:database": "node --env-file=.env --import tsx apps/api/test/verify-database.ts",

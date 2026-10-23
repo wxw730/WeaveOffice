@@ -3,7 +3,7 @@
 // HOST_OFFICE_TEST_RUNTIME_DIR (vue.js, element.js, element.css, element-icons.woff).
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile, mkdir, writeFile } from 'node:fs/promises'
+import { readFile, mkdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { Script } from 'node:vm'
@@ -18,6 +18,7 @@ import { createSpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
 import { createDocxImporter } from '@weaveoffice/document-import'
 import { createApiServer } from '../apps/api/src/routes/index.js'
 import { cleanupDatabaseTestUsers } from './test-database-fixtures.js'
+import { loadHostVue2Runtime } from './lib/host-vue2-runtime.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const source = await readFile(path.join(root, 'HostOfficeHome.txt'), 'utf8')
@@ -31,29 +32,7 @@ assert.doesNotMatch(source, /host-office-home__pending|pendingDocument|已保存
 assert.doesNotMatch(descriptor.script.content, /prepareWindow|finishWindow|closeWaitingWindow|handle\.(?:document|location|opener)|windows: new Set/u)
 new Script(descriptor.script.content.replace('export default', 'globalThis.component ='))
 
-const assets = {
-  'vue.js': 'vue@2.6.14/dist/vue.js',
-  'element.js': 'element-ui@2.15.14/lib/index.js',
-  'element.css': 'element-ui@2.15.14/lib/theme-chalk/index.css',
-  'element-icons.woff': 'element-ui@2.15.14/lib/theme-chalk/fonts/element-icons.woff',
-}
-const runtime = Object.fromEntries(await Promise.all(Object.entries(assets).map(async ([name, asset]) => {
-  if (process.env.HOST_OFFICE_TEST_RUNTIME_DIR) return [name, await readFile(path.join(process.env.HOST_OFFICE_TEST_RUNTIME_DIR, name))]
-  const cache = path.join(root, 'test-results/host-office-home/runtime-vue2.6.14-element2.15.14', name)
-  try { return [name, await readFile(cache)] } catch (error) { if (error.code !== 'ENOENT') throw error }
-  let lastError
-  for (const base of ['https://cdn.jsdelivr.net/npm/', 'https://unpkg.com/']) {
-    try {
-      const response = await fetch(base + asset, { signal: AbortSignal.timeout(30000) })
-      if (!response.ok) throw new Error(`Test runtime download failed: HTTP ${response.status}`)
-      const bytes = Buffer.from(await response.arrayBuffer())
-      await mkdir(path.dirname(cache), { recursive: true })
-      await writeFile(cache, bytes)
-      return [name, bytes]
-    } catch (error) { lastError = error }
-  }
-  throw lastError
-})))
+const runtime = await loadHostVue2Runtime(root)
 
 const config = readDatabaseConfig()
 assert.ok(['127.0.0.1', 'localhost', '::1'].includes(config.host), 'Test only against the local development database')

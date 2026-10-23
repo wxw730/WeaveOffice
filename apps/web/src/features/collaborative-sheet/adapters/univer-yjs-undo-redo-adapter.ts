@@ -15,7 +15,7 @@ export interface UniverYjsUndoRedoAdapterOptions {
   workbookId: string
 }
 
-/** Routes Univer undo/redo commands to the current client's Yjs history. */
+/** Uses native history for uncommitted cell text and Yjs for shared edits. */
 export class UniverYjsUndoRedoAdapter {
   private readonly undoRedoService: IUndoRedoService
   private readonly beforeUndoListener: IDisposable
@@ -24,11 +24,10 @@ export class UniverYjsUndoRedoAdapter {
   private disposed = false
 
   constructor(options: UniverYjsUndoRedoAdapterOptions) {
-    const worksheet = options.univerAPI
-      .getWorkbook(options.workbookId)
-      ?.getSheets()[0]
+    const workbook = options.univerAPI.getWorkbook(options.workbookId)
+    const worksheet = workbook?.getSheets()[0]
 
-    if (!worksheet) {
+    if (!workbook || !worksheet) {
       throw new Error('Cannot initialize collaborative undo without a sheet.')
     }
 
@@ -37,7 +36,9 @@ export class UniverYjsUndoRedoAdapter {
       options.univerAPI.Event.BeforeUndo,
       (event) => {
         if (options.canUndoRedo?.() === false) { event.cancel = true; return }
-        if (options.shouldUseNativeUndoRedo?.()) {
+        // Cell/formula-bar drafts live in Univer's internal document, not Yjs.
+        // Let native undo select that editor's history until the cell commits.
+        if (workbook.isCellEditing() || options.shouldUseNativeUndoRedo?.()) {
           return
         }
 
@@ -51,7 +52,7 @@ export class UniverYjsUndoRedoAdapter {
       options.univerAPI.Event.BeforeRedo,
       (event) => {
         if (options.canUndoRedo?.() === false) { event.cancel = true; return }
-        if (options.shouldUseNativeUndoRedo?.()) {
+        if (workbook.isCellEditing() || options.shouldUseNativeUndoRedo?.()) {
           return
         }
 
