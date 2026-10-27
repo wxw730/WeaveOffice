@@ -10,6 +10,7 @@ import type { CollaborativeUndoManager } from '../collaboration'
 export interface UniverYjsUndoRedoAdapterOptions {
   collaborativeUndoManager: CollaborativeUndoManager
   canUndoRedo?: () => boolean
+  canApplySharedHistory?: () => boolean
   shouldUseNativeUndoRedo?: () => boolean
   univerAPI: FUniver
   workbookId: string
@@ -38,9 +39,9 @@ export class UniverYjsUndoRedoAdapter {
         if (options.canUndoRedo?.() === false) { event.cancel = true; return }
         // Cell/formula-bar drafts live in Univer's internal document, not Yjs.
         // Let native undo select that editor's history until the cell commits.
-        if (workbook.isCellEditing() || options.shouldUseNativeUndoRedo?.()) {
-          return
-        }
+        if (workbook.isCellEditing()) return
+        if (options.canApplySharedHistory?.() === false) { event.cancel = true; return }
+        if (options.shouldUseNativeUndoRedo?.()) return
 
         event.cancel = true
         if (options.collaborativeUndoManager.undo()) {
@@ -52,9 +53,9 @@ export class UniverYjsUndoRedoAdapter {
       options.univerAPI.Event.BeforeRedo,
       (event) => {
         if (options.canUndoRedo?.() === false) { event.cancel = true; return }
-        if (workbook.isCellEditing() || options.shouldUseNativeUndoRedo?.()) {
-          return
-        }
+        if (workbook.isCellEditing()) return
+        if (options.canApplySharedHistory?.() === false) { event.cancel = true; return }
+        if (options.shouldUseNativeUndoRedo?.()) return
 
         event.cancel = true
         if (options.collaborativeUndoManager.redo()) {

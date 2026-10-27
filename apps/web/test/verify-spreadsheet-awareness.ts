@@ -11,11 +11,14 @@ import type {
 } from '../src/features/collaborative-sheet/collaboration/collaboration-awareness.js'
 
 const selections = new Subject<ISelectionWithStyle[] | null>()
+const hoveredCells = new Subject<null>()
+const container = Object.assign(new EventTarget(), { ownerDocument: { defaultView: null } })
 let activeWorkbookId = 'workbook'
 let activeSheetId = 'sheet-1'
 let unsubscribed = false
 let highlightsDisposed = 0
 let activeSheetEvent: (() => void) | undefined
+let lifecycleEvent: (() => void) | undefined
 let awarenessEvent: (() => void) | undefined
 let listenersDisposed = 0
 const published: { sheetId: string; ranges: CollaborationSelection[] }[] = []
@@ -43,11 +46,18 @@ const worksheet = {
 const workbook = { getId: () => activeWorkbookId, getActiveSheet: () => worksheet }
 const adapter = createUniverAwarenessAdapter({
   workbookId: 'workbook', selectionsService: { selectionChanged$: selections },
+  container: container as unknown as HTMLElement,
+  markSelectionService: { getShapeMap: () => new Map() },
+  hoverManager: { currentPosition$: hoveredCells },
   univerAPI: {
-    Event: { ActiveSheetChanged: 'ActiveSheetChanged' },
+    Event: { ActiveSheetChanged: 'ActiveSheetChanged', LifeCycleChanged: 'LifeCycleChanged' },
     addEvent(event: string, callback: (event: { workbook: typeof workbook; activeSheet: typeof worksheet }) => void) {
-      assert.equal(event, 'ActiveSheetChanged', 'Do not depend on the broken UI Facade selection event.')
-      activeSheetEvent = () => callback({ workbook, activeSheet: worksheet })
+      if (event === 'ActiveSheetChanged') {
+        activeSheetEvent = () => callback({ workbook, activeSheet: worksheet })
+      } else {
+        assert.equal(event, 'LifeCycleChanged', 'Do not depend on the broken UI Facade selection event.')
+        lifecycleEvent = () => callback({ workbook, activeSheet: worksheet })
+      }
       return { dispose() { listenersDisposed++ } }
     },
     getWorkbook: () => workbook,
@@ -84,14 +94,18 @@ assert.equal(highlightsDisposed, 1)
 activeSheetId = 'sheet-1'
 awarenessEvent!()
 assert.equal(highlights.length, 2)
+// A queued native control refresh must not recreate labels after teardown.
+lifecycleEvent!()
 adapter.dispose()
 adapter.dispose()
+await Promise.resolve()
 assert.equal(highlightsDisposed, 2)
-assert.equal(listenersDisposed, 1)
+assert.equal(listenersDisposed, 2)
 assert.equal(unsubscribed, true)
 const disposedCount = published.length
 selections.next([{ range, primary: null, style: null }])
 assert.equal(published.length, disposedCount, 'No selection broadcasts after teardown.')
 assert.equal(selections.observed, false, 'Native model subscription is released.')
+assert.equal(hoveredCells.observed, false, 'Native cell hover subscription is released.')
 selections.complete()
 console.log('Spreadsheet native selection publication, peer highlighting and teardown verification passed.')

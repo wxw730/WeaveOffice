@@ -42,6 +42,13 @@ export interface CollaborationSelection {
   endColumn: number
 }
 
+/** Ephemeral UI-only editing claim. Never stored in the workbook/Y.Doc. */
+export interface CollaborationEditingCell {
+  claimId: string
+  sheetId: string
+  range: CollaborationSelection
+}
+
 export interface CollaborationPresence {
   clientId: number
   connectionCount: number
@@ -50,6 +57,7 @@ export interface CollaborationPresence {
   selectedSheetId: string | null
   selections: CollaborationSelection[]
   documentSelections?: CollaborationDocumentSelection[]
+  editingCell?: CollaborationEditingCell | null
 }
 
 /** Encoded Yjs relative positions, carried only by the Awareness protocol. */
@@ -75,6 +83,8 @@ export interface CollaborationAwarenessSnapshot {
   connections: CollaborationPresence[]
   connectionStatus: CollaborationConnectionStatus
   users: CollaborationPresence[]
+  /** A reconnect must receive the initial peer state before reclaiming a cell. */
+  synced?: boolean
 }
 
 export type CollaborationAwarenessListener = (
@@ -141,6 +151,14 @@ function parseSelection(value: unknown): CollaborationSelection | null {
   return { startRow, startColumn, endRow, endColumn }
 }
 
+function parseEditingCell(value: unknown): CollaborationEditingCell | null {
+  if (!isRecord(value) || typeof value.claimId !== 'string' ||
+    !/^[a-zA-Z0-9-]{1,64}$/u.test(value.claimId) || typeof value.sheetId !== 'string' ||
+    value.sheetId.length === 0 || value.sheetId.length > 128) return null
+  const range = parseSelection(value.range)
+  return range ? { claimId: value.claimId, sheetId: value.sheetId, range } : null
+}
+
 function parsePresence(
   clientId: number,
   localClientId: number,
@@ -176,6 +194,7 @@ function parsePresence(
     user,
     selectedSheetId,
     selections,
+    editingCell: parseEditingCell(value.editingCell),
     documentSelections: Array.isArray(value.documentSelections)
       ? value.documentSelections.slice(0, MAX_SELECTIONS).map(parseDocumentSelection)
         .filter((selection): selection is CollaborationDocumentSelection => selection !== null)
@@ -263,6 +282,9 @@ export class CollaborationAwareness {
   private connectionStatus: CollaborationConnectionStatus
   private hasConnected = false
   private destroyed = false
+  private readonly handleProviderSync = (): void => {
+    if (!this.destroyed) this.notifyListeners()
+  }
 
   private readonly handleAwarenessChange = (): void => {
     if (!this.destroyed) {
@@ -297,6 +319,9 @@ export class CollaborationAwareness {
       this.connectionStatus = 'disconnected'
     }
 
+    if (event.status !== 'connected' && this.awareness.getLocalState()?.editingCell) {
+      this.awareness.setLocalStateField('editingCell', null)
+    }
     this.notifyListeners()
   }
 
@@ -315,6 +340,7 @@ export class CollaborationAwareness {
 
     this.awareness.on('change', this.handleAwarenessChange)
     this.provider.on('status', this.handleProviderStatus)
+    this.provider.on('sync', this.handleProviderSync)
     this.setLocalState({
       user: this.localUser,
       selectedSheetId: null,
@@ -348,6 +374,7 @@ export class CollaborationAwareness {
       connections,
       connectionStatus: this.connectionStatus,
       users,
+      synced: this.provider.synced,
     }
   }
 
@@ -373,6 +400,7 @@ export class CollaborationAwareness {
     }
 
     this.setLocalState({
+      ...this.awareness.getLocalState(),
       user: this.localUser,
       selectedSheetId,
       selections: cloneSelections(selections),
@@ -384,6 +412,14 @@ export class CollaborationAwareness {
     this.awareness.setLocalStateField('documentSelections', selections.slice(0, MAX_SELECTIONS))
   }
 
+  updateEditingCell(editingCell: CollaborationEditingCell | null): void {
+    if (this.destroyed) return
+    this.awareness.setLocalStateField('editingCell', editingCell ? {
+      claimId: editingCell.claimId, sheetId: editingCell.sheetId,
+      range: { ...editingCell.range },
+    } : null)
+  }
+
   destroy(): void {
     if (this.destroyed) {
       return
@@ -392,6 +428,7 @@ export class CollaborationAwareness {
     this.destroyed = true
     this.awareness.off('change', this.handleAwarenessChange)
     this.provider.off('status', this.handleProviderStatus)
+    this.provider.off('sync', this.handleProviderSync)
     this.awareness.setLocalState(null)
     this.listeners.clear()
   }

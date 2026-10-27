@@ -58,7 +58,7 @@
 
 | 事件组 | 用途 | 协同策略 | 当前状态 |
 |---|---|---|---|
-| `BeforeCommandExecute` | 识别命令来源、公式计算结果和未来权限拦截 | 不直接写 Yjs | 已用于过滤公式派生结果 |
+| `BeforeCommandExecute` | 识别命令来源、公式派生结果及单元格软锁预检 | 不直接写 Yjs，不替代服务端鉴权 | 已用于来源过滤及前端占用拦截 |
 | `CommandExecuted` | 捕获底层 mutation | 按 mutation 路由到对应适配器 | 已支持部分持久化操作 |
 | `SheetValueChanged` | 值、公式、清空、粘贴及大部分单元格样式最终结果 | 写入稀疏 `cells`；数字格式由专用 mutation 补充捕获 | 已支持 |
 | `SheetBeforeRangeSort`、`SheetRangeSorted` | 排序生命周期通知 | UI/业务监听；协同源使用底层 `ReorderRangeMutation` | 已支持 |
@@ -72,9 +72,9 @@
 | `SheetTabColorChanged/SheetHideChanged` | 工作表颜色与显隐通知 | 捕获底层 mutation，写入 `sheet.config` | 已支持 |
 | `GridlineChanged` | 网格线配置通知 | 共享/本地边界另行确认 | 未支持 |
 | `BeforeSheet*`、`BeforeGridline*` | 可取消的前置钩子 | 未来本地体验和权限提示 | 未支持服务端权限 |
-| `BeforeUndo/Undo/BeforeRedo/Redo` | 本地撤销生命周期 | 协作表格页面统一拦截，只允许当前客户端的 `Y.UndoManager` 执行；无本地历史时不操作 | 已支持 |
+| `BeforeUndo/Undo/BeforeRedo/Redo` | 本地撤销生命周期 | 未提交草稿走原生历史；已提交内容走当前客户端 Yjs 历史；远端存在编辑占用时保守等待；个人筛选仍保留原生历史路由 | 已支持 |
 | `WorkbookCreated/Disposed`、`LifeCycleChanged` | 实例生命周期 | 由独立生命周期服务统一初始化、取消和逆序释放，不作为文档内容 | 已支持 |
-| `SheetEditStarted/Changing/Ended` | 编辑器临时状态 | 未来 Awareness 的 `editingCell` | 未支持 |
+| `BeforeSheetEditStart/End`、`SheetEditStarted/Ended` | 编辑占用及本地软锁 | Awareness 的 `editingCell`；不共享逐字符草稿 | 已支持前端软锁，非服务端强锁 |
 | Clipboard 事件 | 剪贴板交互 | 不同步剪贴板，只同步粘贴后的单元格 | 已按最终单元格处理 |
 | Cell/Header/Drag/Drop 事件 | 指针和拖放交互 | 保持本地；业务上传另行处理 | 保持本地 |
 | Scroll/Zoom 事件 | 视口状态 | 保持本地 | 保持本地 |
@@ -120,7 +120,7 @@
 | 在线用户 | y-websocket Awareness | 每个窗口保留独立 Awareness 连接，展示人数按登录用户 `userId` 去重 | 已支持 |
 | 当前工作表 | `ActiveSheetChanged` | Awareness | 已支持 |
 | 选区 | `SelectionChanged` | Awareness；渲染时按当前工作表边界裁剪过期范围 | 已支持 |
-| 正在编辑的单元格 | edit lifecycle events | Awareness | 未支持 |
+| 正在编辑的单元格 | edit lifecycle events / command / clipboard hooks | Awareness 临时占用；正常在线入口阻挡重叠写入，结构和整格历史保守等待；断线不保证互斥 | 已支持前端软锁，详见[实现边界](./spreadsheet-cell-edit-soft-lock.md) |
 | 剪贴板内容 | clipboard events | 保持本地 | 符合设计 |
 | 滚动位置和缩放比例 | scroll/zoom events | 保持本地 | 符合设计 |
 | Hover、pointer、菜单、侧边栏 | UI events/operations | 保持本地 | 符合设计 |
@@ -144,7 +144,8 @@
 | `UniverYjsMergeAdapter` | 合并和取消合并 |
 | `UniverYjsWorksheetAdapter` | 工作表新增、删除、重命名、顺序、显隐与标签颜色 |
 | `UniverYjsUndoRedoAdapter` | 将协同操作的撤销重做路由到当前客户端的 Yjs 历史；个人筛选模式保留 Univer 本地撤销重做，并隔离两种历史栈 |
-| `UniverAwarenessAdapter` | 当前工作表、选区和远端选区显示；结构变化后裁剪越界的过期远端选区 |
+| `UniverAwarenessAdapter` | 当前工作表、选区和远端选区显示；右下角同色用户名短暂显示并渐隐，重绘不重启；悬停选区可恢复并保持，移开渐隐；随原生绘制组重建/清理；结构变化后裁剪越界的过期远端选区 |
+| `UniverCellEditLockAdapter` | Awareness 临时单元格/合并范围占用；正常编辑及批量入口预检，同时抢占取消、退出释放与重连检查；不是服务端权限或强锁 |
 | `WebsocketCollaborationSession` | 自动重连、可控断开与重连、离线 `Y.Doc` 修改补同步和会话销毁 |
 | `CollaborativeSpreadsheetLifecycle` | 原子化创建 WebSocket/Y.Doc 与 Univer，会话取消、刷新/路由退出和幂等清理 |
 
@@ -156,7 +157,7 @@
 4. P1：网格线和其他共享配置继续按用户选择开发；本次记录见 [协同补齐专项验收](./collaboration-completion-acceptance.md)。
 5. P1：定义名称、范围元数据和大工作表复制。
 6. P2：保护与权限；必须和服务端鉴权一起实施。
-7. Local/Awareness：滚动和缩放保持本地，编辑单元格状态后续进入 Awareness。
+7. Local/Awareness：滚动和缩放保持本地；编辑单元格占用已进入 Awareness，不持久化，不同步未提交草稿。
 
 ## 8. 公开 API 原始清单
 

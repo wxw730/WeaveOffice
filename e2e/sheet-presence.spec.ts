@@ -16,9 +16,9 @@ declare global {
   }
 }
 
-async function mount(page: Page, documentId: string, userId: string, readOnly = false): Promise<void> {
+async function mount(page: Page, documentId: string, userId: string, readOnly = false, userName = userId): Promise<void> {
   await page.goto('/login')
-  await page.evaluate(async ({ documentId, userId, readOnly }) => {
+  await page.evaluate(async ({ documentId, userId, readOnly, userName }) => {
     const dataPath = '/src/features/collaborative-sheet/data/blank-workbook.ts'
     const connectionPath = '/src/features/collaborative-sheet/collaboration/websocket-collaboration-session.ts'
     const editorPath = '/src/features/collaborative-sheet/services/create-standalone-spreadsheet.ts'
@@ -31,7 +31,7 @@ async function mount(page: Page, documentId: string, userId: string, readOnly = 
     const ui = await import(uiPath) as typeof import('@univerjs/sheets-ui')
     await import('/src/features/collaborative-sheet/styles/univer.css')
     const collaboration = await connection.createWebsocketCollaborationSession({
-      documentId, initialWorkbookData: data.createBlankWorkbook(documentId), user: { id: userId, name: userId },
+      documentId, initialWorkbookData: data.createBlankWorkbook(documentId), user: { id: userId, name: userName },
     })
     const host = document.createElement('div')
     host.style.position = 'fixed'
@@ -49,7 +49,7 @@ async function mount(page: Page, documentId: string, userId: string, readOnly = 
     try {
       session = await editor.createStandaloneSpreadsheet(host, collaboration.workbook.toWorkbookData(), {
         collaborativeWorkbook: collaboration.workbook, collaborationAwareness: collaboration.awareness,
-        user: { id: userId, name: userId },
+        user: { id: userId, name: userName },
         readOnly,
       })
     } finally { facade.FUniver.newAPI = newAPI }
@@ -57,7 +57,7 @@ async function mount(page: Page, documentId: string, userId: string, readOnly = 
     const native = captured
     window.__SHEET_PRESENCE_TEST__ = { api: native.api, get marks() { return native.getMarks() }, collaboration, session }
     window.addEventListener('pagehide', () => { session.dispose(); collaboration.destroy() }, { once: true })
-  }, { documentId, userId, readOnly })
+  }, { documentId, userId, readOnly, userName })
   await expect(page.locator('canvas[id^="univer-sheet-main-canvas"]')).toBeVisible()
 }
 
@@ -73,12 +73,43 @@ async function nativeHighlights(page: Page) {
       range: { startRow: range.startRow, startColumn: range.startColumn, endRow: range.endRow, endColumn: range.endColumn },
       color: style?.stroke,
       rendered: Boolean(control),
+      labels: control?.selectionShapeGroup.getObjects()
+        .filter(object => object.oKey.startsWith('weaveoffice-peer-selection:'))
+        .map(object => ({ text: object.toJson().text, color: object.toJson().color,
+          opacity: object.toJson().opacity as number, visible: object.visible,
+          right: object.left + object.width, top: object.top, evented: object.evented,
+          rangeWidth: control.model.endX - control.model.startX,
+          rangeHeight: control.model.endY - control.model.startY })) ?? [],
     })))
+}
+
+async function labelInkBelowCell(page: Page, range: string): Promise<number> {
+  return page.evaluate(range => {
+    const state = window.__SHEET_PRESENCE_TEST__!
+    const cell = state.api.getActiveWorkbook()!.getActiveSheet()!.getRange(range).getCellRect()
+    const canvas = document.querySelector<HTMLCanvasElement>('canvas[id^="univer-sheet-main-canvas"]')!
+    const scale = canvas.width / canvas.getBoundingClientRect().width
+    const pixels = canvas.getContext('2d')!.getImageData(
+      Math.floor((cell.x + cell.width - 60) * scale), Math.ceil((cell.y + cell.height + 3) * scale),
+      Math.ceil(60 * scale), Math.ceil(18 * scale),
+    ).data
+    let ink = 0
+    for (let offset = 0; offset < pixels.length; offset += 4) {
+      const channels = [pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!]
+      const saturation = Math.max(...channels) - Math.min(...channels)
+      // Ignore white background and neutral gray grid lines in this empty area.
+      // The native mark layer is transparent: fading can reduce pixel alpha
+      // rather than RGB saturation, so measure alpha-weighted colored ink.
+      if (saturation > 10) ink += saturation * pixels[offset + 3]! / 255
+    }
+    return ink
+  }, range)
 }
 
 async function expectHighlight(page: Page, startRow: number, startColumn: number, endRow = startRow, endColumn = startColumn, sheetId = 'sheet-1') {
   await expect.poll(() => nativeHighlights(page)).toEqual([expect.objectContaining({
     sheetId, range: { startRow, startColumn, endRow, endColumn }, rendered: true,
+    labels: [expect.objectContaining({ text: expect.any(String), color: expect.any(String), evented: false })],
   })])
 }
 
@@ -99,6 +130,26 @@ async function clickCell(page: Page, range: string): Promise<void> {
   await page.mouse.click(canvas.x + point.x, canvas.y + point.y)
 }
 
+async function hoverCell(page: Page, range: string): Promise<void> {
+  const point = await page.evaluate(async range => {
+    const state = window.__SHEET_PRESENCE_TEST__!
+    const sheet = state.api.getActiveWorkbook()!.getActiveSheet()!
+    const cell = sheet.getRange(range)
+    const rect = cell.getCellRect()
+    const scene = [...state.marks.getShapeMap().values()][0]!.control!.getScene()
+    const uiPath = '/node_modules/.vite/deps/@univerjs_sheets-ui.js'
+    const ui = await import(uiPath) as typeof import('@univerjs/sheets-ui')
+    const { startRow, startColumn } = cell.getRange()
+    const viewport = ui.getViewportByCell(startRow, startColumn, scene, sheet.getSheet())!
+    const { scaleX, scaleY } = scene.getAncestorScale()
+    return { x: (rect.x + rect.width / 2 - viewport.viewportScrollX) * scaleX,
+      y: (rect.y + rect.height / 2 - viewport.viewportScrollY) * scaleY }
+  }, range)
+  const canvas = await page.locator('canvas[id^="univer-sheet-main-canvas"]').boundingBox()
+  if (!canvas) throw new Error('Spreadsheet canvas is not visible.')
+  await page.mouse.move(canvas.x + point.x, canvas.y + point.y)
+}
+
 for (const readOnly of [false, true]) {
 test(`spreadsheet mouse, keyboard and Facade selections render for peers (viewer=${readOnly})`, async ({ browser }, testInfo) => {
   const a = await browser.newPage()
@@ -117,6 +168,10 @@ test(`spreadsheet mouse, keyboard and Facade selections render for peers (viewer
     await expectHighlight(b, 3, 2, 4, 3)
     const color = await a.evaluate(() => window.__SHEET_PRESENCE_TEST__!.collaboration.awareness.getSnapshot().connections.find(presence => presence.isLocal)!.user.color)
     expect((await nativeHighlights(b))[0]!.color).toBe(color)
+    const label = (await nativeHighlights(b))[0]!.labels[0]!
+    expect(label).toMatchObject({ text: 'Alice', color })
+    expect(label.right).toBeCloseTo(label.rangeWidth)
+    expect(label.top).toBe(label.rangeHeight + 2)
     await clickCell(a, 'E8')
     await expectHighlight(b, 7, 4)
     await a.keyboard.press('ArrowRight')
@@ -151,6 +206,9 @@ test('peer highlights follow sheet switches, disconnection, reconnection and edi
     await expect.poll(() => nativeHighlights(b)).toEqual([])
     await b.evaluate(sheetId => window.__SHEET_PRESENCE_TEST__!.session.testDriver.setActiveSheet(sheetId), second)
     await expectHighlight(b, 2, 1, 2, 1, second)
+    // Native mark refresh must recreate the label with its new control.
+    await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.marks.refreshShapes())
+    await expectHighlight(b, 2, 1, 2, 1, second)
     await a.evaluate(() => window.__SHEET_PRESENCE_TEST__!.collaboration.disconnect())
     await expect.poll(() => nativeHighlights(b)).toEqual([])
     await a.evaluate(() => window.__SHEET_PRESENCE_TEST__!.collaboration.reconnect())
@@ -183,6 +241,7 @@ test('mobile native sheet selections and same-account browser connections retain
     await expectHighlight(b, 3, 2, 4, 3)
     await selectRange(b, 'B2')
     await expectHighlight(a, 1, 1)
+    expect((await nativeHighlights(a))[0]!.labels[0]!.text).toBe('SameAccount')
     expect(await a.evaluate(() => window.__SHEET_PRESENCE_TEST__!.collaboration.awareness.getSnapshot().users.length)).toBe(1)
     expect(await a.evaluate(() => window.__SHEET_PRESENCE_TEST__!.collaboration.awareness.getSnapshot().connections.length)).toBe(2)
     expect(errors).toEqual([])
@@ -246,12 +305,349 @@ test('AUD-PRESENCE: three browsers keep independent peer selections and clear on
         { startRow: 2, endRow: 2, startColumn: 1, endColumn: 1 },
         { startRow: 7, endRow: 7, startColumn: 6, endColumn: 6 },
       ])
+    expect((await nativeHighlights(c)).flatMap(item => item.labels.map(label => label.text)).sort()).toEqual(['Alice', 'Bob'])
+    await selectRange(b, 'B3')
+    await expect.poll(() => nativeHighlights(c).then(items => items.flatMap(item => item.labels.map(label => ({
+      name: label.text, offset: label.top - label.rangeHeight,
+    }))))).toEqual([{ name: 'Alice', offset: 2 }, { name: 'Bob', offset: 20 }])
+    await selectRange(b, 'G8')
     await a.close()
     await expectHighlight(c, 7, 6)
     await expect.poll(() => c.evaluate(() => window.__SHEET_PRESENCE_TEST__!.collaboration.awareness.getSnapshot().connections.length)).toBe(2)
     await b.close()
     await expect.poll(() => nativeHighlights(c)).toEqual([])
   } finally { await Promise.all(pages.map(page => page.close())) }
+})
+
+test('peer names retain native geometry through zoom, scroll, freeze and control replacement', async ({ browser }, testInfo) => {
+  const a = await browser.newPage(), b = await browser.newPage()
+  const room = `sheet-presence-label-geometry-${randomUUID()}`
+  const name = '王兴闻 <研发>&协作测试'
+  const errors: string[] = []
+  for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+  try {
+    await mount(a, room, 'Alice', false, name)
+    // Keep the transient name visible for the geometry/pixel assertions; fade
+    // timing is exercised separately below with the same browser clock.
+    await b.clock.install()
+    await mount(b, room, 'Bob')
+    await b.clock.pauseAt(await b.evaluate(() => Date.now() + 1_000))
+    await selectRange(a, 'H12:I13')
+    await b.clock.runFor(50)
+    await expectHighlight(b, 11, 7, 12, 8)
+    const verifyLabel = async () => {
+      await expect.poll(() => nativeHighlights(b).then(items => items[0]?.labels[0]?.text)).toBe(name)
+      const mark = (await nativeHighlights(b))[0]!
+      const label = mark.labels[0]!
+      expect(label.color).toBe(mark.color)
+      expect(label.right).toBeCloseTo(label.rangeWidth)
+      expect(label.top).toBe(label.rangeHeight + 2)
+    }
+    await verifyLabel()
+    // Check real painted pixels below the border, not just the shape metadata.
+    await expect.poll(() => b.evaluate(() => {
+      const state = window.__SHEET_PRESENCE_TEST__!
+      const cell = state.api.getActiveWorkbook()!.getActiveSheet()!.getRange('I13').getCellRect()
+      const mark = [...state.marks.getShapeMap().values()][0]!
+      const color = mark.selection.style!.stroke!
+      const rgb = [1, 3, 5].map(offset => Number.parseInt(color.slice(offset, offset + 2), 16))
+      const canvas = document.querySelector<HTMLCanvasElement>('canvas[id^="univer-sheet-main-canvas"]')!
+      const scale = canvas.width / canvas.getBoundingClientRect().width
+      const pixels = canvas.getContext('2d')!.getImageData(
+        Math.floor((cell.x + cell.width - 260) * scale), Math.ceil((cell.y + cell.height + 3) * scale),
+        Math.ceil(260 * scale), Math.ceil(18 * scale),
+      ).data
+      let matches = 0
+      for (let offset = 0; offset < pixels.length; offset += 4) {
+        if (rgb.every((channel, index) => Math.abs(pixels[offset + index]! - channel) < 3) && pixels[offset + 3]! > 200) matches++
+      }
+      return matches
+    })).toBeGreaterThan(5)
+    await testInfo.attach('peer-name-original', { body: await b.screenshot({ path: testInfo.outputPath('peer-name-original.png') }), contentType: 'image/png' })
+    const before = await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getCollaborationStateVector())
+    await b.evaluate(() => {
+      const sheet = window.__SHEET_PRESENCE_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!
+      sheet.zoom(1.5)
+      sheet.scrollToCell(6, 3, 0)
+    })
+    await b.clock.runFor(50)
+    await verifyLabel()
+    expect(await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getCollaborationStateVector())).toBe(before)
+    await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!
+      .setFreeze({ startRow: 2, startColumn: 1, xSplit: 1, ySplit: 2 }))
+    await b.clock.runFor(50)
+    await verifyLabel()
+    await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.marks.refreshShapes())
+    await verifyLabel()
+    await testInfo.attach('peer-name-zoom-scroll-freeze', { body: await b.screenshot({ path: testInfo.outputPath('peer-name-zoom-scroll-freeze.png') }), contentType: 'image/png' })
+    // Removing the peer's native marks must leave no independent label overlay.
+    await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.marks.removeAllShapes())
+    await expect.poll(() => nativeHighlights(b)).toEqual([])
+    await selectRange(a, 'J14')
+    await expectHighlight(b, 13, 9)
+    await verifyLabel()
+    await a.close()
+    await expect.poll(() => nativeHighlights(b)).toEqual([])
+    expect(errors).toEqual([])
+  } finally { await a.close(); await b.close() }
+})
+
+test('peer names fade once per selection change without hiding borders or restarting on redraw', async ({ browser }, testInfo) => {
+  const a = await browser.newPage(), b = await browser.newPage()
+  const room = `sheet-presence-label-fade-${randomUUID()}`
+  const errors: string[] = []
+  for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+  try {
+    await mount(a, room, 'Alice')
+    await b.clock.install()
+    await mount(b, room, 'Bob')
+    await b.clock.pauseAt(await b.evaluate(() => Date.now() + 1_000))
+    const before = await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getCollaborationStateVector())
+    await selectRange(a, 'C4:D5')
+    await expectHighlight(b, 3, 2, 4, 3)
+    const label = async () => (await nativeHighlights(b))[0]!.labels[0]!
+    expect(await label()).toMatchObject({ text: 'Alice', opacity: 1, visible: true })
+    await b.clock.runFor(32)
+    const fullInk = await labelInkBelowCell(b, 'D5')
+    expect(fullInk).toBeGreaterThan(100)
+    await b.clock.runFor(400)
+    expect((await label()).opacity).toBe(1)
+    await b.clock.runFor(218)
+    expect((await label()).opacity).toBeGreaterThan(0.3)
+    expect((await label()).opacity).toBeLessThan(0.7)
+    const fadingInk = await labelInkBelowCell(b, 'D5')
+    expect(fadingInk).toBeGreaterThan(fullInk * 0.2)
+    expect(fadingInk).toBeLessThan(fullInk * 0.8)
+    await testInfo.attach('peer-name-fading', { body: await b.screenshot(), contentType: 'image/png' })
+    await b.clock.runFor(300)
+    await expectHighlight(b, 3, 2, 4, 3)
+    expect(await label()).toMatchObject({ opacity: 0, visible: false })
+    expect(await labelInkBelowCell(b, 'D5')).toBe(0)
+    await testInfo.attach('peer-name-hidden-border-retained', { body: await b.screenshot(), contentType: 'image/png' })
+    // Receiver movement, unchanged peer state and native geometry rebuilds are
+    // not a new remote selection, so must not resurrect an expired name.
+    await selectRange(b, 'G8')
+    await a.evaluate(() => {
+      const awareness = window.__SHEET_PRESENCE_TEST__!.collaboration.awareness
+      const local = awareness.getSnapshot().connections.find(presence => presence.isLocal)!
+      awareness.updateLocation(local.selectedSheetId!, local.selections)
+    })
+    await b.evaluate(() => {
+      const state = window.__SHEET_PRESENCE_TEST__!
+      const sheet = state.api.getActiveWorkbook()!.getActiveSheet()!
+      sheet.zoom(1.25)
+      sheet.scrollToCell(1, 1, 0)
+      state.marks.refreshShapes()
+    })
+    await b.clock.runFor(100)
+    await expectHighlight(b, 3, 2, 4, 3)
+    expect(await label()).toMatchObject({ opacity: 0, visible: false })
+    expect(await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getCollaborationStateVector())).toBe(before)
+    await selectRange(a, 'E8')
+    await expectHighlight(b, 7, 4)
+    expect(await label()).toMatchObject({ opacity: 1, visible: true })
+    await b.clock.runFor(650)
+    expect((await label()).opacity).toBeGreaterThan(0.3)
+    expect((await label()).opacity).toBeLessThan(0.7)
+    await selectRange(a, 'F9')
+    await expectHighlight(b, 8, 5)
+    expect(await label()).toMatchObject({ opacity: 1, visible: true })
+    await b.clock.runFor(1_900)
+    expect(await label()).toMatchObject({ opacity: 0, visible: false })
+    await selectRange(a, 'H10')
+    await expectHighlight(b, 9, 7)
+    await b.clock.runFor(650)
+    await a.close()
+    await expect.poll(() => nativeHighlights(b)).toEqual([])
+    // Disposal in the middle of a fade must cancel queued frames/timers.
+    await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.dispose())
+    await b.clock.runFor(2_000)
+    expect(errors).toEqual([])
+  } finally { await a.close(); await b.close() }
+})
+
+test('moving another peer does not restart a stationary peer name', async ({ browser }) => {
+  const a = await browser.newPage(), b = await browser.newPage(), c = await browser.newPage()
+  const room = `sheet-presence-label-independent-${randomUUID()}`
+  try {
+    await mount(a, room, 'Alice')
+    await mount(b, room, 'Bob')
+    await c.clock.install()
+    await mount(c, room, 'Charlie')
+    await c.clock.pauseAt(await c.evaluate(() => Date.now() + 1_000))
+    await selectRange(a, 'B3')
+    await selectRange(b, 'G8')
+    await expect.poll(() => nativeHighlights(c).then(items => items.length)).toBe(2)
+    await c.clock.runFor(1_900)
+    expect((await nativeHighlights(c)).flatMap(mark => mark.labels).every(label => !label.visible)).toBe(true)
+    await selectRange(b, 'H9')
+    await expect.poll(() => nativeHighlights(c).then(items => items.flatMap(mark => mark.labels)
+      .map(({ text, opacity, visible }) => ({ text, opacity, visible })))).toEqual([
+      { text: 'Alice', opacity: 0, visible: false },
+      { text: 'Bob', opacity: 1, visible: true },
+    ])
+    await c.clock.runFor(1_900)
+    expect((await nativeHighlights(c)).flatMap(mark => mark.labels).every(label => !label.visible)).toBe(true)
+  } finally { await Promise.all([a.close(), b.close(), c.close()]) }
+})
+
+test('dragging a selection publishes and displays the name only after pointer release', async ({ browser }) => {
+  const a = await browser.newPage(), b = await browser.newPage()
+  const room = `sheet-presence-label-drag-${randomUUID()}`
+  try {
+    await mount(a, room, 'Alice')
+    await mount(b, room, 'Bob')
+    await selectRange(a, 'B3')
+    await expectHighlight(b, 2, 1)
+    await expect.poll(() => nativeHighlights(b).then(items => items[0]?.labels[0]?.visible)).toBe(false)
+    const cells = await a.evaluate(() => {
+      const sheet = window.__SHEET_PRESENCE_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!
+      return ['D6', 'F8'].map(range => {
+        const rect = sheet.getRange(range).getCellRect()
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+      })
+    })
+    const canvas = await a.locator('canvas[id^="univer-sheet-main-canvas"]').boundingBox()
+    if (!canvas) throw new Error('Spreadsheet canvas is not visible.')
+    await a.mouse.move(canvas.x + cells[0]!.x, canvas.y + cells[0]!.y)
+    await a.mouse.down()
+    await a.mouse.move(canvas.x + cells[1]!.x, canvas.y + cells[1]!.y, { steps: 5 })
+    await expectHighlight(b, 2, 1)
+    expect((await nativeHighlights(b))[0]!.labels[0]!.visible).toBe(false)
+    await a.mouse.up()
+    await expectHighlight(b, 5, 3, 7, 5)
+    expect((await nativeHighlights(b))[0]!.labels[0]!).toMatchObject({ opacity: 1, visible: true })
+  } finally { await a.close(); await b.close() }
+})
+
+for (const readOnly of [false, true]) {
+test(`hovering a peer range restores and holds its name without blocking the grid (viewer=${readOnly})`, async ({ browser }) => {
+  const a = await browser.newPage(), b = await browser.newPage()
+  const errors: string[] = []
+  for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+  const room = `sheet-presence-label-hover-${randomUUID()}`
+  try {
+    await mount(a, room, 'Alice')
+    await b.clock.install()
+    await mount(b, room, 'Bob', readOnly)
+    await b.clock.pauseAt(await b.evaluate(() => Date.now() + 1_000))
+    await selectRange(a, 'C4:D5')
+    await expectHighlight(b, 3, 2, 4, 3)
+    await b.clock.runFor(900)
+    const label = async () => (await nativeHighlights(b))[0]!.labels[0]!
+    expect((await label()).visible).toBe(false)
+    const before = await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getCollaborationStateVector())
+    await hoverCell(b, 'C4')
+    await expect.poll(label).toMatchObject({ opacity: 1, visible: true })
+    await b.clock.runFor(2_000)
+    expect(await label()).toMatchObject({ opacity: 1, visible: true, evented: false })
+    // Moving within the same multi-cell range does not restart a disappearing name.
+    await hoverCell(b, 'D5')
+    await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.marks.refreshShapes())
+    await b.clock.runFor(1_000)
+    expect(await label()).toMatchObject({ opacity: 1, visible: true })
+    // Clicks still reach the native grid; no overlay consumes the input.
+    await b.mouse.down()
+    await b.mouse.up()
+    if (!readOnly) {
+      await expect.poll(() => b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.api.getActiveWorkbook()!
+        .getActiveSheet()!.getSelection()!.getActiveRange()!.getRange().startRow)).toBe(4)
+    }
+    expect(await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getCollaborationStateVector())).toBe(before)
+    // Leaving the canvas for the toolbar must release a stationary hover.
+    await b.mouse.move(10, 10)
+    await b.clock.runFor(150)
+    expect((await label()).opacity).toBeGreaterThan(0.3)
+    expect((await label()).opacity).toBeLessThan(0.7)
+    await b.clock.runFor(200)
+    expect(await label()).toMatchObject({ opacity: 0, visible: false })
+    await expectHighlight(b, 3, 2, 4, 3)
+    // Return to the exact same cell, not just another cell of the range.
+    await hoverCell(b, 'D5')
+    await expect.poll(label).toMatchObject({ opacity: 1, visible: true })
+    // A peer moving away must not remain pinned by stale hover state.
+    await selectRange(a, 'F8')
+    await expectHighlight(b, 7, 5)
+    await b.clock.runFor(900)
+    expect((await label()).visible).toBe(false)
+    await hoverCell(b, 'F8')
+    await expect.poll(label).toMatchObject({ opacity: 1, visible: true })
+    await a.close()
+    await expect.poll(() => nativeHighlights(b)).toEqual([])
+    await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.dispose())
+    await b.clock.runFor(1_000)
+    expect(errors).toEqual([])
+  } finally { await a.close(); await b.close() }
+})
+}
+
+test('peer-name hover follows zoom, freeze and scrolling and clears on headers', async ({ browser }) => {
+  const a = await browser.newPage(), b = await browser.newPage()
+  const room = `sheet-presence-label-hover-geometry-${randomUUID()}`
+  try {
+    await mount(a, room, 'Alice')
+    await b.clock.install()
+    await mount(b, room, 'Bob')
+    await b.clock.pauseAt(await b.evaluate(() => Date.now() + 1_000))
+    await b.evaluate(() => {
+      const sheet = window.__SHEET_PRESENCE_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!
+      sheet.zoom(1.5)
+      sheet.setFreeze({ startRow: 2, startColumn: 1, xSplit: 1, ySplit: 2 })
+      sheet.scrollToCell(6, 3, 0)
+    })
+    await selectRange(a, 'H12:I13')
+    await expectHighlight(b, 11, 7, 12, 8)
+    await b.clock.runFor(900)
+    const label = async () => (await nativeHighlights(b))[0]!.labels[0]!
+    expect((await label()).visible).toBe(false)
+    await hoverCell(b, 'H12')
+    await expect.poll(label).toMatchObject({ opacity: 1, visible: true })
+    await b.clock.runFor(1_000)
+    expect((await label()).visible).toBe(true)
+    const canvas = await b.locator('canvas[id^="univer-sheet-main-canvas"]').boundingBox()
+    if (!canvas) throw new Error('Spreadsheet canvas is not visible.')
+    await b.mouse.move(canvas.x + 10, canvas.y + 10)
+    await b.clock.runFor(350)
+    expect((await label()).visible).toBe(false)
+    await hoverCell(b, 'I13')
+    await expect.poll(label).toMatchObject({ opacity: 1, visible: true })
+    await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!
+      .scrollToCell(20, 3, 0))
+    await b.clock.runFor(350)
+    expect((await label()).visible).toBe(false)
+  } finally { await a.close(); await b.close() }
+})
+
+test('hover independently pins multi-range and overlapping peer names', async ({ browser }) => {
+  const a = await browser.newPage(), b = await browser.newPage(), c = await browser.newPage()
+  const room = `sheet-presence-label-hover-multi-${randomUUID()}`
+  try {
+    await mount(a, room, 'Alice')
+    await mount(b, room, 'Bob')
+    await c.clock.install()
+    await mount(c, room, 'Charlie')
+    await c.clock.pauseAt(await c.evaluate(() => Date.now() + 1_000))
+    await a.evaluate(() => window.__SHEET_PRESENCE_TEST__!.collaboration.awareness.updateLocation('sheet-1', [
+      { startRow: 3, startColumn: 2, endRow: 4, endColumn: 3 },
+      { startRow: 8, startColumn: 5, endRow: 8, endColumn: 5 },
+    ]))
+    await selectRange(b, 'C4:D5')
+    await expect.poll(() => nativeHighlights(c).then(items => items.length)).toBe(3)
+    await c.clock.runFor(900)
+    await hoverCell(c, 'F9')
+    await expect.poll(() => nativeHighlights(c).then(items => items.filter(mark => mark.labels[0]?.visible)
+      .map(mark => ({ row: mark.range.startRow, name: mark.labels[0]!.text })))).toEqual([{ row: 8, name: 'Alice' }])
+    await c.clock.runFor(1_000)
+    await hoverCell(c, 'C4')
+    await c.clock.runFor(350)
+    await expect.poll(() => nativeHighlights(c).then(items => items.filter(mark => mark.labels[0]?.visible)
+      .map(mark => mark.labels[0]!.text).sort())).toEqual(['Alice', 'Bob'])
+    await c.clock.runFor(1_000)
+    expect((await nativeHighlights(c)).filter(mark => mark.labels[0]?.visible)).toHaveLength(2)
+    await a.close()
+    await expectHighlight(c, 3, 2, 4, 3)
+    expect((await nativeHighlights(c))[0]!.labels[0]!).toMatchObject({ text: 'Bob', opacity: 1, visible: true })
+  } finally { await Promise.all([a.close(), b.close(), c.close()]) }
 })
 
 test('AUD-PRESENCE: peer highlights match the native selection after row insertion and removal', async ({ browser }, testInfo) => {

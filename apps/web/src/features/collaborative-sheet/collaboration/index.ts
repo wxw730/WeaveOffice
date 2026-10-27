@@ -22,6 +22,7 @@ export type {
   CollaborationAwarenessListener,
   CollaborationAwarenessSnapshot,
   CollaborationConnectionStatus,
+  CollaborationEditingCell,
   CollaborationPresence,
   CollaborationSelection,
   CollaborationUser,

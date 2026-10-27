@@ -15,6 +15,7 @@ import {
   UserManagerService,
 } from '@univerjs/core'
 import { FUniver } from '@univerjs/core/facade'
+import { MessageType } from '@univerjs/design'
 import { UniverDocsPlugin } from '@univerjs/docs'
 import { UniverDocsUIPlugin } from '@univerjs/docs-ui'
 import {
@@ -39,6 +40,7 @@ import {
   AUTO_FILL_APPLY_TYPE,
   SELECTIONS_ENABLED,
   SheetsSelectionsService,
+  SheetInterceptorService,
   SheetPermissionInitController,
   UniverSheetsPlugin,
   WorksheetProtectionRuleModel,
@@ -91,6 +93,8 @@ import { UniverSheetsSortMobileUIPlugin, UniverSheetsSortUIPlugin } from '@unive
 import {
   AddRangeProtectionFromToolbarCommand,
   ISheetSelectionRenderService,
+  IMarkSelectionService,
+  HoverManagerService,
   ISheetClipboardService,
   COPY_TYPE,
   SheetPermissionOpenPanelOperation,
@@ -100,7 +104,7 @@ import {
   UniverSheetsUIPlugin,
   UniverSheetsMobileUIPlugin,
 } from '@univerjs/sheets-ui'
-import { UniverMobileUIPlugin, UniverUIPlugin } from '@univerjs/ui'
+import { IMessageService, UniverMobileUIPlugin, UniverUIPlugin } from '@univerjs/ui'
 import { UniverVue3AdapterPlugin } from '@univerjs/ui-adapter-vue3'
 import * as Y from 'yjs'
 
@@ -172,6 +176,7 @@ import {
   type UniverYjsVisibilityAdapter,
   type UniverYjsWorksheetAdapter,
 } from '../adapters'
+import { UniverCellEditLockAdapter } from '../adapters/univer-cell-edit-lock-adapter'
 import type {
   CollaborationAwareness,
   CollaborationUserIdentity,
@@ -565,6 +570,7 @@ export async function createStandaloneSpreadsheet(
   let visibilityAdapter: UniverYjsVisibilityAdapter | null = null
   let worksheetAdapter: UniverYjsWorksheetAdapter | null = null
   let awarenessAdapter: UniverAwarenessAdapter | null = null
+  let cellEditLockAdapter: UniverCellEditLockAdapter | null = null
   let collaborativeUndoManager: CollaborativeUndoManager | null = null
   let undoRedoAdapter: UniverYjsUndoRedoAdapter | null = null
   let readonlySelectionSubscription: { unsubscribe(): void } | null = null
@@ -792,8 +798,8 @@ export async function createStandaloneSpreadsheet(
       sheetDrawingService.setDrawingEditable(false)
     }
 
+    const remoteApplyGuard = createUniverYjsRemoteApplyGuard()
     if (options.collaborativeWorkbook) {
-      const remoteApplyGuard = createUniverYjsRemoteApplyGuard()
       worksheetAdapter = createUniverYjsWorksheetAdapter({
         collaborativeWorkbook: options.collaborativeWorkbook,
         univerAPI,
@@ -914,6 +920,7 @@ export async function createStandaloneSpreadsheet(
       undoRedoAdapter = createUniverYjsUndoRedoAdapter({
         collaborativeUndoManager,
         canUndoRedo: () => !options.readOnly && !editingPaused,
+        canApplySharedHistory: () => cellEditLockAdapter?.canApplySharedHistory() !== false,
         shouldUseNativeUndoRedo: () =>
           filterAdapter?.isSharedModeEnabled() === false,
         univerAPI,
@@ -922,11 +929,22 @@ export async function createStandaloneSpreadsheet(
     }
 
     if (options.collaborationAwareness) {
+      cellEditLockAdapter = new UniverCellEditLockAdapter({
+        awareness: options.collaborationAwareness,
+        univerAPI, workbookId: workbookData.id, readOnly: options.readOnly,
+        remoteApplyGuard,
+        clipboard: univer.__getInjector().get(ISheetClipboardService),
+        sheetInterceptor: univer.__getInjector().get(SheetInterceptorService),
+        notify: content => { univer.__getInjector().get(IMessageService).show({ type: MessageType.Warning, content }) },
+      })
       awarenessAdapter = createUniverAwarenessAdapter({
         awareness: options.collaborationAwareness,
         univerAPI,
         workbookId: workbookData.id,
+        container,
         selectionsService: univer.__getInjector().get(SheetsSelectionsService),
+        markSelectionService: univer.__getInjector().get(IMarkSelectionService),
+        hoverManager: univer.__getInjector().get(HoverManagerService),
       })
     }
 
@@ -936,6 +954,7 @@ export async function createStandaloneSpreadsheet(
     options.signal?.throwIfAborted()
   } catch (error) {
     clearReadonlySelectionSubscription()
+    cellEditLockAdapter?.dispose()
     awarenessAdapter?.dispose()
     undoRedoAdapter?.dispose()
     collaborativeUndoManager?.dispose()
@@ -984,8 +1003,8 @@ export async function createStandaloneSpreadsheet(
   }
 
   const testDriver: StandaloneSpreadsheetTestDriver = {
-    undoShared() { if (!options.readOnly && !editingPaused) collaborativeUndoManager?.undo() },
-    redoShared() { if (!options.readOnly && !editingPaused) collaborativeUndoManager?.redo() },
+    undoShared() { if (!options.readOnly && !editingPaused && cellEditLockAdapter?.canApplySharedHistory() !== false) collaborativeUndoManager?.undo() },
+    redoShared() { if (!options.readOnly && !editingPaused && cellEditLockAdapter?.canApplySharedHistory() !== false) collaborativeUndoManager?.redo() },
     stopUndoCapturing() { collaborativeUndoManager?.stopCapturing() },
     moveRows(sheetId, index, count, target) {
       const sheet = getSheet(sheetId)
@@ -1671,6 +1690,7 @@ export async function createStandaloneSpreadsheet(
     setEditingPaused(paused) {
       editingPaused = paused
       const editable = !options.readOnly && !paused
+      cellEditLockAdapter?.setEditable(editable)
       getWorkbook().setEditable(editable)
       univer.__getInjector().get(IDrawingManagerService).setDrawingEditable(editable)
       sheetDrawingService?.setDrawingEditable(editable)
@@ -1690,6 +1710,8 @@ export async function createStandaloneSpreadsheet(
 
       try {
         clearReadonlySelectionSubscription()
+        cellEditLockAdapter?.dispose()
+        cellEditLockAdapter = null
         awarenessAdapter?.dispose()
         awarenessAdapter = null
         undoRedoAdapter?.dispose()
