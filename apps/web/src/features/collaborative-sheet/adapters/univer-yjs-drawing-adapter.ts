@@ -149,6 +149,10 @@ export class UniverYjsDrawingAdapter {
     this.options.collaborativeWorkbook.document.transact(() => {
       for (const drawing of drawings) {
         if (drawing.unitId !== this.options.workbookId) continue
+        // Native remove$ also unmounts images when switching sheets or hiding
+        // the renderer. Only a real deletion removes the drawing model first
+        // (SetDrawingApplyMutation applies its JSON operation before notifying).
+        if (this.options.drawingService.getDrawingByParam(drawing)) continue
         this.options.collaborativeWorkbook
           .getSheet(drawing.subUnitId)
           ?.deleteDrawing(drawing.drawingId)

@@ -24,6 +24,10 @@ function createHarness(failUpload = false): Harness {
     async findById(id) {
       return files.get(id) ?? null
     },
+    async findByDocumentKey(id, collaborationKey) {
+      const file = files.get(id)
+      return file?.documentId === collaborationKey ? file : null
+    },
     async listCleanupCandidates() {
       return []
     },
@@ -150,6 +154,16 @@ async function verify(): Promise<void> {
   assert.equal(importedImage.id, preallocatedImageId)
   assert.match(importedImage.objectKey, new RegExp(`${preallocatedImageId}\\.png$`, 'u'))
 
+  const preparedImage = await harness.service.prepareDocumentDownload(importedImage.id, importedImage.documentId!)
+  assert.equal(preparedImage?.publicImage, true)
+  assert.deepEqual((await preparedImage?.download())?.body, new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  ]))
+  const preparedAttachment = await harness.service.prepareDocumentDownload(file.id, file.documentId!)
+  assert.equal(preparedAttachment?.publicImage, false)
+  assert.deepEqual((await preparedAttachment?.download())?.body, body)
+  assert.equal(await harness.service.prepareDocumentDownload(file.id, 'another-document'), null)
+
   const archived = await harness.service.upload({
     body: new Uint8Array([1, 2, 3, 4]),
     contentType: 'application/vnd.weaveoffice.yjs-update',
@@ -165,6 +179,7 @@ async function verify(): Promise<void> {
     '11111111-1111-4111-8111-111111111111',
   )
   assert.equal(harness.files.get(archived.id)?.status, 'deleted')
+  assert.equal(await harness.service.prepareDocumentDownload(archived.id, archived.documentId!), null)
 
   const downloaded = await harness.service.download(
     file.id,

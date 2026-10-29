@@ -377,6 +377,12 @@ async function verify(): Promise<void> {
   }
   let uploadedFileOwnerId: string | null = null
   const files: FileService = {
+    async prepareDocumentDownload(fileId, collaborationKey) {
+      assert.equal(fileId, storedFile.id)
+      assert.equal(collaborationKey, 'demo')
+      return { file: storedFile, publicImage: true,
+        download: () => files.download(fileId, user.userId) }
+    },
     async download(fileId, documentId) {
       assert.equal(fileId, storedFile.id)
       assert.equal(documentId, user.userId)

@@ -161,17 +161,16 @@ export function createMySqlAuthenticationService(
 
     async authenticate(token) {
       const tokenHash = hashSessionToken(token)
-      const updated = await database.execute(
+      await database.execute(
         `update sessions
          set last_seen_at = utc_timestamp(3)
          where token_hash = ? and expires_at > utc_timestamp(3)`,
         [tokenHash],
       )
 
-      if (updated.affectedRows === 0) {
-        return null
-      }
-
+      // Activity timestamps may be unchanged and affected-row semantics can
+      // differ across MySQL-compatible deployments. Authenticate using the
+      // existing session/expiry/active-user SELECT, never the UPDATE row count.
       const rows = await database.queryRows<UserRow>(
         `select u.user_name as user_id, u.real_name as user_name
          from sessions s

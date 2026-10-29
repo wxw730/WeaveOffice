@@ -43,6 +43,8 @@ export interface ReserveUploadedFileInput {
 
 export interface UploadedFileMetadataService {
   findById(id: string): Promise<UploadedFile | null>
+  /** Ready, nondeleted file belonging to an active document, resolved in one query. */
+  findByDocumentKey(id: string, collaborationKey: string): Promise<UploadedFile | null>
   listCleanupCandidates(before: Date, limit: number): Promise<UploadedFile[]>
   markDeleted(id: string): Promise<void>
   markReady(

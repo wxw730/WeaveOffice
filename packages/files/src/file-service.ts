@@ -66,8 +66,20 @@ export interface DownloadedFile {
   file: UploadedFile
 }
 
+export interface PreparedDocumentFileDownload {
+  readonly file: UploadedFile
+  /** Only image-purpose PNG/JPEG/GIF/WebP/BMP files may bypass HTTP authentication. */
+  readonly publicImage: boolean
+  /** Read object storage only after the HTTP caller applies the access policy. */
+  download(): Promise<DownloadedFile>
+}
+
 export interface FileService {
   download(fileId: string, documentId: string): Promise<DownloadedFile>
+  prepareDocumentDownload(
+    fileId: string,
+    collaborationKey: string,
+  ): Promise<PreparedDocumentFileDownload | null>
   remove(fileId: string, documentId: string): Promise<void>
   upload(input: UploadFileInput): Promise<UploadedFile>
 }
@@ -261,6 +273,22 @@ async function compensateFailedUpload(
 export function createFileService(options: CreateFileServiceOptions): FileService {
   const { bucket, metadata, storage } = options
 
+  async function readContent(file: UploadedFile): Promise<DownloadedFile> {
+    try {
+      const stored = await storage.getObject(file.objectKey)
+      if (stored.body.byteLength !== file.byteSize) {
+        throw new Error('Stored object size does not match its metadata.')
+      }
+      return { body: stored.body, file }
+    } catch (error) {
+      throw new FileServiceError(
+        'FILE_CONTENT_UNAVAILABLE',
+        '文件内容暂时无法读取，请稍后重试。',
+        { cause: error },
+      )
+    }
+  }
+
   return {
     async download(fileId, documentId) {
       const file = await metadata.findById(fileId)
@@ -273,19 +301,24 @@ export function createFileService(options: CreateFileServiceOptions): FileServic
         throw new FileServiceError('FILE_NOT_FOUND', '文件不存在或已被删除。')
       }
 
-      try {
-        const stored = await storage.getObject(file.objectKey)
-        if (stored.body.byteLength !== file.byteSize) {
-          throw new Error('Stored object size does not match its metadata.')
-        }
-        return { body: stored.body, file }
-      } catch (error) {
-        throw new FileServiceError(
-          'FILE_CONTENT_UNAVAILABLE',
-          '文件内容暂时无法读取，请稍后重试。',
-          { cause: error },
-        )
-      }
+      return readContent(file)
+    },
+
+    async prepareDocumentDownload(fileId, collaborationKey) {
+      const file = await metadata.findByDocumentKey(fileId, collaborationKey)
+      if (
+        !file || !file.documentId || file.status !== 'ready' ||
+        file.deletedAt !== null || file.bucket !== bucket
+      ) return null
+
+      // Use persisted purpose AND an exact raster-image allowlist. An image
+      // attachment, SVG, or an import/archive must never become public here.
+      const publicImage = file.purpose === 'image' && (
+        file.contentType === 'image/png' || file.contentType === 'image/jpeg' ||
+        file.contentType === 'image/gif' || file.contentType === 'image/webp' ||
+        file.contentType === 'image/bmp'
+      )
+      return { file, publicImage, download: () => readContent(file) }
     },
 
     async remove(fileId, documentId) {

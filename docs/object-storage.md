@@ -75,7 +75,8 @@ MySQL 不保存对象正文。`document_id` 删除后设为 `NULL` 而不是级�
 
 上传失败时立即尝试删除可能存在的对象，并将元数据标记为 `deleted`；进程异常退出等无法即时补偿的
 记录由后续定时清理任务处理。业务文档只引用稳定 `fileId`，
-不直接保存带签名 URL；下载时 API 根据当前用户和文档权限重新授权。删除采用先标记再异步清理，
+不直接保存带签名 URL；非图片下载时 API 根据当前用户和文档权限重新授权，图片下载策略见下文。
+删除采用先标记再异步清理，
 确保对象存储暂时失败时仍可重试。
 
 公开上传用途目前只有 `image` 和 `attachment`。对象键不包含原始文件名，采用
@@ -95,8 +96,14 @@ GET /api/v1/documents/:collaborationKey/files/:fileId
 ```
 
 上传请求正文是原始二进制，`Content-Type` 必须与扩展名及文件签名一致。owner/editor 可以上传，
-viewer 只能下载；下载前再次检查当前用户或分享链接对文档的访问权限，并检查 fileId 确实归属于
-该文档。图片最大 10 MB，附件最大 25 MB；当前允许 PNG、JPEG、GIF、BMP、WebP、PDF、UTF-8 文本、
+viewer 只能下载。2026-10-29 起下载分为两类：图片用途且 MIME 为 PNG/JPEG/GIF/BMP/WebP 的
+文件免 Session 和用户文档权限校验，其他文件仍需当前用户或分享链接的访问权限；两类均检查
+fileId 确实属于该有效文档、文件 ready 且未删除、bucket 匹配。图片请求只执行一次元数据联查，
+之后读取对象存储，不更新 Session。有效图片 URL 可被知道该地址的未登录人员读取，退出登录、
+撤销成员／分享权限不会使图片 URL 失效；文档移入回收站、删除或文件标记删除后不再可读。
+详细边界见[图片下载访问策略](./document-image-download-policy.md)。
+
+图片最大 10 MB，附件最大 25 MB；当前允许 PNG、JPEG、GIF、BMP、WebP、PDF、UTF-8 文本、
 CSV、ZIP、XLSX 和 DOCX，不接收 SVG/HTML 等可执行内容。这里的签名校验是基础格式防护，不能替代
 后续生产环境的病毒扫描和内容安全策略。
 
@@ -109,7 +116,8 @@ Yjs Update 补偿删除，避免向用户返回半成功文档。成功时原始
 浏览器先把原始二进制上传到文件 API，上传成功后 Univer 才创建 drawing。Yjs 中只保存
 `weaveoffice-file://<fileId>/image.<ext>` 形式的稳定引用，以及既有的位置、尺寸和裁剪等布局字段，
 不会保存对象正文、临时 Blob URL、API 域名或分享令牌。每个客户端的 URL 解析器在渲染时根据
-当前文档和当前访问方式生成受保护的下载地址；因此成员访问和分享访问使用同一份 Yjs 数据。
+当前文档和当前访问方式生成统一下载地址；图片下载不依赖其中的 Cookie／分享令牌，
+成员访问和分享访问仍使用同一份 Yjs 数据。
 Word 的剪贴板服务还需要单独注册 `onBeforePasteImage` 钩子，将 Ctrl/Command+V 获得的图片文件
 接到同一个上传服务；否则 Univer Docs 会默认把粘贴图片转换成 Base64。
 稳定引用在持久化模型中使用 `ImageSourceType.UUID`。图片进入 Univer 的加载服务，以及浮动图片、
@@ -145,6 +153,8 @@ npm run verify:database
 npm run verify:object-storage
 npm run verify:files
 npm run verify:files:integration
+npm run verify:document-images
+npm run verify:document-images:integration
 npm run verify:document-versions
 ```
 

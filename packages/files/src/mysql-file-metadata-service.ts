@@ -35,6 +35,9 @@ interface UploadedFileRow {
 const FILE_COLUMNS = `id, owner_id, document_id, bucket, object_key,
   original_name, content_type, byte_size, sha256, etag, purpose, status,
   created_at, updated_at, deleted_at`
+const JOINED_FILE_COLUMNS = FILE_COLUMNS.split(',')
+  .map((column) => `f.${column.trim()}`)
+  .join(', ')
 
 function toUploadedFile(row: UploadedFileRow): UploadedFile {
   const byteSize = Number(row.byte_size)
@@ -100,6 +103,18 @@ export function createMySqlUploadedFileMetadataService(
 
   return {
     findById: (id) => findById(id),
+
+    async findByDocumentKey(id, collaborationKey) {
+      const rows = await database.queryRows<UploadedFileRow>(
+        `select ${JOINED_FILE_COLUMNS}
+         from uploaded_files f
+         join documents d on d.id = f.document_id
+         where f.id = ? and d.collaboration_key = ? and d.status = 'active'
+           and f.status = 'ready' and f.deleted_at is null`,
+        [id, collaborationKey],
+      )
+      return rows[0] ? toUploadedFile(rows[0]) : null
+    },
 
     async listCleanupCandidates(before, limit) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {

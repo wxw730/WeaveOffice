@@ -437,6 +437,9 @@ async function verify(): Promise<void> {
     )
 
     const failingFiles: FileService = {
+      async prepareDocumentDownload() {
+        throw new Error('Download is not used by this test.')
+      },
       async download() {
         throw new Error('Download is not used by this test.')
       },

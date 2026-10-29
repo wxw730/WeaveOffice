@@ -239,6 +239,7 @@ async function verify(): Promise<void> {
   })
   let imageReadCount = 0
   const files: FileService = {
+    async prepareDocumentDownload() { throw new Error('Not used by export test.') },
     async download(fileId, documentId) {
       imageReadCount += 1
       assert.equal(fileId, imageId)

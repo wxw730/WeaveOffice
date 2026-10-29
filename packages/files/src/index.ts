@@ -20,5 +20,6 @@ export {
   type FileServiceErrorCode,
   type FileStoragePurpose,
   type FileUploadPurpose,
+  type PreparedDocumentFileDownload,
   type UploadFileInput,
 } from './file-service.js'

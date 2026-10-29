@@ -1,0 +1,92 @@
+# 宿主接入接口文档
+
+## 一、宿主模式登录
+
+- **方法**：`POST`
+- **地址**：`/api/v1/auth/host-login`
+- **请求头**：`Content-Type: application/json`
+- **前提**：服务端开启 `AUTH_MODE=host` 或 `hybrid`，无需已有登录态。
+
+### 请求参数
+
+| 参数 | 位置 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- | --- |
+| `userId` | JSON Body | string | 是 | 对应 `sys_user.user_name`。1～36字符，字母或数字开头，后续允许字母、数字、`.`、`_`、`-`；区分大小写 |
+
+```json
+{"userId":"A10001"}
+```
+
+### 返回参数
+
+成功：HTTP `200`。
+
+```json
+{"user":{"userId":"A10001","userName":"张三"}}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `user.userId` | string | 用户标识，来自 `sys_user.user_name` |
+| `user.userName` | string | 用户姓名，来自 `sys_user.real_name` |
+
+响应通过 `Set-Cookie` 写入 `weaveoffice_session`，JSON不返回Token。浏览器须允许Cookie；
+使用同源代理调用时自动保存并在后续请求携带，`fetch` 可设置 `credentials: 'include'`。
+同一用户已有有效Cookie会话时复用，不新增、不续期；没有可复用会话时新建。
+
+## 二、批量新增文档与人员关系
+
+- **方法**：`POST`
+- **地址**：`/api/v1/documents/:documentId/members/batch`
+- **请求头**：`Content-Type: application/json`
+- **认证**：携带 `weaveoffice_session` Cookie；调用者必须是该活动文档的所有者。
+- **用途**：同一Excel／Word文档，一次添加1～3000名用户的权限，不创建文档或用户。
+
+### 请求参数
+
+| 参数 | 位置 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- | --- |
+| `documentId` | Path | string | 是 | 文档UUID，即 `documents.id`，不是 `collaborationKey` |
+| `members` | JSON Body | array | 是 | 1～3000项，同批用户不能重复 |
+| `members[].userId` | JSON Body | string | 是 | `sys_user.user_name`，用户须存在且 `status=1`；格式同宿主登录的 `userId` |
+| `members[].role` | JSON Body | string | 是 | `editor`：可编辑；`viewer`：只读；不能指定 `owner` |
+
+```json
+{
+  "members": [
+    {"userId":"A10001","role":"editor"},
+    {"userId":"A10002","role":"viewer"}
+  ]
+}
+```
+
+### 返回参数
+
+成功：HTTP `200`。以下示例中，A10001为本次新增，A10002原本已存在。
+
+```json
+{
+  "members": [
+    {
+      "userId":"A10001","userName":"张三","role":"editor",
+      "createdAt":"2026-10-28T02:00:00.000Z","updatedAt":"2026-10-28T02:00:00.000Z"
+    },
+    {
+      "userId":"A10002","userName":"李四","role":"viewer",
+      "createdAt":"2026-10-27T02:00:00.000Z","updatedAt":"2026-10-27T02:00:00.000Z"
+    }
+  ],
+  "addedUserIds":["A10001"],
+  "existingUserIds":["A10002"]
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `members` | array | 仅返回本次请求的用户，顺序与请求一致 |
+| `members[].userId` | string | 用户标识 |
+| `members[].userName` | string | 用户姓名 |
+| `members[].role` | string | 实际角色：`owner`、`editor`、`viewer`之一 |
+| `members[].createdAt` / `updatedAt` | string | 关系创建／更新时间，ISO 8601格式 |
+| `addedUserIds` | string[] | 本次新增的用户标识 |
+| `existingUserIds` | string[] | 原本已存在的用户标识，角色和时间戳保持不变 |

@@ -292,15 +292,23 @@ export function registerFileRoutes(
       },
     },
     async (request, reply) => {
-      const authorized = await readAuthorizedAccess(request, authentication)
-      if (!authorized) return sendAuthenticationRequired(reply)
-      if (!authorized.access) return sendAccessDenied(reply)
-
       try {
-        const result = await files.download(
+        const prepared = await files.prepareDocumentDownload(
           request.params.fileId,
-          authorized.access.document.id,
+          request.params.collaborationKey,
         )
+        // Image URLs deliberately work without a session or user-specific ACL.
+        // The joined lookup still enforces active document/file association.
+        // Other files (and missing files) retain the existing authentication.
+        if (!prepared?.publicImage) {
+          const authorized = await readAuthorizedAccess(request, authentication)
+          if (!authorized) return sendAuthenticationRequired(reply)
+          if (!authorized.access) return sendAccessDenied(reply)
+          if (!prepared || prepared.file.documentId !== authorized.access.document.id) {
+            throw new FileServiceError('FILE_NOT_FOUND', '文件不存在或已被删除。')
+          }
+        }
+        const result = await prepared.download()
         return reply
           .header('cache-control', 'private, no-store')
           .header('content-disposition', createContentDisposition(result.file))
