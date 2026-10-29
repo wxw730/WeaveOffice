@@ -34,6 +34,20 @@
 使用同源代理调用时自动保存并在后续请求携带，`fetch` 可设置 `credentials: 'include'`。
 同一用户已有有效Cookie会话时复用，不新增、不续期；没有可复用会话时新建。
 
+### GDT 密文登录
+
+- **方法／地址**：`POST /api/v1/auth/gdt-login`
+- **请求头**：`Content-Type: application/json`
+- **请求参数**：JSON Body 的 `token`，必填 string，1～4096字符；支持标准 Base64 或一次 URL 编码。
+- **处理**：SM4 解密后取第一个逗号前的工号，匹配 `sys_user.user_name`；逗号后内容暂不校验有效期。
+- **响应及会话**：与上面的宿主登录完全相同，返回 `user` 并设置 Cookie；同样需 host/hybrid 模式。
+
+```json
+{"token":"宿主提供的SM4密文"}
+```
+
+不要额外传 `userId` 或姓名；身份从密文解析、姓名从数据库读取，不在响应中返回明文或密钥。
+
 ## 二、批量新增文档与人员关系
 
 - **方法**：`POST`

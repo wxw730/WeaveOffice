@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { cleanupDatabaseTestUsers } from '../../../scripts/test-database-fixtures.js'
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 
 import type { ICellData } from '@univerjs/core'
 import ExcelJS from 'exceljs'
@@ -39,7 +40,7 @@ import {
   createS3ObjectStorage,
   readOptionalObjectStorageConfig,
 } from '@weaveoffice/object-storage'
-import { createSpreadsheetExporter } from '@weaveoffice/spreadsheet-export'
+import { createSpreadsheetExporter, decodeCollaborativeWorkbookUpdateWithFeatures } from '@weaveoffice/spreadsheet-export'
 import {
   createSpreadsheetImporter,
   XLSX_MIME_TYPE,
@@ -436,6 +437,39 @@ async function verify(): Promise<void> {
       '¥#,##0.00',
     )
 
+    const wpsBytes = await readFile(new URL('../../../excel-demo/内嵌图片.xlsx', import.meta.url))
+    const wpsImport = await server.inject({
+      method: 'POST', url: `/api/v1/imports/xlsx?fileName=${encodeURIComponent('内嵌图片.xlsx')}`,
+      headers: { cookie, 'content-type': XLSX_MIME_TYPE }, payload: wpsBytes,
+    })
+    assert.equal(wpsImport.statusCode, 201, wpsImport.body)
+    const wpsId = wpsImport.json<{ document: { id: string } }>().document.id
+    const wpsFiles = await database.queryRows<ImportedFileRow>(
+      'select id, object_key, original_name, content_type, purpose, status from uploaded_files where document_id = ?', [wpsId],
+    )
+    assert.equal(wpsFiles.length, 2, 'Keep the original XLSX and one extracted WPS image')
+    const wpsImage = wpsFiles.find(file => file.purpose === 'image')
+    assert.ok(wpsImage)
+    assert.equal(wpsImage.status, 'ready')
+    const wpsUpdates = await database.queryRows<UpdateRow>(
+      'select revision_no, `update` from yjs_document_updates where document_id = ?', [wpsId],
+    )
+    assert.equal(wpsUpdates.length, 1)
+    const wpsWorkbook = decodeCollaborativeWorkbookUpdateWithFeatures(wpsUpdates[0]!.update, { currentUserId: owner.user.userId, isOwner: true }).workbook
+    const wpsCell = wpsWorkbook.sheets[wpsWorkbook.sheetOrder[0]!]!.cellData?.[0]?.[0]
+    assert.equal(wpsCell?.f, undefined)
+    const wpsDrawing = Object.values(wpsCell?.p?.drawings ?? {})[0] as { source?: string } | undefined
+    assert.equal(parseDocumentFileSource(wpsDrawing?.source ?? '')?.fileId, wpsImage.id)
+    const imageResponse = await server.inject({ method: 'GET', url: `/api/v1/documents/${wpsId}/files/${wpsImage.id}` })
+    assert.equal(imageResponse.statusCode, 200)
+    assert.deepEqual(new Uint8Array(imageResponse.rawPayload), (await objectStorage.getObject(wpsImage.object_key)).body)
+    const wpsExport = await server.inject({ method: 'GET', url: `/api/v1/documents/${wpsId}/export/xlsx`, headers: { cookie } })
+    assert.equal(wpsExport.statusCode, 200, wpsExport.body)
+    const wpsExportedZip = await JSZip.loadAsync(wpsExport.rawPayload)
+    assert.equal(wpsExportedZip.file(/^xl\/media\/[^/]+$/u).length, 1)
+    const wpsSheetXml = await wpsExportedZip.file('xl/worksheets/sheet1.xml')!.async('string')
+    assert.ok(!wpsSheetXml.includes('DISPIMG') && !wpsSheetXml.includes('#NAME?'))
+
     const failingFiles: FileService = {
       async prepareDocumentDownload() {
         throw new Error('Download is not used by this test.')
@@ -483,7 +517,7 @@ async function verify(): Promise<void> {
     assert.equal(afterFailureRows[0]?.count, beforeFailureRows[0]?.count)
 
     console.log(
-      'Document import/export API verification passed: XLSX and DOCX authentication, validation, atomic Yjs persistence, type safety, native cell and floating images embedded from object storage, and downloadable content.',
+      'Document import/export API verification passed: XLSX and DOCX authentication, validation, atomic Yjs persistence, type safety, WPS/native cell and floating images embedded from object storage, and downloadable content.',
     )
   } finally {
     await server.close()

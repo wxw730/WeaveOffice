@@ -4,6 +4,9 @@ import {
   AuthUserIdAlreadyRegisteredError,
   createExpiredSessionCookie,
   createSessionCookie,
+  decryptGdtUserId,
+  GdtTokenDecryptionError,
+  MAX_GDT_TOKEN_LENGTH,
   readSessionToken,
   hashSessionToken,
   type AuthenticatedUser,
@@ -234,6 +237,32 @@ export function registerAuthRoutes(
 
   if (mode !== 'local' && options.hostLogin) {
     const hostLogin = options.hostLogin
+    async function completeHostLogin(userId: string, currentToken: string | null, reply: ApiReply) {
+      reply.header('cache-control', 'no-store')
+      const grant = await hostLogin.login(userId, currentToken)
+      if (!grant) return reply.code(401).send({ error: {
+        code: 'HOST_USER_UNAVAILABLE', message: '宿主用户不存在或已停用。',
+      } })
+      if (grant.revokedSessionTokenHash && options.accessRefresher) {
+        try {
+          await options.accessRefresher.refresh({ sessionTokenHash: grant.revokedSessionTokenHash })
+        } catch {
+          // Keep the original cookie so a retry can re-notify the revoked hash.
+          // Do not leave a fresh, undisclosed session behind on normal failures.
+          try { await authentication.logout(grant.token) } catch {
+            server.log.error(null, 'Failed to discard an unissued host session; it will expire normally.')
+          }
+          server.log.error(null, 'Host session switch committed, but collaboration refresh failed.')
+          return reply.code(503).send({ error: {
+            code: 'HOST_SESSION_SWITCH_REFRESH_FAILED',
+            message: '旧会话已撤销，但协作连接更新未完成。请重试宿主登录；若仍失败请联系管理员。',
+          } })
+        }
+      }
+      setSessionCookie(reply, grant, secureCookies)
+      return { user: grant.user }
+    }
+
     server.post<{ Body: { userId: string } }>(
       '/api/v1/auth/host-login',
       { schema: {
@@ -242,29 +271,31 @@ export function registerAuthRoutes(
         response: { 200: authResponseSchema, 401: errorResponseSchema, 503: errorResponseSchema },
       } },
       async (request, reply) => {
+        return completeHostLogin(request.body.userId, readSessionToken(request.headers.cookie), reply)
+      },
+    )
+
+    server.post<{ Body: { token: string } }>(
+      '/api/v1/auth/gdt-login',
+      { schema: {
+        body: { type: 'object', additionalProperties: false, required: ['token'],
+          properties: { token: { type: 'string', minLength: 1, maxLength: MAX_GDT_TOKEN_LENGTH } } },
+        response: { 200: authResponseSchema, 401: errorResponseSchema, 503: errorResponseSchema },
+      } },
+      async (request, reply) => {
         reply.header('cache-control', 'no-store')
-        const grant = await hostLogin.login(request.body.userId, readSessionToken(request.headers.cookie))
-        if (!grant) return reply.code(401).send({ error: {
-          code: 'HOST_USER_UNAVAILABLE', message: '宿主用户不存在或已停用。',
-        } })
-        if (grant.revokedSessionTokenHash && options.accessRefresher) {
-          try {
-            await options.accessRefresher.refresh({ sessionTokenHash: grant.revokedSessionTokenHash })
-          } catch {
-            // Keep the original cookie so a retry can re-notify the revoked hash.
-            // Do not leave a fresh, undisclosed session behind on normal failures.
-            try { await authentication.logout(grant.token) } catch {
-              server.log.error(null, 'Failed to discard an unissued host session; it will expire normally.')
-            }
-            server.log.error(null, 'Host session switch committed, but collaboration refresh failed.')
-            return reply.code(503).send({ error: {
-              code: 'HOST_SESSION_SWITCH_REFRESH_FAILED',
-              message: '旧会话已撤销，但协作连接更新未完成。请重试宿主登录；若仍失败请联系管理员。',
+        let userId: string
+        try {
+          userId = decryptGdtUserId(request.body.token)
+        } catch (error) {
+          if (error instanceof GdtTokenDecryptionError) {
+            return reply.code(401).send({ error: {
+              code: 'GDT_TOKEN_INVALID', message: '登录凭证无效，请重新从宿主进入。',
             } })
           }
+          throw error
         }
-        setSessionCookie(reply, grant, secureCookies)
-        return { user: grant.user }
+        return completeHostLogin(userId, readSessionToken(request.headers.cookie), reply)
       },
     )
   }

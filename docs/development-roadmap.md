@@ -665,6 +665,25 @@ Univer OSS `1.0.2` 的表格/文档功能对标基线、协同与文件转换边
 
 ## 6. 当前开发焦点
 
+2026-10-29：补齐 WPS 独立字面量 `DISPIMG(...,1)`／`_xlfn.DISPIMG(...,1)` 单元格图片导入。
+从 XLSX 内部元数据与关联提取媒体，映射为 Univer 原生单元格图片并保留样式、尺寸、合并格；
+复用既有文件存储、Yjs、刷新与撤销链路，导出仍为单元格内定位的标准浮动图片。普通公式与
+文本不改写，缺失／不支持资源保留公式并警告，不访问外部关联。未增加 Univer 插件、补丁或
+DDL；标准独立转换部署只需更新 Conversion，旧错误导入文档需重新导入。专项、双浏览器及真实存储验证见
+[WPS 单元格图片导入兼容](./wps-cell-image-import.md)。
+
+2026-10-29：用户确认 GDT 明文逗号前为工号后，接入 `POST /api/v1/auth/gdt-login`，JSON 仅收
+`token`；解密后以原宿主规则验证工号，逗号后内容不作时间或有效期校验。与 host-login 共享
+同一用户校验、固定有效期 Session 复用／切换、旧会话全分片通知及 Cookie 处理；两种入口均
+仅在 host/hybrid 开放，不加前端按钮，不改 DDL／依赖／ConfigMap。仅需更新 API，固定密钥
+暂留服务端。接口说明和解密／HTTP／真实 MySQL 回归见[GDT 登录说明](./gdt-token-decryption.md)。
+
+2026-10-29：按用户分阶段要求，先新增服务端 GDT token 解密函数，不注册 `gdt-login`、不改
+`host-login`、不创建 Session 或查询数据库。示例匹配 SM4-CBC／PKCS#7，Base64 解码的固定
+密钥同时作为 IV，支持标准 Base64 或一次 URL 编码；完整返回 UTF-8 字符串，不擅自拆分工号
+或处理时间有效性。使用 Node 原生 crypto，无新增依赖；待用户确认明文后再开发登录逻辑。
+参数验证、样例重新加密与正式认证边界见[GDT 解密阶段说明](./gdt-token-decryption.md)。
+
 2026-10-29：按用户确认的访问策略，图片 GET 使用一次文件／有效文档联查，只有 `purpose=image`
 且 MIME 为 PNG/JPEG/GIF/WebP/BMP 才免 Session 与用户文档权限检查；继续检查 ready、未删除、
 bucket 和文档归属。元数据在鉴权分流后复用，不二次查询；非图片下载、所有上传、服务端导出与

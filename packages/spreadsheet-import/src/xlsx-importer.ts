@@ -16,6 +16,7 @@ import type {
   IBorderStyleData,
   ICellData,
   IColumnData,
+  IDocDrawingBase,
   IDocumentData,
   IRange,
   IRowData,
@@ -42,6 +43,8 @@ import ExcelJS, {
 import JSZip from 'jszip'
 import {
   createDocumentFileSource,
+  DOCUMENT_CUSTOM_BLOCK_TOKEN,
+  OfficeConversionError,
   MAX_XLSX_FILE_SIZE_BYTES,
   DEFAULT_OFFICE_CONVERSION_LIMITS,
   type OfficeConversionLimits,
@@ -52,6 +55,7 @@ import {
   type SpreadsheetInterchangeSheetFeatures,
   type SpreadsheetInterchangeSharedFilter,
 } from '@weaveoffice/shared'
+import { parseWpsImageFormula, readWpsCellImages, type WpsCellImageReference } from './wps-cell-images.js'
 
 export { MAX_XLSX_FILE_SIZE_BYTES, XLSX_MIME_TYPE } from '@weaveoffice/shared'
 
@@ -142,6 +146,14 @@ export interface SpreadsheetImporter {
 interface CellPosition {
   row: number
   column: number
+}
+
+interface ImportedCellImage extends WpsCellImageReference {
+  file: SpreadsheetImportedImageFile
+}
+
+interface WpsImageResolver {
+  resolve(formula: string): ImportedCellImage | undefined
 }
 
 interface WorksheetModelWithRows {
@@ -722,6 +734,31 @@ function createCellDocument(
   }
 }
 
+function createCellImageDocument(image: ImportedCellImage, width: number, height: number): IDocumentData {
+  const document = createCellDocument(DOCUMENT_CUSTOM_BLOCK_TOKEN, [])
+  const drawingId = randomUUID()
+  const scale = Math.min(Math.max(1, width - 4) / image.width, Math.max(1, height - 4) / image.height)
+  const size = { width: image.width * scale, height: image.height * scale }
+  const drawing: IDocDrawingBase & { imageSourceType: 'UUID'; source: string } = {
+    unitId: document.id, subUnitId: document.id, drawingId, drawingType: 0,
+    imageSourceType: 'UUID', source: createDocumentFileSource(image.file.fileId, image.file.extension),
+    transform: size,
+    docTransform: { size, positionH: { relativeFrom: 0, posOffset: 0 }, positionV: { relativeFrom: 0, posOffset: 0 }, angle: 0 },
+    layoutType: 0, behindDoc: BOOLEAN_FALSE, title: '', description: '',
+  }
+  document.body!.customBlocks = [{ startIndex: 0, blockId: drawingId }]
+  document.drawings = { [drawingId]: drawing }
+  document.drawingsOrder = [drawingId]
+  // Univer's native cell-image interceptor updates pageSize in place while
+  // fitting the image. Keep this object present and JSON-safe in the snapshot;
+  // the renderer supplies its own unbounded page dimensions at runtime.
+  document.documentStyle = {
+    pageSize: { width: size.width, height: size.height },
+    marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
+  }
+  return document
+}
+
 function createRichTextCellDocument(
   richText: readonly RichText[],
   style: IStyleData | undefined,
@@ -1200,11 +1237,10 @@ async function readRawWorksheetNotes(
 }
 
 async function readRawWorksheetFilters(
-  data: Uint8Array,
+  zip: JSZip,
   worksheets: readonly Worksheet[],
 ): Promise<RawWorksheetFilterResult[]> {
   try {
-    const zip = await JSZip.loadAsync(data)
     const paths = await readWorksheetXmlPaths(zip)
     const results = await Promise.all(
       worksheets.map(async (worksheet, index) => {
@@ -1420,6 +1456,8 @@ interface MergedAutoHeightRequirement {
 function calculateWorksheetAutoRowHeights(
   worksheet: Worksheet,
   merges: readonly IRange[],
+  cellImages: Map<string, ImportedCellImage>,
+  wpsImages?: WpsImageResolver,
 ): Map<number, number> {
   const defaultRowHeight = pointsToPixels(
     worksheet.properties.defaultRowHeight ?? 15,
@@ -1439,6 +1477,10 @@ function calculateWorksheetAutoRowHeights(
 
       const cell = worksheet.getCell(cellModel.address)
       if (cell.type === ExcelJS.ValueType.Merge) continue
+      const image = cell.type === ExcelJS.ValueType.Formula ? wpsImages?.resolve(cell.formula) : undefined
+      // Reuse this existing scan; do not measure DISPIMG's cached text or
+      // add another whole-worksheet traversal for image recognition.
+      if (image) { cellImages.set(cellModel.address, image); continue }
       if (worksheet.getRow(position.row + 1).height !== undefined) continue
 
       const merge = mergeStarts.get(`${position.row}:${position.column}`)
@@ -1570,7 +1612,8 @@ function readEmbeddedImage(
   image: Image,
   imageId: number,
 ): SpreadsheetImportedImageFile | undefined {
-  const extension = image.extension === 'jpeg' ? 'jpeg' : image.extension
+  const sourceExtension = image.extension.toLowerCase()
+  const extension = sourceExtension === 'jpg' ? 'jpeg' : sourceExtension
   if (!['gif', 'jpeg', 'png'].includes(extension)) return undefined
   const contentType = `image/${extension}` as SpreadsheetImportedImageFile['contentType']
   let body: Uint8Array | undefined
@@ -1588,7 +1631,7 @@ function readEmbeddedImage(
   return {
     body,
     contentType,
-    extension,
+    extension: extension as SpreadsheetImportedImageFile['extension'],
     fileId,
     originalName: `excel-image-${imageId + 1}.${extension}`,
   }
@@ -1732,6 +1775,7 @@ function mapWorksheet(
   dataValidations: readonly SpreadsheetInterchangeDataValidationRule[] = [],
   images: readonly SpreadsheetInterchangeImage[] = [],
   limits = DEFAULT_OFFICE_CONVERSION_LIMITS,
+  wpsImages?: WpsImageResolver,
 ): Partial<IWorksheetData> {
   const merges = worksheet.model.merges
     .map(parseMerge)
@@ -1776,9 +1820,11 @@ function mapWorksheet(
   const cellData: NonNullable<IWorksheetData['cellData']> = {}
   const rowData: NonNullable<IWorksheetData['rowData']> = {}
   const columnData: NonNullable<IWorksheetData['columnData']> = {}
-  const autoRowHeights = calculateWorksheetAutoRowHeights(worksheet, merges)
-
   const worksheetModel = worksheet.model as unknown as WorksheetModelWithRows
+  const cellImages = new Map<string, ImportedCellImage>()
+  const autoRowHeights = calculateWorksheetAutoRowHeights(worksheet, merges, cellImages, wpsImages)
+  const mergeStarts = new Map(merges.map(range => [`${range.startRow}:${range.startColumn}`, range]))
+
   for (const row of worksheetModel.rows ?? []) {
     for (const cellModel of row.cells) {
       const position = parseCellPosition(cellModel.address)
@@ -1803,7 +1849,17 @@ function mapWorksheet(
 
       const rowCells = cellData[position.row] ?? {}
       const richText = getCellRichText(cell.value)
-      const cellDocument = richText
+      const image = cellImages.get(cellModel.address)
+      const merge = image ? mergeStarts.get(`${position.row}:${position.column}`) : undefined
+      let imageHeight = 0
+      if (image) {
+        for (let row = position.row; row <= (merge?.endRow ?? position.row); row++) {
+          imageHeight += getWorksheetRowHeight(worksheet, row)
+        }
+      }
+      const cellDocument = image
+        ? createCellImageDocument(image, getMergedCellWidth(worksheet, merge, position.column), imageHeight)
+        : richText
         ? createRichTextCellDocument(richText, style, themeColors)
         : typeof value?.v === 'string'
           ? createMultilineCellDocument(value.v, style)
@@ -1933,8 +1989,12 @@ export async function importXlsxWorkbook(
   const contentCellCount = { value: 0 }
   const date1904 = source.properties.date1904 === true
   const themeColors = parseThemeColors(source)
-  const rawFilters = await readRawWorksheetFilters(data, source.worksheets)
-  const warnings: string[] = rawFilters.flatMap((result) => result.warnings)
+  const zip = await JSZip.loadAsync(data)
+  const rawFilters = await readRawWorksheetFilters(zip, source.worksheets)
+  const wpsCatalog = await readWpsCellImages(zip, limits)
+  const warnings: string[] = [...rawFilters.flatMap((result) => result.warnings), ...wpsCatalog.warnings]
+  const mediaIdsByPath = new Map(source.model.media.map((media, index) => [`xl/media/${media.name}.${media.extension}`, index]))
+  const resolvedWpsImages = new Map<string, ImportedCellImage | undefined>()
 
   for (let index = 0; index < source.worksheets.length; index += 1) {
     const worksheet = source.worksheets[index]
@@ -1950,6 +2010,31 @@ export async function importXlsxWorkbook(
     warnings.push(...dataValidationResult.warnings)
     warnings.push(...imageResult.warnings)
     warnings.push(...collectWorksheetStyleWarnings(worksheet))
+    const wpsWarnings = new Set<string>()
+    const wpsResolver: WpsImageResolver = {
+      resolve(formula) {
+        if (!/\bDISPIMG\s*\(/iu.test(formula)) return undefined
+        const id = parseWpsImageFormula(formula)
+        if (id === undefined) {
+          wpsWarnings.add(`工作表“${worksheet.name}”包含非独立字面量或不支持模式的 DISPIMG，已保留原公式。`)
+          return undefined
+        }
+        if (!resolvedWpsImages.has(id)) {
+          const reference = wpsCatalog.images.get(id)
+          const mediaId = reference ? mediaIdsByPath.get(reference.path) : undefined
+          let file = mediaId !== undefined ? imageFilesByMediaId.get(mediaId) : undefined
+          if (!file && mediaId !== undefined) {
+            const sourceImage = source.getImage(mediaId)
+            if (sourceImage) file = readEmbeddedImage(sourceImage, mediaId)
+            if (file) imageFilesByMediaId.set(mediaId, file)
+          }
+          resolvedWpsImages.set(id, reference && file ? { ...reference, file } : undefined)
+        }
+        const image = resolvedWpsImages.get(id)
+        if (!image) wpsWarnings.add(`工作表“${worksheet.name}”的部分 WPS 单元格图片资源、尺寸或格式无法读取，相关 DISPIMG 已保留原公式。`)
+        return image
+      },
+    }
     sheetOrder.push(sheetId)
     sheets[sheetId] = mapWorksheet(
       worksheet,
@@ -1961,7 +2046,9 @@ export async function importXlsxWorkbook(
       dataValidationResult.rules,
       imageResult.images,
       limits,
+      wpsResolver,
     )
+    warnings.push(...wpsWarnings)
     const rawNotes = rawFilters[index]?.notes
     const notes = rawNotes ?? mapWorksheetNotes(worksheet)
     if (!rawNotes && notes.length > 0) {
@@ -1988,6 +2075,12 @@ export async function importXlsxWorkbook(
       }
     }
   }
+  const imageFiles = [...imageFilesByMediaId.values()]
+  if (
+    imageFiles.length > limits.maxImages ||
+    imageFiles.some(image => image.body.byteLength > limits.maxImageBytes) ||
+    imageFiles.reduce((size, image) => size + image.body.byteLength, 0) > limits.maxImageTotalBytes
+  ) throw new OfficeConversionError('CONVERSION_RESOURCE_LIMIT', '导入图片超过数量或字节限制。', 413)
   return {
     workbook: {
       id: options.workbookId ?? randomUUID(),
@@ -2000,7 +2093,7 @@ export async function importXlsxWorkbook(
       sheets,
     },
     features: { sheets: featureSheets },
-    imageFiles: [...imageFilesByMediaId.values()],
+    imageFiles,
     stats: {
       sheetCount: sheetOrder.length,
       populatedCellCount: populatedCellCount.value,
