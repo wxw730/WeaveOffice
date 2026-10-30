@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 import type { FUniver } from '@univerjs/core/facade'
+import type { IStyleData } from '@univerjs/core'
 import type { WebsocketCollaborationSession } from '../apps/web/src/features/collaborative-sheet/collaboration/websocket-collaboration-session'
 import type { StandaloneSpreadsheetSession } from '../apps/web/src/features/collaborative-sheet/services/create-standalone-spreadsheet'
 
@@ -12,6 +13,7 @@ declare global {
       session: StandaloneSpreadsheetSession
       mutations: string[]
       background(): string | undefined
+      conditionalStyle(row?: number, column?: number): IStyleData | undefined
     }
   }
 }
@@ -96,9 +98,9 @@ test('image service bounds cache, cleans failed entries and releases only consum
     oldestEvicted: true, pasteReleased: true, disposedPreview: true, cacheCleared: true, uniqueRevocations: true })
 })
 
-async function mountConditionalFormatting(page: Page, room: string, userId: string): Promise<void> {
+async function mountConditionalFormatting(page: Page, room: string, userId: string, readOnly = false): Promise<void> {
   await page.goto('/login')
-  await page.evaluate(async ({ room, userId }) => {
+  await page.evaluate(async ({ room, userId, readOnly }) => {
     const dataPath = '/src/features/collaborative-sheet/data/blank-workbook.ts'
     const connectionPath = '/src/features/collaborative-sheet/collaboration/websocket-collaboration-session.ts'
     const editorPath = '/src/features/collaborative-sheet/services/create-standalone-spreadsheet.ts'
@@ -125,6 +127,7 @@ async function mountConditionalFormatting(page: Page, room: string, userId: stri
       session = await editor.createStandaloneSpreadsheet(host, collaboration.workbook.toWorkbookData(), {
         collaborativeWorkbook: collaboration.workbook, collaborationAwareness: collaboration.awareness,
         user: { id: userId, name: userId },
+        readOnly,
       })
     } finally { facade.FUniver.newAPI = newAPI }
     if (!captured) throw new Error('Could not capture native Facade.')
@@ -138,6 +141,7 @@ async function mountConditionalFormatting(page: Page, room: string, userId: stri
       if (/^sheet\.mutation\.(set|add|delete)-conditional-rule$/u.test(command.id)) mutations.push(command.id)
     })
     window.__AUD_CF_TEST__ = { api, collaboration, session, mutations,
+      conditionalStyle: (row = 0, column = 0) => conditional.composeStyle(workbook.getId(), worksheet.getSheetId(), row, column)?.style,
       background: () => {
         const background = conditional.composeStyle(workbook.getId(), worksheet.getSheetId(), 0, 0)?.style?.bg?.rgb
         if (!background) return undefined
@@ -146,7 +150,180 @@ async function mountConditionalFormatting(page: Page, room: string, userId: stri
         return swatch.style.backgroundColor
       } }
     window.addEventListener('pagehide', () => { listener.dispose(); session.dispose(); collaboration.destroy() }, { once: true })
-  }, { room, userId })
+  }, { room, userId, readOnly })
+}
+
+test('1.3 native stop-if-true checkbox synchronizes calculation, undo, late viewer and refresh', async ({ browser }) => {
+  const a = await browser.newPage(), b = await browser.newPage(), viewer = await browser.newPage()
+  const room = `stop-if-true-${randomUUID()}`
+  const errors: string[] = []
+  for (const page of [a, b, viewer]) page.on('pageerror', error => errors.push(error.message))
+  const stopped = (page: Page) => page.evaluate(() => window.__AUD_CF_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!.getConditionalFormattingRules()[0]?.stopIfTrue === true)
+  const lowerBorder = (page: Page) => page.evaluate(() => !!window.__AUD_CF_TEST__!.conditionalStyle()?.bd?.b)
+  try {
+    await mountConditionalFormatting(a, room, 'Alice')
+    await mountConditionalFormatting(b, room, 'Bob')
+    await a.evaluate(() => {
+      const state = window.__AUD_CF_TEST__!
+      const sheet = state.api.getActiveWorkbook()!.getActiveSheet()!
+      sheet.getRange('A1').setValue(123)
+      const ranges = [sheet.getRange('A1').getRange()]
+      const lower = sheet.newConditionalFormattingRule().whenNumberGreaterThan(0).setRanges(ranges).setFontColor('#0000ff').build()
+      if (lower.rule.type !== 'highlightCell') throw new Error('Expected highlight rule')
+      // A property the native editor does not fill with a default: font color
+      // alone is unsuitable because that editor initializes a missing color.
+      lower.rule.style.bd = { b: { s: 1, cl: { rgb: '#0000ff' } } }
+      sheet.addConditionalFormattingRule(lower)
+      sheet.addConditionalFormattingRule(sheet.newConditionalFormattingRule().whenNumberGreaterThan(100).setRanges(ranges).setBackground('#ff0000').build())
+      sheet.setActiveRange(sheet.getRange('A1'))
+      state.session.testDriver.stopUndoCapturing()
+      state.api.executeCommand('sheet.operation.open.conditional.formatting.panel', { value: 2 })
+    })
+    await expect.poll(() => lowerBorder(b)).toBe(true)
+    // Native rule manager -> rule editor -> actual checkbox -> native submit.
+    await a.getByText('大于100', { exact: true }).click()
+    const checkbox = a.getByRole('checkbox', { name: '如果为真则停止' })
+    await expect(checkbox).not.toBeChecked()
+    await a.getByText('如果为真则停止', { exact: true }).click()
+    await expect(checkbox).toBeChecked()
+    await a.getByRole('button', { name: '确认', exact: true }).click()
+    for (const page of [a, b]) {
+      await expect.poll(() => stopped(page)).toBe(true)
+      await expect.poll(() => lowerBorder(page)).toBe(false)
+      await expect.poll(() => page.evaluate(() => window.__AUD_CF_TEST__!.background())).toBe('rgb(255, 0, 0)')
+    }
+    await a.evaluate(() => { const d = window.__AUD_CF_TEST__!.session.testDriver; d.stopUndoCapturing(); d.undoShared() })
+    await expect.poll(() => stopped(b)).toBe(false)
+    await expect.poll(() => lowerBorder(b)).toBe(true)
+    await a.evaluate(() => window.__AUD_CF_TEST__!.session.testDriver.redoShared())
+    await expect.poll(() => stopped(b)).toBe(true)
+    await mountConditionalFormatting(viewer, room, 'Viewer', true)
+    await expect.poll(() => stopped(viewer)).toBe(true)
+    await expect.poll(() => lowerBorder(viewer)).toBe(false)
+    // A non-matching stop rule must not prevent the later matching rule.
+    await b.evaluate(() => window.__AUD_CF_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!.getRange('A1').setValue(50))
+    for (const page of [a, b, viewer]) await expect.poll(() => lowerBorder(page)).toBe(true)
+    await mountConditionalFormatting(b, room, 'Bob')
+    await expect.poll(() => stopped(b)).toBe(true)
+    await expect.poll(() => lowerBorder(b)).toBe(true)
+    await b.evaluate(() => {
+      const state = window.__AUD_CF_TEST__!
+      state.api.getActiveWorkbook()!.getActiveSheet()!.getRange('A1').setValue(123)
+      state.api.executeCommand('sheet.operation.open.conditional.formatting.panel', { value: 2 })
+    })
+    await expect.poll(() => lowerBorder(viewer)).toBe(false)
+    await b.getByText('大于100', { exact: true }).click()
+    await expect(b.getByRole('checkbox', { name: '如果为真则停止' })).toBeChecked()
+    await b.getByText('如果为真则停止', { exact: true }).click()
+    await b.getByRole('button', { name: '确认', exact: true }).click()
+    for (const page of [a, b, viewer]) {
+      await expect.poll(() => stopped(page)).toBe(false)
+      await expect.poll(() => lowerBorder(page)).toBe(true)
+    }
+    const vector = await a.evaluate(() => window.__AUD_CF_TEST__!.session.testDriver.getCollaborationStateVector())
+    await b.waitForTimeout(300)
+    expect(await b.evaluate(() => window.__AUD_CF_TEST__!.session.testDriver.getCollaborationStateVector())).toBe(vector)
+    expect(errors).toEqual([])
+  } finally { await a.close(); await b.close(); await viewer.close() }
+})
+
+test('1.3 stop-if-true native scope and matched empty-style semantics', async ({ page }) => {
+  await mountConditionalFormatting(page, `stop-scope-${randomUUID()}`, 'Scope')
+  for (const value of [3, 4, 5, 6, 7, 8]) {
+    await page.evaluate(value => window.__AUD_CF_TEST__!.api.executeCommand('sheet.operation.open.conditional.formatting.panel', { value }), value)
+    await expect(page.getByRole('checkbox', { name: '如果为真则停止' })).toHaveCount(value <= 5 ? 1 : 0)
+    await page.getByRole('button', { name: '取消', exact: true }).click()
+  }
+  await page.evaluate(() => {
+    const sheet = window.__AUD_CF_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!
+    sheet.getRange('A1').setValue(123)
+    const ranges = [sheet.getRange('A1').getRange()]
+    sheet.addConditionalFormattingRule(sheet.newConditionalFormattingRule().whenNumberGreaterThan(0).setRanges(ranges).setBackground('#ff0000').build())
+    const empty = sheet.newConditionalFormattingRule().whenNumberGreaterThan(100).setRanges(ranges).build()
+    if (empty.rule.type !== 'highlightCell') throw new Error('Expected highlight rule')
+    empty.rule.style = {}
+    empty.stopIfTrue = true
+    sheet.addConditionalFormattingRule(empty)
+  })
+  await expect.poll(() => page.evaluate(() => window.__AUD_CF_TEST__!.background() ?? null)).toBeNull()
+})
+
+test('1.3 style-only commands preserve numeric-looking text across peers and reload', async ({ browser }) => {
+  const a = await browser.newPage(), b = await browser.newPage()
+  const room = `style-text-${randomUUID()}`
+  const values = ['0014', '12345678901234567890', 'TRUE', '=not-a-formula']
+  const cells = (page: Page) => page.evaluate(() => {
+    const sheet = window.__AUD_CF_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!
+    return [0, 1, 2, 3].map(row => {
+      const cell = sheet.getRange(row, 0).getCellData()
+      return { v: cell?.v, t: cell?.t, f: cell?.f ?? null }
+    })
+  })
+  try {
+    await mountConditionalFormatting(a, room, 'Alice'); await mountConditionalFormatting(b, room, 'Bob')
+    await a.evaluate(values => {
+      const sheet = window.__AUD_CF_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!
+      values.forEach((v, row) => sheet.getRange(row, 0).setValue({ v, t: 1 }))
+      sheet.getRange('A1:A4').setFontWeight('bold').setBackground('#ffff00').setFontSize(14)
+    }, values)
+    const expected = values.map(v => ({ v, t: 1, f: null }))
+    for (const page of [a, b]) await expect.poll(() => cells(page)).toEqual(expected)
+    await mountConditionalFormatting(b, room, 'Bob')
+    await expect.poll(() => cells(b)).toEqual(expected)
+  } finally { await a.close(); await b.close() }
+})
+
+test('1.3 narrow desktop More keeps hidden commands usable and synchronized', async ({ browser }) => {
+  const a = await browser.newPage({ viewport: { width: 850, height: 960 } }), b = await browser.newPage()
+  const room = `overflow-${randomUUID()}`
+  try {
+    await mountConditionalFormatting(a, room, 'Alice'); await mountConditionalFormatting(b, room, 'Bob')
+    await a.evaluate(() => {
+      const sheet = window.__AUD_CF_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!
+      sheet.getRange('A1').setValue('narrow desktop wrap')
+      sheet.setActiveRange(sheet.getRange('A1'))
+    })
+    const wrap = a.locator('[data-u-command="sheet.command.set-text-wrap"]:visible')
+    await expect(wrap).toHaveCount(0)
+    await a.getByRole('toolbar', { name: '开始', exact: true }).getByRole('button', { name: '更多', exact: true }).click()
+    await expect(wrap).toBeVisible()
+    await wrap.click()
+    await a.getByText('自动换行', { exact: true }).click()
+    for (const page of [a, b]) await expect.poll(() => page.evaluate(() => window.__AUD_CF_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!.getRange('A1').getWrap())).toBe(true)
+    await a.getByRole('tab', { name: '插入', exact: true }).click()
+    for (const label of ['数据条', '图标集']) await expect(a.getByRole('button', { name: label, exact: true })).toHaveCount(0)
+  } finally { await a.close(); await b.close() }
+})
+
+for (const kind of ['formula', 'rank'] as const) {
+  test(`1.3 ${kind} stop rule recalculates matching cells on both peers`, async ({ browser }) => {
+    const a = await browser.newPage(), b = await browser.newPage()
+    const room = `stop-${kind}-${randomUUID()}`
+    const font = (page: Page, row: number) => page.evaluate(row => !!window.__AUD_CF_TEST__!.conditionalStyle(row)?.cl, row)
+    try {
+      await mountConditionalFormatting(a, room, 'Alice'); await mountConditionalFormatting(b, room, 'Bob')
+      await a.evaluate(kind => {
+        const sheet = window.__AUD_CF_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!
+        sheet.getRange('A1').setValue(10); sheet.getRange('A2').setValue(20)
+        const ranges = [sheet.getRange('A1:A2').getRange()]
+        sheet.addConditionalFormattingRule(sheet.newConditionalFormattingRule().whenNumberGreaterThan(0).setRanges(ranges).setFontColor('#0000ff').build())
+        const builder = sheet.newConditionalFormattingRule()
+        const rule = (kind === 'formula' ? builder.whenFormulaSatisfied('=A1>15') : builder.setRank({ isBottom: false, isPercent: false, value: 1 }))
+          .setRanges(ranges).setBackground('#ff0000').build()
+        rule.stopIfTrue = true
+        sheet.addConditionalFormattingRule(rule)
+      }, kind)
+      for (const page of [a, b]) {
+        await expect.poll(() => font(page, 0)).toBe(true)
+        await expect.poll(() => font(page, 1)).toBe(false)
+      }
+      await b.evaluate(() => window.__AUD_CF_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!.getRange('A1').setValue(30))
+      for (const page of [a, b]) {
+        await expect.poll(() => font(page, 0)).toBe(false)
+        await expect.poll(() => font(page, 1)).toBe(kind === 'rank')
+      }
+    } finally { await a.close(); await b.close() }
+  })
 }
 
 test('native conditional style edit is incremental on a peer and preserves undo/redo, priority and refresh', async ({ browser }) => {

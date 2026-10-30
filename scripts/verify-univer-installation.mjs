@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 // Check the actual installed packages, not just the application's manifest.
-const expectedVersion = '1.2.0'
+const expectedVersion = '1.3.0'
 const expectedIconsVersion = '1.46.0'
 const readJson = async path => JSON.parse(await readFile(resolve(path), 'utf8'))
 const lock = await readJson('package-lock.json')
@@ -46,7 +46,7 @@ for (const format of ['es/index.js', 'index.js', 'cjs/index.js']) {
   const end = ui.indexOf('function useContextGroupHiddenStates', start)
   assert.ok(start >= 0 && end > start, `${format}: missing native context-menu implementation`)
   const handlers = [...ui.slice(start, end).matchAll(
-    /\tconst scheduleSubmenuClose = [^\n]+\n\t\tcloseSubmenu\(\);\n\t\}, \[clearSubmenuCloseTimer, closeSubmenu\]\);/g,
+    /\tconst scheduleSubmenuClose = [^\n]+\n\t\tclearSubmenuCloseTimer\(\);\n\t\tsubmenuCloseTimerRef\.current = setTimeout\(\(\) => \{\n\t\t\tvar _submenuElementRef\$cu;\n\t\t\tsubmenuCloseTimerRef\.current = null;\n\t\t\tif \(!\(\(_submenuElementRef\$cu = submenuElementRef\.current\) === null \|\| _submenuElementRef\$cu === void 0 \? void 0 : _submenuElementRef\$cu\.contains\(document\.activeElement\)\)\) closeSubmenu\(\);\n\t\t\}, 0\);\n\t\}, \[clearSubmenuCloseTimer, closeSubmenu\]\);/g,
   )]
   assert.equal(handlers.length, 1, `${format}: instant submenu patch is missing`)
 

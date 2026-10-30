@@ -1769,6 +1769,7 @@ test('native conditional formatting synchronizes with stable ranges and survives
         cfId,
         priority: 0,
         ranges: [{ startRow: 5, endRow: 6, startColumn: 4, endColumn: 4 }],
+        stopIfTrue: false,
         subType: 'number',
         type: 'highlightCell',
       },

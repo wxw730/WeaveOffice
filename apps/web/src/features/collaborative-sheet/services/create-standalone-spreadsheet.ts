@@ -221,6 +221,7 @@ export interface SpreadsheetDataValidationSnapshot {
 export interface SpreadsheetConditionalFormattingSnapshot {
   cfId: string
   priority: number
+  stopIfTrue: boolean
   ranges: SpreadsheetRangeSnapshot[]
   subType?: string
   type: string
@@ -1114,6 +1115,7 @@ export async function createStandaloneSpreadsheet(
       return rules.map((rule, priority) => ({
         cfId: rule.cfId,
         priority,
+        stopIfTrue: rule.stopIfTrue === true,
         ranges: structuredClone(rule.ranges),
         type: rule.rule.type,
         ...('subType' in rule.rule && typeof rule.rule.subType === 'string'

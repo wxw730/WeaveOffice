@@ -1,7 +1,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-const expectedUniverUiVersion = '1.2.0'
+const expectedUniverUiVersion = '1.3.0'
 const univerUiBundlePaths = [
   'node_modules/@univerjs/ui/lib/es/index.js',
   'node_modules/@univerjs/ui/lib/index.js',
@@ -10,9 +10,9 @@ const univerUiBundlePaths = [
 const contextMenuStart = 'function ContextMenuMenuItem(props) {'
 const contextMenuEnd = 'function useContextGroupHiddenStates'
 const delayedSubmenuClosePattern =
-  /(\tconst scheduleSubmenuClose = [^\n]+\n)\t\tclearSubmenuCloseTimer\(\);\n\t\tsubmenuCloseTimerRef\.current = setTimeout\(\(\) => \{\n\t\t\tsubmenuCloseTimerRef\.current = null;\n\t\t\tcloseSubmenu\(\);\n\t\t\}, 500\);(\n\t\}, \[clearSubmenuCloseTimer, closeSubmenu\]\);)/g
+  /(\tconst scheduleSubmenuClose = [^\n]+\n\t\tclearSubmenuCloseTimer\(\);\n\t\tsubmenuCloseTimerRef\.current = setTimeout\(\(\) => \{\n\t\t\tvar _submenuElementRef\$cu;\n\t\t\tsubmenuCloseTimerRef\.current = null;\n\t\t\tif \(!\(\(_submenuElementRef\$cu = submenuElementRef\.current\) === null \|\| _submenuElementRef\$cu === void 0 \? void 0 : _submenuElementRef\$cu\.contains\(document\.activeElement\)\)\) closeSubmenu\(\);\n\t\t\}, )500(\);\n\t\}, \[clearSubmenuCloseTimer, closeSubmenu\]\);)/g
 const immediateSubmenuClosePattern =
-  /\tconst scheduleSubmenuClose = [^\n]+\n\t\tcloseSubmenu\(\);\n\t\}, \[clearSubmenuCloseTimer, closeSubmenu\]\);/g
+  new RegExp(delayedSubmenuClosePattern.source.replace(')500(', ')0('), 'g')
 
 const packageJson = JSON.parse(
   await readFile(resolve('node_modules/@univerjs/ui/package.json'), 'utf8'),
@@ -51,7 +51,9 @@ for (const bundlePath of univerUiBundlePaths) {
   if (delayedCloseCount === 1 && immediateCloseCount === 0) {
     patchedContextMenuSection = patchedContextMenuSection.replace(
       delayedSubmenuClosePattern,
-      '$1\t\tcloseSubmenu();$2',
+      // Keep 1.3's native keyboard-focus protection and cancellable timer.
+      // Only remove the visible 500 ms pointer-switching delay.
+      (_match, beforeDelay, afterDelay) => `${beforeDelay}0${afterDelay}`,
     )
   } else if (delayedCloseCount !== 0 || immediateCloseCount !== 1) {
     throw new Error(

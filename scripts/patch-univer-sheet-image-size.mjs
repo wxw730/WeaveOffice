@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 // Retain the postinstall entry point as a fail-closed native regression guard.
 // 1.2.0 initializes images through the same placement API as resize/activation;
 // the old initialization replacement is no longer needed. Do not patch it twice.
-const version = '1.2.0'
+const version = '1.3.0'
 for (const name of ['sheets-drawing', 'sheets-drawing-ui']) {
   const manifest = JSON.parse(await readFile(resolve(`node_modules/@univerjs/${name}/package.json`), 'utf8'))
   assert.equal(manifest.version, version, `Review native ${name} placement before upgrading.`)

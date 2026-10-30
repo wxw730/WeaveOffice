@@ -1,7 +1,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-const expectedUniverCoreVersion = '1.2.0'
+const expectedUniverCoreVersion = '1.3.0'
 const univerCoreBundlePaths = [
   'node_modules/@univerjs/core/lib/es/index.js',
   'node_modules/@univerjs/core/lib/index.js',

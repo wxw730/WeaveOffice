@@ -389,6 +389,20 @@ function verifyCollaborativeConditionalFormattingAndMigration(): void {
     sourceSheet.getConditionalFormattingRules(),
   )
 
+  // 1.3 exposes the existing field in its native UI. It remains an incremental
+  // rule update, including false, and must survive a fresh snapshot model.
+  for (const stopIfTrue of [true, false, true]) {
+    const rule = sourceSheet.getConditionalFormattingRules()[0]!
+    sourceSheet.setConditionalFormattingRule({ ...rule, stopIfTrue })
+    Y.applyUpdate(peerDocument, Y.encodeStateAsUpdate(sourceDocument, Y.encodeStateVector(peerDocument)))
+    assert.equal(peerSheet.getConditionalFormattingRules()[0]?.stopIfTrue, stopIfTrue)
+  }
+  const restoredDocument = new Y.Doc()
+  Y.applyUpdate(restoredDocument, Y.encodeStateAsUpdate(sourceDocument))
+  const restored = createLocalCollaborativeWorkbook(undefined, restoredDocument)
+  assert.equal(restored.getSheet('sheet-1')?.getConditionalFormattingRules()[0]?.stopIfTrue, true)
+  restored.destroy()
+
   sourceDocument.transact(() => {
     sourceSheet.insertRows(0, 1)
   }, 'verify-conditional-formatting-row-insert')

@@ -209,6 +209,28 @@ for (const type of ['spreadsheet', 'document'] as const) {
       const viewerLive = await text(c, type)
       await c.reload(); await loaded(c, type)
       await expect.poll(() => text(c, type)).toBe(expected)
+      let stopRule: string | undefined
+      const conditionalRules = (page: Page) => page.evaluate(() => {
+        const d = window.__COLLABORATIVE_SHEET_E2E__!
+        return d.getConditionalFormattingRules(d.getSheetIds()[0]!)
+      })
+      if (type === 'spreadsheet') {
+        stopRule = await a.evaluate(() => {
+          const d = window.__COLLABORATIVE_SHEET_E2E__!
+          return d.setNumberConditionalFormatting(d.getSheetIds()[0]!, 0, 0, 1, 1, 0)
+        })
+        // Exercise the real detail-page Data entry, not a fixture-only panel.
+        await a.getByRole('tab', { name: '数据', exact: true }).click()
+        await a.locator('[data-u-command="sheet.operation.open.conditional.formatting.panel"]:visible').click()
+        await a.getByText('管理条件格式', { exact: true }).click()
+        await a.getByText('大于0', { exact: true }).click()
+        await a.getByText('如果为真则停止', { exact: true }).click()
+        await expect(a.getByRole('checkbox', { name: '如果为真则停止' })).toBeChecked()
+        await a.getByRole('button', { name: '确认', exact: true }).click()
+        for (const page of pages) await expect.poll(() => conditionalRules(page)).toMatchObject([{ cfId: stopRule, stopIfTrue: true }])
+        await c.reload(); await loaded(c, type)
+        await expect.poll(() => conditionalRules(c)).toMatchObject([{ cfId: stopRule, stopIfTrue: true }])
+      }
       await test.info().attach('viewer-live-versus-refresh', { body: JSON.stringify({ type, expected, live: viewerLive, afterRefresh: await text(c, type) }), contentType: 'application/json' })
       await expect(c.getByRole('button', { name: '保存', exact: true })).toHaveCount(0)
       await b.getByRole('button', { name: '保存', exact: true }).click()
@@ -237,6 +259,13 @@ for (const type of ['spreadsheet', 'document'] as const) {
       else await b.evaluate(() => {
         const d = window.__COLLABORATIVE_SHEET_E2E__!; d.setCellValue(d.getSheetIds()[0]!, 0, 0, '修改B')
       })
+      if (stopRule) {
+        await b.evaluate(cfId => {
+          const d = window.__COLLABORATIVE_SHEET_E2E__!
+          d.deleteConditionalFormatting(d.getSheetIds()[0]!, cfId)
+        }, stopRule)
+        await expect.poll(() => conditionalRules(c)).toEqual([])
+      }
       await expect.poll(async () => String(await text(a, type))).toContain('修改B')
       await a.getByRole('button', { name: '查看版本', exact: true }).click()
       await a.getByRole('dialog', { name: '文档版本', exact: true }).getByRole('button', { name: '切换到此版本' }).first().click()
@@ -244,6 +273,7 @@ for (const type of ['spreadsheet', 'document'] as const) {
       for (const page of pages) {
         await loaded(page, type)
         await expect.poll(() => text(page, type)).toBe(expected)
+        if (stopRule) await expect.poll(() => conditionalRules(page)).toMatchObject([{ cfId: stopRule, stopIfTrue: true }])
       }
       const downloadPromise = a.waitForEvent('download')
       await a.getByRole('button', { name: type === 'document' ? '导出 DOCX' : '导出 XLSX', exact: true }).click()
