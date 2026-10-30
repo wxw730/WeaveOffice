@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 // zoom/fullscreen toolbar introduced in 1.1.0. There are no native config
 // switches for the older controls hidden below. Do not change document
 // data, command implementations, drawing placement, formulas, or collaboration.
-const version = '1.1.0'
+const version = '1.2.0'
 const names = ['docs-ui', 'sheets-drawing-ui', 'sheets-ui']
 const changes = []
 

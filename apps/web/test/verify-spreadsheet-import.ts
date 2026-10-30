@@ -231,13 +231,23 @@ async function verify(): Promise<void> {
     assert.deepEqual(worksheet.columnData, {})
   }
 
+  // Keep this exact style-only/merged-edge regression independent of the
+  // manually edited demo file, which now also contains embedded WPS images.
+  const blankBorders = new ExcelJS.Workbook()
+  for (const [name, rows, columns] of [['边框一', 50, 10], ['边框二', 23, 14]] as const) {
+    const sheet = blankBorders.addWorksheet(name)
+    for (let row = 1; row <= rows; row++) {
+      for (let column = 1; column <= columns; column++) {
+        const edge = { style: 'thin', color: { argb: 'FF000000' } } as const
+        sheet.getCell(row, column).border = { top: edge, right: edge, bottom: edge, left: edge }
+      }
+    }
+    sheet.mergeCells(1, 1, 2, columns)
+    sheet.getCell('A1').value = '合并边框与空白样式'
+  }
   const blankBorderFixture = await importXlsxWorkbook(
-    new Uint8Array(
-      await readFile(
-        new URL('../../../excel-demo/测试excel.xlsx', import.meta.url),
-      ),
-    ),
-    { fileName: '测试excel.xlsx' },
+    new Uint8Array(await blankBorders.xlsx.writeBuffer()),
+    { fileName: 'style-only-merged-borders.xlsx' },
   )
   assert.equal(blankBorderFixture.workbook.sheetOrder.length, 2)
   const blankBorderSheet1 = blankBorderFixture.workbook.sheets[

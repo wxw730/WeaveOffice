@@ -1707,6 +1707,11 @@ test('native data validation synchronizes with stable ranges and survives refres
       type: 'listMultiple',
       formula1: '["待处理","进行中","已完成"]',
     })
+    // Programmatic rule creation does not focus the sheet. Exercise the real
+    // keyboard shortcut from the native canvas, as for conditional formatting.
+    await firstPage.locator('[data-u-comp="render-canvas"]').last().click({
+      position: { x: 120, y: 80 },
+    })
     await firstPage.keyboard.press('ControlOrMeta+z')
     await expect.poll(() => getDataValidation(secondPage, 5, 5)).toBeNull()
     await firstPage.keyboard.press('ControlOrMeta+y')

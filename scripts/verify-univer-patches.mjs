@@ -14,7 +14,7 @@ const scripts = [
   ['patch-univer-context-menu.mjs', 'ui', 'lib/es/index.js', 'const scheduleSubmenuClose'],
   ['patch-univer-document-segment-models.mjs', 'core', 'lib/es/index.js', 'let changedHeaderFooterSegments = false;'],
   ['patch-univer-icon-ref.mjs', 'icons', 'dist/esm/base.js', 'forwardRef(function IconBase'],
-  ['patch-univer-sheet-image-size.mjs', 'sheets-drawing-ui', 'lib/es/index.js', '// CebOffice: initialization must honor Position image pixel size.'],
+  ['patch-univer-sheet-image-size.mjs', 'sheets-drawing-ui', 'lib/es/index.js', 'refreshSheetDrawingPlacement(drawingData, skeletonParam.skeleton)'],
   ['patch-univer-ui-scope.mjs', 'docs-ui', 'lib/es/index.js', '// CebOffice: keep the existing header/footer menu without the new fields tab.'],
 ]
 const copied = []

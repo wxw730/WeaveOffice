@@ -18,12 +18,17 @@ const groups = {
     'verify:collaboration', 'verify:collaboration-metrics', 'verify:persistence',
     'verify:snapshot-migration', 'verify:access-refresh', 'verify:conversion',
     'verify:compaction', 'verify:object-storage-timeouts', 'verify:document-session-safety',
+    'verify:wps-cell-images', 'verify:gdt-token', 'verify:gdt-login',
+    'verify:session-authentication', 'verify:document-images', 'verify:export-client',
+    'verify:spreadsheet-edit-lock', 'verify:spreadsheet-drawing-lifecycle', 'verify:host-root',
   ],
   integration: [
     'verify:database', 'verify:documents', 'verify:shares', 'verify:no-foreign-keys',
     'verify:files:integration', 'verify:document-versions', 'verify:imports',
     'verify:authentication', 'verify:mysql-persistence', 'verify:document-member-batch',
     'verify:object-storage',
+    'verify:gdt-login:integration', 'verify:host-login', 'verify:session-row-count',
+    'verify:document-images:integration', 'verify:host-home',
   ],
 }
 if (!Object.hasOwn(groups, group)) throw new Error('Use model or integration.')

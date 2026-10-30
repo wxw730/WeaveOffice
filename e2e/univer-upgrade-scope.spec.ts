@@ -26,7 +26,7 @@ async function mountWord(page: Page, room: string, readOnly = false): Promise<vo
       '/src/features/collaborative-document/services/create-standalone-document.ts'
     ) as typeof import('../apps/web/src/features/collaborative-document/services/create-standalone-document')
     await import('/src/features/collaborative-document/styles/univer-document.css')
-    const initialDocument = createBlankDocument(room, '1.1.0 原生视图操作验收')
+    const initialDocument = createBlankDocument(room, '原生视图操作升级验收')
     const collaboration = await createWebsocketDocumentSession({
       documentId: room,
       initialDocument,
@@ -106,4 +106,38 @@ test('Sheets formula panel hides iterative calculation while ordinary formulas w
     window.__COLLABORATIVE_SHEET_E2E__!.setCellValue('budget-sheet', 10, 0, '=SUM(1,2)')
   })
   await expect.poll(() => page.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.getCellValue('budget-sheet', 10, 0))).toBe(3)
+})
+
+test('1.2.0 native formula fixes calculate on both peers and survive reload', async ({ browser }) => {
+  const a = await browser.newPage(), b = await browser.newPage()
+  const room = `upgrade-formulas-${randomUUID()}`
+  const errors: string[] = []
+  for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+  const open = async (page: Page) => {
+    await page.goto(`/collaborative-sheet/${room}`)
+    await page.waitForFunction(() => !!window.__COLLABORATIVE_SHEET_E2E__)
+  }
+  try {
+    await open(a); await open(b)
+    const sheet = await a.evaluate(() => {
+      const d = window.__COLLABORATIVE_SHEET_E2E__!
+      const id = d.insertSheet('原生公式回归')
+      for (const [row, value] of ['a', 'A', 'b'].entries()) d.setCellValue(id, row, 0, value)
+      for (const [column, formula] of [
+        '=ISBLANK(Z100)', '=AVERAGE(ABS({-1,2}))', '=PROPER("éCOLE 中文")', '=UNIQUE(A1:A3)',
+      ].entries()) d.setCellValue(id, 0, column + 2, formula)
+      return id
+    })
+    const values = (page: Page) => page.evaluate(sheet => {
+      const d = window.__COLLABORATIVE_SHEET_E2E__!
+      return [d.getCellValue(sheet, 0, 2), d.getCellValue(sheet, 0, 3), d.getCellValue(sheet, 0, 4),
+        d.getCellValue(sheet, 0, 5), d.getCellValue(sheet, 1, 5), d.getCellValue(sheet, 2, 5)]
+    }, sheet)
+    // Univer's raw cell value represents TRUE as numeric 1 (type BOOLEAN),
+    // rather than the JavaScript boolean used by the formula evaluator.
+    for (const page of [a, b]) await expect.poll(() => values(page)).toEqual([1, 1.5, 'École 中文', 'a', 'b', null])
+    await open(b)
+    await expect.poll(() => values(b)).toEqual([1, 1.5, 'École 中文', 'a', 'b', null])
+    expect(errors).toEqual([])
+  } finally { await a.close(); await b.close() }
 })

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 // Check the actual installed packages, not just the application's manifest.
-const expectedVersion = '1.1.0'
+const expectedVersion = '1.2.0'
 const expectedIconsVersion = '1.46.0'
 const readJson = async path => JSON.parse(await readFile(resolve(path), 'utf8'))
 const lock = await readJson('package-lock.json')
@@ -65,12 +65,15 @@ for (const format of ['es/index.js', 'index.js', 'cjs/index.js']) {
   const nativeDrawing = await readFile(resolve(`node_modules/@univerjs/sheets-drawing/lib/${format}`), 'utf8')
   assert.ok(nativeDrawing.includes('function getSheetDrawingPlacement(drawing)'))
   assert.ok(nativeDrawing.includes('function applySheetDrawingPlacement(drawing, input, skeleton)'))
+  assert.ok(nativeDrawing.includes('function refreshSheetDrawingPlacement(drawing, skeleton)'))
   assert.ok(!nativeDrawing.includes('// CebOffice: keep Position image pixel size for every resize range.'),
     `${format}: obsolete resize patch must not replace the native placement implementation`)
 
   for (const [name, markers] of [
     ['sheets-drawing-ui', [
-      '// CebOffice: initialization must honor Position image pixel size.',
+      format === 'cjs/index.js'
+        ? '(0, _univerjs_sheets_drawing.refreshSheetDrawingPlacement)(drawingData, skeletonParam.skeleton)'
+        : 'refreshSheetDrawingPlacement(drawingData, skeletonParam.skeleton)',
       '// CebOffice: retain the existing image panel without transparency controls.',
     ]],
     ['docs-ui', [
@@ -90,4 +93,4 @@ for (const format of ['es/index.js', 'index.js', 'cjs/index.js']) {
     }
   }
 }
-console.log(`Verified ${packageCount} installed Univer OSS packages at ${expectedVersion}, exact dependency pins, and all three formats of the UI/core/image-initialization/product-scope patches.`)
+console.log(`Verified ${packageCount} installed Univer OSS packages at ${expectedVersion}, exact dependency pins, all three formats of the UI/core/product-scope patches, and native fixed-size image initialization.`)

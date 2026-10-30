@@ -155,6 +155,22 @@ test('floating images keep model and canvas dimensions across cell resizing, she
     }
     await mount(peer, room)
     await expect.poll(() => imageSize(peer, id)).toEqual(expected)
+    // 1.2.0 initializes and refreshes images through native placement. Hidden
+    // anchor rows/columns must not turn fixed pixel dimensions into cell sizes.
+    await editor.evaluate(sheetId => {
+      const d = window.__COLLABORATIVE_SHEET_E2E__!
+      d.stopUndoCapturing(); d.hideRows(sheetId, 3, 1); d.stopUndoCapturing()
+    }, sheetId)
+    for (const page of [editor, peer]) await expect.poll(() => imageSize(page, id)).toEqual(expected)
+    await editor.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.undoShared())
+    await editor.evaluate(sheetId => {
+      const d = window.__COLLABORATIVE_SHEET_E2E__!
+      d.stopUndoCapturing(); d.hideColumns(sheetId, 3, 1); d.stopUndoCapturing()
+    }, sheetId)
+    for (const page of [editor, peer]) await expect.poll(() => imageSize(page, id)).toEqual(expected)
+    await mount(peer, room)
+    await expect.poll(() => imageSize(peer, id)).toEqual(expected)
+    await editor.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.undoShared())
     await editor.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.stopUndoCapturing())
     await peer.evaluate(({ sheetId, id }) => window.__COLLABORATIVE_SHEET_E2E__!.setFloatingImageSize(sheetId, id, 360, 180), { sheetId, id })
     for (const page of [editor, peer]) await expect.poll(() => imageSize(page, id))

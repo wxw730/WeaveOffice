@@ -1,40 +1,39 @@
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-// 1.1.0 natively preserves Position geometry on resize and activation.
-// Initialization still derives size from stale cell bounds. Keep only that
-// missing fix, limited to floating images; do not patch the new placement API.
-const version = '1.1.0'
-const changes = []
+// Retain the postinstall entry point as a fail-closed native regression guard.
+// 1.2.0 initializes images through the same placement API as resize/activation;
+// the old initialization replacement is no longer needed. Do not patch it twice.
+const version = '1.2.0'
 for (const name of ['sheets-drawing', 'sheets-drawing-ui']) {
   const manifest = JSON.parse(await readFile(resolve(`node_modules/@univerjs/${name}/package.json`), 'utf8'))
-  if (manifest.version !== version) throw new Error(`Expected @univerjs/${name} ${version}; review the sheet image size patch before upgrading.`)
+  assert.equal(manifest.version, version, `Review native ${name} placement before upgrading.`)
 }
 
 for (const format of ['es/index.js', 'index.js', 'cjs/index.js']) {
   const native = await readFile(resolve(`node_modules/@univerjs/sheets-drawing/lib/${format}`), 'utf8')
-  if (!native.includes('function getSheetDrawingPlacement(drawing)') ||
-      !native.includes('function applySheetDrawingPlacement(drawing, input, skeleton)')) {
-    throw new Error(`Missing native fixed-size placement support in sheets-drawing/${format}.`)
-  }
-  const path = `node_modules/@univerjs/sheets-drawing-ui/lib/${format}`
-  const source = await readFile(resolve(path), 'utf8')
-  const core = format === 'cjs/index.js' ? '_univerjs_core.' : ''
-  const original = `\t\t\t\t\tdrawingData.transform = transform && drawingData.drawingType === ${core}DrawingTypeEnum.DRAWING_GROUP ? {`
-  const replacement = `\t\t\t\t\t// CebOffice: initialization must honor Position image pixel size.\n\t\t\t\t\tif (transform && drawingData.drawingType === ${core}DrawingTypeEnum.DRAWING_IMAGE && (drawingData.anchorType ?? "0") === "0" && drawingData.transform) {\n\t\t\t\t\t\ttransform.width = drawingData.transform.width;\n\t\t\t\t\t\ttransform.height = drawingData.transform.height;\n\t\t\t\t\t}\n${original}`
-  if (source.split(replacement).length - 1 === 1) continue
-  const existingGuard = `if (transform && drawingData.drawingType === ${core}DrawingTypeEnum.DRAWING_IMAGE && (drawingData.anchorType ?? "0") === "0" && drawingData.transform)`
-  if (source.includes(existingGuard) || source.split(original).length - 1 !== 1) {
-    throw new Error(`Unexpected drawing initialization in ${path}; review the Univer patch.`)
-  }
-  changes.push({ path: resolve(path), source: source.replace(original, replacement) })
+  for (const marker of [
+    'function getSheetDrawingPlacement(drawing)',
+    'function applySheetDrawingPlacement(drawing, input, skeleton)',
+    'function refreshSheetDrawingPlacement(drawing, skeleton)',
+    'function tryRefreshSheetDrawingPlacement(drawing, skeleton)',
+    'getVisibleCellPosition(placement.from, skeleton), placement.width, placement.height, skeleton)',
+  ]) assert.ok(native.includes(marker), `${format}: missing native fixed-size placement: ${marker}`)
+  const position = native.slice(native.indexOf('function getSheetDrawingPlacement(drawing)'),
+    native.indexOf('function applySheetDrawingPlacement(drawing, input, skeleton)'))
+  assert.match(position, /width: [^\n]+drawing\.transform[^\n]+\.width/)
+  assert.match(position, /height: [^\n]+drawing\.transform[^\n]+\.height/)
+
+  const ui = await readFile(resolve(`node_modules/@univerjs/sheets-drawing-ui/lib/${format}`), 'utf8')
+  const initialize = format === 'cjs/index.js'
+    ? '(0, _univerjs_sheets_drawing.refreshSheetDrawingPlacement)(drawingData, skeletonParam.skeleton)'
+    : 'refreshSheetDrawingPlacement(drawingData, skeletonParam.skeleton)'
+  assert.equal(ui.split(initialize).length - 1, 1,
+    `${format}: image initialization must use native fixed-size placement`)
+  assert.ok(ui.includes('Skipping drawing placement initialization'), `${format}: invalid-drawing isolation is missing`)
+  assert.ok(!ui.includes('// CebOffice: initialization must honor Position image pixel size.'),
+    `${format}: remove obsolete initialization patch`)
 }
 
-// Validate every format before modifying any installed bundle.
-for (const change of changes) await writeFile(change.path, change.source)
-if (changes.length) {
-  for (const path of ['node_modules/.vite', 'apps/web/node_modules/.vite']) {
-    await rm(resolve(path), { force: true, recursive: true })
-  }
-}
-console.log(`${changes.length ? 'Applied' : 'Verified'} Univer ${version} Position image initialization patch (${changes.length} changed bundles); resize/activation use native placement.`)
+console.log(`Verified Univer ${version} native Position image initialization/resize/activation; no bundle changes needed.`)

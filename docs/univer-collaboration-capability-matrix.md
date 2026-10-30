@@ -2,7 +2,7 @@
 
 ## 1. 范围与维护规则
 
-本文档对应项目锁定的 Univer OSS `1.1.0`，覆盖当前实际安装的表格相关包：
+本文档对应项目锁定的 Univer OSS `1.2.0`，覆盖当前实际安装的表格相关包：
 
 - `@univerjs/core`
 - `@univerjs/sheets`
@@ -46,13 +46,16 @@
 9. Schema 版本号只作为迁移完成标记；每次加载仍需幂等校验当前附加结构。新增结构必须复用
    `packages/shared` 的初始化/自愈入口，并遵循 `docs/spreadsheet-schema-migration-rules.md`。
 
-### 1.1.0 新增能力的产品范围
+### 1.1.0 / 1.2.0 新增能力的产品范围
 
 - `SetWorkbookCalculationSettingsCommand` / `SetWorkbookCalculationSettingsMutation` 是上游新增导出，
   **未接入协同/文件转换**；“公式 → 计算选项”使用官方菜单配置隐藏，迭代计算保持原生默认关闭。
 - `textLineGap` 是表格插件初始化选项，不是单元格样式；本项目不设置，保持原生默认 `0`。
 - Word 原生“视图 → 缩放 / 全屏”已开放；两者是当前浏览器的视图状态，不同步给其他编辑者，
   不写入 Yjs 或导出文档。其余既有功能范围和主动隐藏的入口不变。
+- 1.2.0 继续使用 Traditional 文档模式，不新增 Modern 标题折叠及相关菜单；
+  现有大纲侧栏继续保留。表格公开命令/Facade 事件清单与 1.1.0 相同，
+  上游公式、填充和图片布局内部修复仍需专项回归，不能据此直接判定兼容。
 
 ## 3. Facade 事件路由
 
@@ -164,7 +167,7 @@
 下面的区块是机器校验区，不要手工调整排序。
 
 <!-- generated-univer-api-inventory:start -->
-Inventory version: Univer OSS 1.1.0; 329 public command-like exports; 85 facade events.
+Inventory version: Univer OSS 1.2.0; 329 public command-like exports; 85 facade events.
 
 ### @univerjs/core
 

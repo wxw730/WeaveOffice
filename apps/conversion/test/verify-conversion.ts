@@ -98,6 +98,12 @@ try {
       const images = new Map(remote.imageFiles.map(image => [image.fileId, image]))
       const documentId = randomUUID()
       jobImages.set(documentId, images)
+      // Unlike production (separate API/converter processes), this fixture
+      // performs CPU-heavy local decoding/comparison on the HTTP server's own
+      // event loop. Drain pending I/O/close callbacks before reusing its idle
+      // connection; do not disguise that fixture race with request retries.
+      await new Promise<void>(resolve => setImmediate(resolve))
+      await new Promise<void>(resolve => setImmediate(resolve))
       const exported = await client.exportOffice(kind, remote.initialUpdate, {
         documentId,
         readAccess,
