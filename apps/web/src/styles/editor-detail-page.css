@@ -31,16 +31,9 @@ main.editor-detail-page.editor-detail-page--mobile > .editor-detail-page__header
   main.editor-detail-page > .editor-detail-page__header {
     --detail-header-gap: 8px;
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     gap: 4px 8px;
     padding: 0 4px 4px;
-  }
-
-  .editor-detail-page__back {
-    display: flex;
-    min-height: 36px;
-    align-items: center;
-    white-space: nowrap;
   }
 
   main.editor-detail-page .editor-detail-page__title {

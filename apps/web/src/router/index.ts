@@ -28,6 +28,12 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      path: '/document-preview/:collaborationKey/versions/:versionId',
+      name: 'document-version-preview',
+      component: () => import('../views/DocumentVersionPreviewView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       path: '/share/:shareToken',
       name: 'shared-document',
       component: () => import('../views/SharedDocumentView.vue'),

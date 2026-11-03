@@ -71,6 +71,7 @@ onMounted(async () => {
           shareToken: props.shareToken,
         },
         readOnly: true,
+        suppressReadOnlyPermissionDialogs: true,
         signal: initializationController.signal,
         uiMode: props.uiMode,
         user: props.user,

@@ -27,6 +27,7 @@ export interface CollaborativeSpreadsheetLifecycleFactories {
 }
 
 export interface CreateCollaborativeSpreadsheetLifecycleOptions {
+  onUncommittedEditChange?(dirty: boolean): void
   uiMode?: EditorUiMode
   container: HTMLElement
   documentId: string
@@ -67,6 +68,9 @@ export interface CollaborativeSpreadsheetLifecycle {
   createVersionSnapshot(): Promise<Uint8Array>
   recoverPersistence(): void
   prepareExport(): Promise<string>
+  hasUncommittedEdits(): boolean
+  discardPendingEdits(): Promise<boolean>
+  setLeavePromptVisible(visible: boolean): void
   dispose(): void
 }
 
@@ -151,6 +155,7 @@ export async function createCollaborativeSpreadsheetLifecycle(
         },
         canManagePermissions: options.canManagePermissions,
         readOnly: options.readOnly,
+        onUncommittedEditChange: options.onUncommittedEditChange,
         uiMode: options.uiMode,
         signal: options.signal,
         user: options.user,
@@ -177,6 +182,9 @@ export async function createCollaborativeSpreadsheetLifecycle(
     return {
       documentId: options.documentId,
       testDriver,
+      hasUncommittedEdits() { return spreadsheetSession?.hasUncommittedEdits() ?? false },
+      async discardPendingEdits() { return (await spreadsheetSession?.discardPendingEdits()) ?? true },
+      setLeavePromptVisible(visible) { spreadsheetSession?.setLeavePromptVisible(visible) },
       recoverPersistence() { activeCollaborationSession.recoverPersistence() },
       async prepareExport() {
         await spreadsheetSession?.commitPendingEdits()

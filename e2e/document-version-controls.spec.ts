@@ -169,7 +169,16 @@ for (const kind of ['spreadsheet', 'document'] as const) {
       await page.getByRole('button', { name: '查看', exact: true }).click()
       const preview = page.locator('.document-version-preview')
       await expect(preview.locator('canvas').first()).toBeVisible()
-      if (kind === 'spreadsheet') await page.waitForFunction(() => Boolean(window.__SPREADSHEET_VERSION_PREVIEW_E2E__))
+      if (kind === 'spreadsheet') {
+        await page.waitForFunction(() => Boolean(window.__SPREADSHEET_VERSION_PREVIEW_E2E__))
+        const original = await page.evaluate(() => window.__SPREADSHEET_VERSION_PREVIEW_E2E__!.getCellValue('sheet-1', 0, 0))
+        await preview.locator('canvas[id^="univer-sheet-main-canvas_"]').dblclick({ position: { x: 100, y: 45 } })
+        await page.keyboard.insertText('预览不可写入')
+        await page.keyboard.press('Enter')
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+        await expect(page.locator('.sheet-permission-user-dialog:visible')).toHaveCount(0)
+        expect(await page.evaluate(() => window.__SPREADSHEET_VERSION_PREVIEW_E2E__!.getCellValue('sheet-1', 0, 0))).toBe(original)
+      }
       await preview.locator('.el-dialog__headerbtn').click()
       await expect(preview.locator('canvas')).toHaveCount(0)
       if (kind === 'spreadsheet') expect(await page.evaluate(() => Boolean(window.__SPREADSHEET_VERSION_PREVIEW_E2E__))).toBe(false)

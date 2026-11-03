@@ -151,12 +151,14 @@ export async function logout(): Promise<void> {
 export async function getDocumentAccess(
   collaborationKey: string,
   shareToken?: string,
+  signal?: AbortSignal,
 ): Promise<DocumentAccess> {
   const query = shareToken
     ? `?shareToken=${encodeURIComponent(shareToken)}`
     : ''
   const response = await requestApi(
     `/api/v1/documents/${encodeURIComponent(collaborationKey)}/access${query}`,
+    { signal },
   )
 
   if (!response.ok) {
@@ -186,7 +188,7 @@ export async function getDocumentAccess(
   // During a local rolling restart, the Vite client can update before the API
   // process. Fall back to the existing document list endpoint so an older API
   // response cannot prevent the spreadsheet itself from loading.
-  const documentsResponse = await requestApi('/api/v1/documents?status=active')
+  const documentsResponse = await requestApi('/api/v1/documents?status=active', { signal })
 
   if (documentsResponse.ok) {
     const documents =

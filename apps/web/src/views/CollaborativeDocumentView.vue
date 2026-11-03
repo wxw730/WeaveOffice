@@ -235,7 +235,6 @@ onBeforeUnmount(() => {
     :style="viewportStyle"
   >
     <header class="document-page__header editor-detail-page__header">
-      <RouterLink class="document-page__back editor-detail-page__back" to="/">← 首页</RouterLink>
       <strong class="document-page__title editor-detail-page__title" :title="access?.document.title">
         {{ access?.document.title || '加载中…' }}
       </strong>
@@ -346,15 +345,6 @@ onBeforeUnmount(() => {
   gap: var(--detail-header-gap);
   padding: 0 0.5rem 0.5rem;
   background: #fff;
-}
-
-.document-page__back {
-  color: #2563eb;
-  text-decoration: none;
-}
-
-.document-page__back:hover {
-  text-decoration: underline;
 }
 
 .document-page__title {

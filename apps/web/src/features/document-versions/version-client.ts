@@ -54,8 +54,9 @@ export async function createDocumentVersion(
 export async function listDocumentVersions(
   collaborationKey: string,
   shareToken?: string,
+  signal?: AbortSignal,
 ): Promise<DocumentVersion[]> {
-  const response = await requestApi(versionPath(collaborationKey, shareToken))
+  const response = await requestApi(versionPath(collaborationKey, shareToken), { signal })
   if (!response.ok) throw await readApiError(response)
   return ((await response.json()) as { versions: DocumentVersion[] }).versions
 }

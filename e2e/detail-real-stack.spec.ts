@@ -60,6 +60,39 @@ for (const type of ['spreadsheet', 'document'] as const) {
         expect(result.document.body?.dataStream).toContain(marker)
         expect(Object.keys(result.document.headers ?? {}).length).toBeGreaterThan(0)
       }
+      // The standalone page reads an actual archived version (including S3
+      // image references), without opening another live collaboration session.
+      await a.getByRole('button', { name: '保存', exact: true }).click()
+      await expect(a.locator('.el-message--success')).toContainText('当前内容已保存为新版本')
+      const versionsResponse = await owner.request.get(`/api/v1/documents/${id}/versions`)
+      expect(versionsResponse.status()).toBe(200)
+      const archivedVersion = (await versionsResponse.json() as { versions: Array<{ id: string }> }).versions[0]!
+      const standalone = await owner.newPage()
+      const previewSockets: string[] = [], imageStatuses: number[] = []
+      standalone.on('pageerror', error => errors.push(error.message))
+      standalone.on('websocket', socket => {
+        if (new URL(socket.url()).pathname.startsWith('/collaboration/')) previewSockets.push(socket.url())
+      })
+      standalone.on('response', response => {
+        if (response.url().includes(`/api/v1/documents/${id}/files/`)) imageStatuses.push(response.status())
+      })
+      await standalone.goto(`/document-preview/${id}/versions/${archivedVersion.id}`)
+      await standalone.waitForFunction(type => type === 'spreadsheet'
+        ? !!window.__SPREADSHEET_VERSION_PREVIEW_E2E__ : !!window.__DOCUMENT_VERSION_PREVIEW_E2E__, type)
+      await expect(standalone.locator('.version-viewer canvas:visible').first()).toBeVisible()
+      await expect.poll(() => standalone.evaluate(type => {
+        if (type === 'document') return window.__DOCUMENT_VERSION_PREVIEW_E2E__!.getDataStream()
+        const d = window.__SPREADSHEET_VERSION_PREVIEW_E2E__!
+        return d.getCellValue(d.getSheetIds()[0]!, 9, 0)
+      }, type)).toContain(marker)
+      await expect.poll(() => imageStatuses.length).toBeGreaterThan(0)
+      expect(imageStatuses.every(status => status === 200)).toBe(true)
+      expect(previewSockets).toEqual([])
+      await standalone.reload()
+      await standalone.waitForFunction(type => type === 'spreadsheet'
+        ? !!window.__SPREADSHEET_VERSION_PREVIEW_E2E__ : !!window.__DOCUMENT_VERSION_PREVIEW_E2E__, type)
+      expect(previewSockets).toEqual([])
+      await standalone.close()
       expect(errors).toEqual([])
     } finally {
       try { for (const context of contexts) await context.close().catch(() => undefined) }
@@ -267,6 +300,39 @@ for (const type of ['spreadsheet', 'document'] as const) {
         await expect.poll(() => conditionalRules(c)).toEqual([])
       }
       await expect.poll(async () => String(await text(a, type))).toContain('修改B')
+      const versionsResponse = await owner.request.get(`/api/v1/documents/${id}/versions`)
+      expect(versionsResponse.status()).toBe(200)
+      const versionId = (await versionsResponse.json() as { versions: Array<{ id: string }> }).versions[0]!.id
+      const previewHome = await viewer.newPage()
+      previewHome.on('pageerror', error => errors.push(error.message))
+      await previewHome.goto('/')
+      await previewHome.getByRole('menuitem', { name: '我参与的', exact: true }).click()
+      const documentRow = previewHome.getByTestId('document-list').locator('.document-card').filter({
+        has: previewHome.locator(`[data-document-id="${id}"]`),
+      })
+      await documentRow.getByRole('button', { name: '预览版本', exact: true }).click()
+      const picker = previewHome.getByRole('dialog', { name: `预览版本 · 详情专项-${type}`, exact: true })
+      const chosenVersion = picker.getByRole('link', { name: '预览', exact: true }).first()
+      await expect(chosenVersion).toHaveAttribute('href', `/document-preview/${id}/versions/${versionId}`)
+      const [standalone] = await Promise.all([previewHome.waitForEvent('popup'), chosenVersion.click()])
+      const previewSockets: string[] = []
+      standalone.on('pageerror', error => errors.push(error.message))
+      standalone.on('websocket', socket => {
+        if (new URL(socket.url()).pathname.startsWith('/collaboration/')) previewSockets.push(socket.url())
+      })
+      await standalone.waitForFunction(type => type === 'spreadsheet'
+        ? !!window.__SPREADSHEET_VERSION_PREVIEW_E2E__ : !!window.__DOCUMENT_VERSION_PREVIEW_E2E__, type)
+      const archivedText = () => standalone.evaluate(type => {
+        if (type === 'document') return window.__DOCUMENT_VERSION_PREVIEW_E2E__!.getDataStream()
+        const d = window.__SPREADSHEET_VERSION_PREVIEW_E2E__!
+        return d.getCellValue(d.getSheetIds()[0]!, 0, 0)
+      }, type)
+      // The live room now contains B, but this page must keep the saved A.
+      await expect.poll(archivedText).toBe(expected)
+      expect(previewSockets).toEqual([])
+      await standalone.close()
+      await expect(previewHome).toHaveURL(/\/$/u)
+      await previewHome.close()
       await a.getByRole('button', { name: '查看版本', exact: true }).click()
       await a.getByRole('dialog', { name: '文档版本', exact: true }).getByRole('button', { name: '切换到此版本' }).first().click()
       await a.getByRole('dialog', { name: '切换文档版本' }).getByRole('button', { name: '确定切换' }).click()

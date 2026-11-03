@@ -142,7 +142,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
   await secondPage.close()
   await thirdPage.close()
 
-  await page.getByRole('link', { name: '首页' }).click()
+  await page.goto('/')
   await expect(page.getByRole('heading', { name: '我的文档' })).toBeVisible()
   await page.route(
     '**/api/v1/auth/me',
@@ -201,7 +201,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
     .click()
   await expect(page).toHaveURL(/\/collaborative-sheet\/demo$/)
   await expect(homeErrorMessage).toHaveCount(0)
-  await page.getByRole('link', { name: '首页' }).click()
+  await page.goto('/')
   await expect(stableDemoDocument).toBeVisible()
 
   await stableDemoDocument.getByRole('button', { name: '重命名' }).click()
@@ -284,7 +284,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
     'B2*C2',
   )
 
-  await page.getByRole('link', { name: '首页' }).click()
+  await page.goto('/')
   const importedDocument = page
     .locator('.document-card')
     .filter({ has: page.getByRole('link', { name: importTitle, exact: true }) })
@@ -797,7 +797,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
     )
     .toBe(true)
   await richTextPage.close()
-  await page.getByRole('link', { name: '首页' }).click()
+  await page.goto('/')
 
   const onlineDocument = page.locator('.document-card').filter({
     has: page.getByRole('link', {
@@ -931,7 +931,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
       window.__COLLABORATIVE_SHEET_E2E__?.insertSheet('只读切换测试') ?? '',
   )
   expect(readonlySecondSheetId).toBeTruthy()
-  await page.getByRole('link', { name: '首页' }).click()
+  await page.goto('/')
 
   const lifecycleDocument = page
     .locator('.document-card')
@@ -1901,7 +1901,7 @@ test('imports DOCX into the collaborative Word model and survives refresh', asyn
   expect(exportedDocument.stats.tableCount).toBe(1)
   expect(exportedDocument.stats.imageCount).toBe(1)
 
-  await page.getByRole('link', { name: '首页' }).click()
+  await page.goto('/')
   const importedWordDocument = page.locator('.document-card').filter({
     has: page.getByRole('link', { name: docxImportTitle, exact: true }),
   })

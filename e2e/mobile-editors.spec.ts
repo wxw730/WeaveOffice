@@ -87,7 +87,11 @@ test('mobile Word opens, refreshes and reopens populated content without icon re
       await expect.poll(() => desktop.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.getDataStream())).toContain(`第${attempt}次编辑`)
       if (attempt === 1) {
         // Dispose the real Word component without resetting the loaded modules.
-        await mobile.getByRole('link', { name: '← 首页', exact: true }).tap()
+        await expect(mobile.getByRole('link', { name: '← 首页', exact: true })).toHaveCount(0)
+        await mobile.evaluate(() => {
+          history.pushState({}, '', '/')
+          dispatchEvent(new PopStateEvent('popstate', { state: history.state }))
+        })
         await expect(mobile.locator('.standalone-document')).toHaveCount(0)
         await mobile.evaluate(room => {
           history.pushState({}, '', `/collaborative-document/${room}`)

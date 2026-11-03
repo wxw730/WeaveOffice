@@ -60,6 +60,7 @@ import 'element-plus/es/components/tag/style/css'
 import { currentUser, ensureCurrentUser, logout } from '../features/auth'
 import DocumentMembersDialog from '../features/documents/components/DocumentMembersDialog.vue'
 import DocumentSharesDialog from '../features/documents/components/DocumentSharesDialog.vue'
+import DocumentVersionPreviewDialog from '../features/document-versions/DocumentVersionPreviewDialog.vue'
 import {
   createDocument,
   importDocxDocument,
@@ -98,6 +99,7 @@ const savingDocumentId = ref<string | null>(null)
 const operatingDocumentId = ref<string | null>(null)
 const memberDocument = ref<DocumentSummary | null>(null)
 const shareDocument = ref<DocumentSummary | null>(null)
+const versionPreviewDocument = ref<DocumentSummary | null>(null)
 let activeErrorMessage: MessageHandler | null = null
 let loadRequestSequence = 0
 let viewActive = true
@@ -227,6 +229,7 @@ function showHomeError(presentation: ErrorPresentation): void {
 function deactivateHomeView(): void {
   viewActive = false
   loadRequestSequence += 1
+  versionPreviewDocument.value = null
   clearHomeError()
 }
 
@@ -280,6 +283,7 @@ async function switchView(view: DocumentView): Promise<void> {
     currentView.value = view
     memberDocument.value = null
     shareDocument.value = null
+    versionPreviewDocument.value = null
     cancelRename()
   }
 
@@ -306,6 +310,12 @@ function openMembers(document: DocumentSummary): void {
 
 function openShares(document: DocumentSummary): void {
   shareDocument.value = document
+  clearHomeError()
+}
+
+function openVersionPreview(document: DocumentSummary): void {
+  if (currentStatus.value !== 'active' || document.status !== 'active') return
+  versionPreviewDocument.value = document
   clearHomeError()
 }
 
@@ -809,7 +819,7 @@ onMounted(() => void loadDocuments())
               </template>
             </el-table-column>
 
-            <el-table-column label="操作" width="300" align="right">
+            <el-table-column label="操作" width="390" align="right">
               <template #default="{ row: document }">
                 <div class="document-card__actions">
                   <el-button
@@ -863,6 +873,15 @@ onMounted(() => void loadDocuments())
                       永久删除
                     </el-button>
                   </template>
+                  <el-button
+                    v-if="currentStatus === 'active'"
+                    link
+                    type="primary"
+                    :disabled="operatingDocumentId === document.id"
+                    @click="openVersionPreview(asDocumentSummary(document))"
+                  >
+                    预览版本
+                  </el-button>
                 </div>
               </template>
             </el-table-column>
@@ -951,6 +970,12 @@ onMounted(() => void loadDocuments())
       v-if="shareDocument"
       :document="shareDocument"
       @close="shareDocument = null"
+    />
+    <DocumentVersionPreviewDialog
+      v-if="versionPreviewDocument"
+      :key="versionPreviewDocument.collaborationKey"
+      :document="versionPreviewDocument"
+      @close="versionPreviewDocument = null"
     />
   </el-container>
 </template>

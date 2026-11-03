@@ -47,12 +47,17 @@ const errorMessage = useErrorMessage()
 const readOnly = ref(false)
 const documentRole = ref<DocumentMemberRole>('viewer')
 const spreadsheet = ref<{
+  hasUncommittedEdits(): boolean
+  discardPendingEdits(): Promise<boolean>
+  setLeavePromptVisible(visible: boolean): void
   recoverPersistence(): void
   prepareExport(): Promise<string>
   createVersionSnapshot(): Promise<Uint8Array | null>
 } | null>(null)
 const roomActive = ref(true)
 const roomIdleDialogVisible = ref(false)
+const idlePendingEdit = ref(false)
+const uncommittedEdit = ref(false)
 const roomSessionVersion = ref(0)
 const awarenessSnapshot = ref<CollaborationAwarenessSnapshot>({
   connections: [],
@@ -79,6 +84,13 @@ const resetAwareness = (
 }
 
 const handleRoomIdleTimeout = (): void => {
+  if (persistencePaused.value) return
+  if (spreadsheet.value?.hasUncommittedEdits()) {
+    idlePendingEdit.value = true
+    spreadsheet.value.setLeavePromptVisible(true)
+    roomIdleDialogVisible.value = true
+    return
+  }
   roomActive.value = false
   roomIdleDialogVisible.value = true
   resetAwareness('disconnected')
@@ -89,6 +101,11 @@ const roomIdleTimeout = useRoomIdleTimeout({
 })
 
 const handleRoomReenter = (): void => {
+  if (idlePendingEdit.value) {
+    roomIdleDialogVisible.value = false
+    if (!persistencePaused.value) roomIdleTimeout.restart()
+    return
+  }
   roomIdleDialogVisible.value = false
   roomSessionVersion.value += 1
   roomActive.value = true
@@ -96,29 +113,62 @@ const handleRoomReenter = (): void => {
   roomIdleTimeout.restart()
 }
 
+const handleIdleDialogClosed = (): void => {
+  if (roomIdleDialogVisible.value) return
+  idlePendingEdit.value = false
+  // Keep blur/shortcut protection until the closing animation and focus
+  // restoration finish, not merely until the Continue button was clicked.
+  spreadsheet.value?.setLeavePromptVisible(false)
+}
+
 const handleRoomExit = async (): Promise<void> => {
-  roomIdleTimeout.stop()
-  roomIdleDialogVisible.value = false
+  if (idlePendingEdit.value) {
+    // This button is already the explicit discard choice; do not ask twice.
+    if (!await spreadsheet.value?.discardPendingEdits()) return
+    uncommittedEdit.value = false
+    idlePendingEdit.value = false
+    roomIdleDialogVisible.value = false
+    spreadsheet.value?.setLeavePromptVisible(false)
+    roomActive.value = false
+    resetAwareness('disconnected')
+  }
+  // A cancelled persistence-failure warning must keep the room/dialog intact.
   await router.push('/')
 }
 
 const reloadRestoredRoom = (): void => {
+  uncommittedEdit.value = false
+  idlePendingEdit.value = false
+  roomIdleDialogVisible.value = false
   roomSessionVersion.value += 1
   roomActive.value = true
   resetAwareness('connecting')
   roomIdleTimeout.restart()
 }
 
-const persistenceSuspension = usePersistenceSuspension(roomIdleTimeout, () => window.location.reload())
+const persistenceSuspension = usePersistenceSuspension(roomIdleTimeout, () => window.location.reload(), {
+  hasChanges: () => uncommittedEdit.value,
+  discard: async () => (await spreadsheet.value?.discardPendingEdits()) ?? true,
+})
 const { status: persistenceStatus, paused: persistencePaused } = persistenceSuspension
+watch(persistencePaused, (paused) => {
+  if (paused && idlePendingEdit.value) {
+    // The existing save-failure notice takes precedence over the idle prompt.
+    roomIdleDialogVisible.value = false
+    idlePendingEdit.value = false
+    spreadsheet.value?.setLeavePromptVisible(false)
+  }
+})
 
-watch(documentId, () => {
+watch([documentId, shareToken], () => {
   exportController?.abort()
   persistenceSuspension.reset()
   documentTitle.value = ''
   errorMessage.close()
   readOnly.value = false
   roomIdleDialogVisible.value = false
+  idlePendingEdit.value = false
+  uncommittedEdit.value = false
   roomSessionVersion.value += 1
   roomActive.value = true
   resetAwareness('connecting')
@@ -194,7 +244,6 @@ const handleExport = async (): Promise<void> => {
     }"
   >
     <header v-if="authenticationEnabled" class="sheet-page__header editor-detail-page__header">
-      <RouterLink class="sheet-page__back editor-detail-page__back" to="/">← 首页</RouterLink>
       <span class="sheet-page__document editor-detail-page__title" :title="documentTitle">
         {{ documentTitle || '加载中…' }}
       </span>
@@ -260,12 +309,16 @@ const handleExport = async (): Promise<void> => {
       @role-change="documentRole = $event"
       @document-replaced="reloadRestoredRoom"
       @persistence-status="persistenceSuspension.update"
+      @uncommitted-edit-change="uncommittedEdit = $event"
+      @access-invalidated="persistenceSuspension.allowRequiredReload()"
     />
 
     <RoomIdleExitDialog
       :visible="roomIdleDialogVisible"
+      :pending-edit="idlePendingEdit"
       @exit="handleRoomExit"
       @reenter="handleRoomReenter"
+      @closed="handleIdleDialogClosed"
     />
   </main>
 </template>
@@ -295,15 +348,6 @@ const handleExport = async (): Promise<void> => {
   gap: var(--detail-header-gap);
   padding: 0 0.5rem 0.5rem;
   background: #fff;
-}
-
-.sheet-page__back {
-  color: #2563eb;
-  text-decoration: none;
-}
-
-.sheet-page__back:hover {
-  text-decoration: underline;
 }
 
 .sheet-page__document {

@@ -87,6 +87,16 @@ location ^~ /collaborative-document/ {
     proxy_intercept_errors off;
 }
 
+# 历史版本独立预览入口及刷新；否则该地址会落到宿主自己的 SPA。
+location ^~ /document-preview/ {
+    proxy_pass http://15.65.1.115:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $proxy_host;
+    proxy_set_header Connection "";
+    proxy_cache off;
+    proxy_intercept_errors off;
+}
+
 # 对应此前 Vue 代理里的分享访问路由；宿主若不用分享，可省略此块。
 location ^~ /share/ {
     proxy_pass http://15.65.1.115:8080;

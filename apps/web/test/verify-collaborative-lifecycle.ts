@@ -163,6 +163,9 @@ function createFakeSpreadsheetSession(events: string[]): StandaloneSpreadsheetSe
     async commitPendingEdits() {
       events.push('commit-pending-edits')
     },
+    hasUncommittedEdits() { return false },
+    async discardPendingEdits() { events.push('discard-pending-edits'); return true },
+    setLeavePromptVisible() {},
     setEditingPaused(paused) { events.push(`editing-paused:${paused}`) },
     dispose() {
       if (!disposed) {

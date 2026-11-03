@@ -37,6 +37,9 @@ let session: StandaloneDocumentSession | null = null
 let collaborativeDocument: ReturnType<typeof createLocalCollaborativeDocument> | null = null
 
 function disposeResources(): void {
+  if (session && window.__DOCUMENT_VERSION_PREVIEW_E2E__ === session.testDriver) {
+    delete window.__DOCUMENT_VERSION_PREVIEW_E2E__
+  }
   session?.dispose()
   session = null
   collaborativeDocument?.destroy()
@@ -79,6 +82,9 @@ onMounted(async () => {
       return
     }
     session = createdSession
+    if (import.meta.env.VITE_ENABLE_E2E_DRIVER === 'true') {
+      window.__DOCUMENT_VERSION_PREVIEW_E2E__ = session.testDriver
+    }
   } catch (reason) {
     if (!disposed) {
       console.error('Failed to render document version.', reason)

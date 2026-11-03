@@ -22,6 +22,12 @@ async function openSheet(page: Page, room: string): Promise<void> {
   await expect(page.locator('.standalone-spreadsheet__loading')).toHaveCount(0)
 }
 
+async function expectDetailHeaderWithoutHome(page: Page): Promise<void> {
+  const header = page.locator('.editor-detail-page__header')
+  await expect(header.getByRole('link', { name: /首页/ })).toHaveCount(0)
+  await expect(header.locator('.editor-detail-page__title')).toBeVisible()
+}
+
 async function expectRenderingPadding(page: Page, type: 'spreadsheet' | 'document', padding: number): Promise<void> {
   const detail = page.locator('main.editor-detail-page')
   const host = page.locator(type === 'spreadsheet' ? '.standalone-spreadsheet__host' : '.standalone-document__host')
@@ -65,8 +71,7 @@ test('production mobile Sheets header preserves save, versions, export and tap p
     await openSheet(page, room)
     await expectRenderingPadding(page, 'spreadsheet', 0)
     await expect(page.locator('[data-editor-ui-mode="mobile"]')).toBeVisible()
-    await expect(page.getByRole('link', { name: '← 首页' })).toBeVisible()
-    await expect(page.locator('.sheet-page__document')).toBeVisible()
+    await expectDetailHeaderWithoutHome(page)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.getByRole('button', { name: '保存', exact: true }).tap()
     await expect.poll(() => savedBytes).toBeGreaterThan(0)
@@ -107,6 +112,7 @@ test('production mobile Word works after a spreadsheet-to-document SPA switch', 
     await page.waitForFunction(() => !!window.__COLLABORATIVE_DOCUMENT_E2E__)
     await expect(page.locator('.standalone-spreadsheet')).toHaveCount(0)
     await expect(page.locator('[data-editor-ui-mode="mobile"]')).toBeVisible()
+    await expectDetailHeaderWithoutHome(page)
     await expectRenderingPadding(page, 'document', 0)
     await page.getByRole('button', { name: '编辑', exact: true }).tap()
     await page.locator('.standalone-document canvas').first().tap({ position: { x: 60, y: 80 } })
@@ -140,9 +146,11 @@ for (const type of ['spreadsheet', 'document'] as const) {
         await page.waitForFunction(() => !!window.__COLLABORATIVE_DOCUMENT_E2E__)
       }
       await expect(page.locator('[data-editor-ui-mode="desktop"]')).toBeVisible()
+      await expectDetailHeaderWithoutHome(page)
       await expectRenderingPadding(page, type, 8)
       await page.setViewportSize({ width: 600, height: 900 })
       await expect(page.locator('[data-editor-ui-mode="desktop"]')).toBeVisible()
+      await expectDetailHeaderWithoutHome(page)
       // The existing scoped detail-page styles retain 0.5rem even when a
       // mouse-driven desktop window is narrow. Preserve that baseline.
       await expectRenderingPadding(page, type, 8)

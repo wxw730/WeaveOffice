@@ -64,6 +64,7 @@ import {
 } from '@univerjs/engine-render'
 import { UniverFindReplacePlugin } from '@univerjs/find-replace'
 import {
+  IFontService,
   IMenuManagerService,
   RibbonInsertGroup,
   RibbonStartGroup,
@@ -83,6 +84,7 @@ import UIZhCN from '@univerjs/ui/locale/zh-CN'
 
 import { createUuidV4 } from '../../../lib/random-uuid.js'
 import { detectEditorUiMode, type EditorUiMode } from '../../../lib/editor-ui-mode'
+import { registerWindowsFonts } from '../../../lib/univer-windows-fonts'
 import { createUniverYjsDocumentAdapter } from '../adapters'
 import { UniverDocumentAwarenessAdapter, type DocumentRemoteSelection } from '../adapters/univer-document-awareness-adapter'
 import type { CollaborationAwareness } from '../../collaborative-sheet/collaboration/collaboration-awareness'
@@ -288,6 +290,7 @@ export async function createStandaloneDocument(
     }
 
     univerAPI = FUniver.newAPI(univer)
+    registerWindowsFonts(univer.__getInjector().get(IFontService))
     const editorDocument = univerAPI.createDocument({
       ...editorDocumentData,
       // `disabled` blocks every rich-text mutation, including remote playback.

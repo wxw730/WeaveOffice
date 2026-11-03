@@ -39,6 +39,8 @@ const props = defineProps<{
   shareToken?: string
 }>()
 const emit = defineEmits<{
+  (event: 'uncommitted-edit-change', dirty: boolean): void
+  (event: 'access-invalidated'): void
   (event: 'persistence-status', status: CollaborationPersistenceStatus): void
   (event: 'awareness-change', snapshot: CollaborationAwarenessSnapshot): void
   (event: 'document-title-change', title: string): void
@@ -49,6 +51,9 @@ const emit = defineEmits<{
 }>()
 
 defineExpose({
+  hasUncommittedEdits() { return lifecycle?.hasUncommittedEdits() ?? false },
+  async discardPendingEdits(): Promise<boolean> { return (await lifecycle?.discardPendingEdits()) ?? true },
+  setLeavePromptVisible(visible: boolean) { lifecycle?.setLeavePromptVisible(visible) },
   recoverPersistence() { lifecycle?.recoverPersistence() },
   async prepareExport(): Promise<string> {
     if (!lifecycle) throw new Error('表格尚未就绪。')
@@ -224,7 +229,11 @@ onMounted(async () => {
       documentId: props.documentId,
       collaborationGeneration,
       authorizationRole: import.meta.env.VITE_DISABLE_AUTH !== 'true' ? documentRole.value : undefined,
-      onAccessChanged: reloadForCollaborationAccessChange,
+      onAccessChanged() {
+        emit('access-invalidated')
+        reloadForCollaborationAccessChange()
+      },
+      onUncommittedEditChange(dirty) { if (!stopped) emit('uncommitted-edit-change', dirty) },
       getCurrentGeneration: async () =>
         (await getDocumentAccess(props.documentId, props.shareToken)).document
           .collaborationGeneration,

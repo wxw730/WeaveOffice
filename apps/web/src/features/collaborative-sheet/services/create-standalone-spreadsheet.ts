@@ -1,4 +1,5 @@
 import type {
+  DocumentDataModel,
   IDisposable,
   IFreeze,
   IStyleData,
@@ -8,6 +9,9 @@ import {
   IAuthzIoService,
   ICommandService,
   IContextService,
+  DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
+  IUniverInstanceService,
+  UniverInstanceType,
   ImageSourceType,
   LocaleType,
   mergeLocales,
@@ -17,7 +21,7 @@ import {
 import { FUniver } from '@univerjs/core/facade'
 import { MessageType } from '@univerjs/design'
 import { UniverDocsPlugin } from '@univerjs/docs'
-import { UniverDocsUIPlugin } from '@univerjs/docs-ui'
+import { ReplaceTextRunsCommand, UniverDocsUIPlugin } from '@univerjs/docs-ui'
 import {
   getDrawingShapeKeyByDrawingSearch,
   IDrawingManagerService,
@@ -26,6 +30,7 @@ import {
 import { UniverDrawingMobileUIPlugin, UniverDrawingUIPlugin } from '@univerjs/drawing-ui'
 import { UniverFormulaEnginePlugin } from '@univerjs/engine-formula'
 import {
+  DeviceInputEventType,
   IRenderManagerService,
   UniverRenderEnginePlugin,
 } from '@univerjs/engine-render'
@@ -104,7 +109,7 @@ import {
   UniverSheetsUIPlugin,
   UniverSheetsMobileUIPlugin,
 } from '@univerjs/sheets-ui'
-import { IMessageService, UniverMobileUIPlugin, UniverUIPlugin } from '@univerjs/ui'
+import { IFontService, IMessageService, KeyCode, UniverMobileUIPlugin, UniverUIPlugin } from '@univerjs/ui'
 import { UniverVue3AdapterPlugin } from '@univerjs/ui-adapter-vue3'
 import * as Y from 'yjs'
 
@@ -196,11 +201,16 @@ import {
 import { createSpreadsheetPermissionUserSelector } from '../components/spreadsheet-permission-user-selector'
 import { resolveSpreadsheetReadOnlyPolicy } from './spreadsheet-read-only-policy'
 import { detectEditorUiMode, type EditorUiMode } from '../../../lib/editor-ui-mode'
+import { registerWindowsFonts } from '../../../lib/univer-windows-fonts'
+import { trackUncommittedCellEdit } from './uncommitted-cell-edit'
 
 export interface StandaloneSpreadsheetSession {
   readonly testDriver: StandaloneSpreadsheetTestDriver
   setEditingPaused(paused: boolean): void
   commitPendingEdits(): Promise<void>
+  hasUncommittedEdits(): boolean
+  discardPendingEdits(): Promise<boolean>
+  setLeavePromptVisible(visible: boolean): void
   dispose(): void
 }
 
@@ -475,6 +485,7 @@ export interface SpreadsheetCollaborationStorageMetrics {
 }
 
 export interface StandaloneSpreadsheetOptions {
+  onUncommittedEditChange?(dirty: boolean): void
   uiMode?: EditorUiMode
   allowCopyInReadOnly?: boolean
   canManagePermissions?: boolean
@@ -483,6 +494,7 @@ export interface StandaloneSpreadsheetOptions {
   documentId?: string
   imageStorage?: DocumentImageStorageContext
   readOnly?: boolean
+  suppressReadOnlyPermissionDialogs?: boolean
   signal?: AbortSignal
   user?: CollaborationUserIdentity
   viewAllProtectedRanges?: boolean
@@ -551,6 +563,7 @@ export async function createStandaloneSpreadsheet(
   })
 
   let univerAPI: FUniver | null = null
+  let pendingEdit: ReturnType<typeof trackUncommittedCellEdit> | undefined
   let editingPaused = false
   let adapter: UniverYjsAdapter | null = null
   let conditionalFormattingAdapter: UniverYjsConditionalFormattingAdapter | null =
@@ -781,10 +794,26 @@ export async function createStandaloneSpreadsheet(
     }
 
     univerAPI = FUniver.newAPI(univer)
+    registerWindowsFonts(univer.__getInjector().get(IFontService))
+    // Version previews quietly reject edits. This native switch only hides
+    // unauthorized dialogs in this instance; all permission checks stay active.
+    if (options.readOnly && options.suppressReadOnlyPermissionDialogs) {
+      univerAPI.setPermissionDialogVisible(false)
+    }
     const workbook = univerAPI.createWorkbook(workbookData)
     // Native mobile menus must obey the same document-level read-only boundary
     // as the desktop event guards, including copyable version previews.
     if (options.readOnly) workbook.setEditable(false)
+    if (!options.readOnly) {
+      const instances = univer.__getInjector().get(IUniverInstanceService)
+      pendingEdit = trackUncommittedCellEdit({
+        api: univerAPI,
+        readBody: () => instances.getUnit<DocumentDataModel>(DOCS_NORMAL_EDITOR_UNIT_ID_KEY, UniverInstanceType.UNIVER_DOC)?.getBody(),
+        isReplacingEditStart: ({ eventType, keycode }) => eventType === DeviceInputEventType.Keyboard && keycode !== KeyCode.F2,
+        formulaHighlight: { commandId: ReplaceTextRunsCommand.id, unitId: DOCS_NORMAL_EDITOR_UNIT_ID_KEY },
+        onChange: options.onUncommittedEditChange,
+      })
+    }
     // The worksheet provider is normally created in the plugin's steady phase.
     // Resolve it eagerly so find/replace is ready as soon as the editor is shown.
     univer.__getInjector().get(SheetsFindReplaceController)
@@ -954,6 +983,7 @@ export async function createStandaloneSpreadsheet(
     }
     options.signal?.throwIfAborted()
   } catch (error) {
+    pendingEdit?.dispose()
     clearReadonlySelectionSubscription()
     cellEditLockAdapter?.dispose()
     awarenessAdapter?.dispose()
@@ -1691,6 +1721,7 @@ export async function createStandaloneSpreadsheet(
     testDriver,
     setEditingPaused(paused) {
       editingPaused = paused
+      if (paused) pendingEdit?.setPromptVisible(false)
       const editable = !options.readOnly && !paused
       cellEditLockAdapter?.setEditable(editable)
       getWorkbook().setEditable(editable)
@@ -1703,6 +1734,24 @@ export async function createStandaloneSpreadsheet(
         await workbook.endEditingAsync(true)
       }
     },
+    hasUncommittedEdits() { return pendingEdit?.hasChanges() ?? false },
+    setLeavePromptVisible(visible) { pendingEdit?.setPromptVisible(visible) },
+    async discardPendingEdits() {
+      if (disposed) return true
+      const workbook = getWorkbook()
+      const promptVisible = pendingEdit?.promptVisible ?? false
+      pendingEdit?.setPromptVisible(false)
+      if (workbook.isCellEditing()) {
+        try { await workbook.endEditingAsync(false) }
+        catch {
+          pendingEdit?.setPromptVisible(promptVisible)
+          return false
+        }
+      }
+      const discarded = !workbook.isCellEditing()
+      if (!discarded) pendingEdit?.setPromptVisible(promptVisible)
+      return discarded
+    },
     dispose() {
       if (disposed) {
         return
@@ -1711,6 +1760,8 @@ export async function createStandaloneSpreadsheet(
       disposed = true
 
       try {
+        pendingEdit?.dispose()
+        pendingEdit = undefined
         clearReadonlySelectionSubscription()
         cellEditLockAdapter?.dispose()
         cellEditLockAdapter = null
