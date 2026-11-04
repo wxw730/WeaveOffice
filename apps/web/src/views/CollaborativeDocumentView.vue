@@ -9,6 +9,7 @@ import 'element-plus/es/components/result/style/css'
 import 'element-plus/es/components/skeleton/style/css'
 
 import RoomIdleExitDialog from '../components/RoomIdleExitDialog.vue'
+import DocumentExitedState from '../components/DocumentExitedState.vue'
 import PersistenceSuspensionNotice from '../components/PersistenceSuspensionNotice.vue'
 import { usePersistenceSuspension } from '../lib/use-persistence-suspension'
 import { showCollaborationAccessChangeNotice } from '../lib/collaboration-access-notice'
@@ -30,6 +31,7 @@ import {
 } from '../lib/api-client'
 import { useErrorMessage } from '../lib/error-message'
 import { useRoomIdleTimeout } from '../lib/room-idle-timeout'
+import { useDetailWindowExit } from '../lib/use-detail-window-exit'
 
 const route = useRoute()
 showCollaborationAccessChangeNotice()
@@ -100,20 +102,16 @@ const handleRoomReenter = (): void => {
   roomIdleTimeout.restart()
 }
 
-const handleRoomExit = async (): Promise<void> => {
-  roomIdleTimeout.stop()
-  roomIdleDialogVisible.value = false
-  await router.push('/')
-}
-
 let restoredRoomReloading = false
 const reloadRestoredRoom = async (): Promise<void> => {
-  if (restoredRoomReloading) return
+  if (restoredRoomReloading || documentExited.value) return
   restoredRoomReloading = true
   roomActive.value = false
   resetAwareness('connecting')
+  const restoringRequest = requestSequence + 1
   try {
     await loadDocument()
+    if (documentExited.value || requestSequence !== restoringRequest) return
     roomSessionVersion.value += 1
     roomActive.value = true
     roomIdleTimeout.restart()
@@ -165,6 +163,25 @@ async function loadDocument(): Promise<void> {
 
 const persistenceSuspension = usePersistenceSuspension(roomIdleTimeout, () => window.location.reload())
 const { status: persistenceStatus, paused: persistencePaused } = persistenceSuspension
+const {
+  exited: documentExited, pending: exitPending,
+  exit: handleRoomExit, reenter: reenterExitedDocument, reset: resetWindowExit,
+} = useDetailWindowExit({
+  confirmExit: () => persistenceSuspension.confirmLeave(),
+  releaseSession() {
+    roomIdleTimeout.stop()
+    exportController?.abort()
+    requestSequence += 1
+    roomIdleDialogVisible.value = false
+    roomActive.value = false
+    resetAwareness('disconnected')
+    persistenceSuspension.reset()
+    errorMessage.close()
+  },
+  onError(error) {
+    errorMessage.show(toErrorPresentation(error, { title: '退出失败', message: '暂时无法退出文档，请稍后重试。' }))
+  },
+})
 
 async function handleExport(): Promise<void> {
   if (persistencePaused.value || exporting.value || !access.value) return
@@ -211,6 +228,7 @@ async function handleExport(): Promise<void> {
 watch(
   [documentId, shareToken],
   () => {
+    resetWindowExit()
     exportController?.abort()
     persistenceSuspension.reset()
     roomIdleDialogVisible.value = false
@@ -234,7 +252,8 @@ onBeforeUnmount(() => {
     :class="{ 'editor-detail-page--mobile': uiMode === 'mobile' }"
     :style="viewportStyle"
   >
-    <header class="document-page__header editor-detail-page__header">
+    <DocumentExitedState v-if="documentExited" :busy="exitPending" @reenter="reenterExitedDocument" />
+    <header v-if="!documentExited" class="document-page__header editor-detail-page__header">
       <strong class="document-page__title editor-detail-page__title" :title="access?.document.title">
         {{ access?.document.title || '加载中…' }}
       </strong>
@@ -274,16 +293,18 @@ onBeforeUnmount(() => {
     </header>
 
     <PersistenceSuspensionNotice
+      v-if="!documentExited"
       :status="persistenceStatus"
+      :busy="exitPending"
       :connected="awarenessSnapshot.connectionStatus === 'connected'"
       @recover="standaloneDocument?.recoverPersistence()"
       @exit="handleRoomExit"
     />
-    <section v-if="loading" class="document-page__state">
+    <section v-if="!documentExited && loading" class="document-page__state">
       <el-skeleton :rows="8" animated />
     </section>
     <section
-      v-else-if="errorPresentation"
+      v-else-if="!documentExited && errorPresentation"
       class="document-page__result"
       role="alert"
     >
@@ -300,7 +321,7 @@ onBeforeUnmount(() => {
       </el-result>
     </section>
     <StandaloneDocument
-      v-else-if="access && roomActive"
+      v-else-if="!documentExited && access && roomActive"
       ref="standaloneDocument"
       :key="`${documentId}:${shareToken ?? ''}:${roomSessionVersion}`"
       :collaboration-generation="access.document.collaborationGeneration"
@@ -313,11 +334,13 @@ onBeforeUnmount(() => {
       :user="{ id: access.user.userId, name: access.user.userName }"
       @awareness-change="awarenessSnapshot = $event"
       @document-replaced="reloadRestoredRoom"
-      @persistence-status="persistenceSuspension.update"
+      @persistence-status="roomActive && !documentExited && persistenceSuspension.update($event)"
     />
 
     <RoomIdleExitDialog
+      v-if="!documentExited"
       :visible="roomIdleDialogVisible"
+      :busy="exitPending"
       @exit="handleRoomExit"
       @reenter="handleRoomReenter"
     />

@@ -41,7 +41,7 @@ export function usePersistenceSuspension(
   }, { immediate: true, flush: 'sync' })
   onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
   return {
-    status, paused,
+    status, paused, confirmLeave,
     reset() { status.value = 'healthy'; forcedReload.value = false },
     // Permission revocation / recovery must discard the obsolete client model,
     // not be trapped by a leave warning or replay its draft under a new grant.

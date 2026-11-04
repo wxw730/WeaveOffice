@@ -122,6 +122,35 @@ for (const mobile of [false, true]) for (const kind of ['sheet', 'word'] as cons
       expect(errors).toEqual([])
       await b.evaluate(() => window.dispatchEvent(new Event('weaveoffice:test-room-idle-timeout')))
       await expect(b.getByRole('dialog', { name: '已自动退出协作' })).toBeVisible()
+      // Explicitly accepting the save-loss warning now closes or stays on an
+      // inert fallback; it must not navigate home or warn a second time.
+      await a.evaluate(() => {
+        window.__DETAIL_EXIT_CLOSE_ATTEMPTS__ = 0
+        window.close = () => { window.__DETAIL_EXIT_CLOSE_ATTEMPTS__!++ }
+      })
+      failing = true
+      await write(a, '退出前再次保存失败')
+      await expect(a.getByTestId('persistence-suspension')).toBeVisible()
+      let exitConfirmations = 0
+      a.on('dialog', async dialog => {
+        expect(dialog.type()).toBe('confirm')
+        expect(dialog.message()).toContain('未保存修改')
+        exitConfirmations++
+        await dialog.accept()
+      })
+      const exitingUrl = a.url()
+      await a.getByTestId('persistence-suspension').getByRole('button', { name: '退出', exact: true }).click()
+      await expect(a.getByTestId('document-exited-state')).toBeVisible()
+      await expect(a).toHaveURL(exitingUrl)
+      expect(exitConfirmations).toBe(1)
+      expect(await a.evaluate(() => window.__DETAIL_EXIT_CLOSE_ATTEMPTS__)).toBe(1)
+      expect(await a.evaluate(() => {
+        const event = new Event('beforeunload', { cancelable: true })
+        window.dispatchEvent(event)
+        return event.defaultPrevented
+      })).toBe(false)
+      await expect.poll(() => a.evaluate(() => !window.__COLLABORATIVE_SHEET_E2E__ && !window.__COLLABORATIVE_DOCUMENT_E2E__)).toBe(true)
+      expect(errors).toEqual([])
     } finally {
       await context.close()
       await server.close()

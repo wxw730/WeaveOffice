@@ -9,6 +9,7 @@ import 'element-plus/es/components/dialog/style/css'
 const props = defineProps<{
   visible: boolean
   pendingEdit?: boolean
+  busy?: boolean
 }>()
 
 let previousEditorFocus: HTMLElement | null = null
@@ -46,10 +47,10 @@ const emit = defineEmits<{
       {{ pendingEdit ? '当前单元格有未提交修改，闲置退出已暂停。请选择继续编辑，或放弃修改并退出。' : '您已长时间未操作，已自动退出。' }}
     </p>
     <template #footer>
-      <el-button type="primary" @click="$emit('reenter')">
+      <el-button type="primary" :disabled="busy" @click="$emit('reenter')">
         {{ pendingEdit ? '继续编辑' : '重新进入' }}
       </el-button>
-      <el-button @click="$emit('exit')">{{ pendingEdit ? '放弃修改并退出' : '退出' }}</el-button>
+      <el-button :loading="busy" @click="$emit('exit')">{{ pendingEdit ? '放弃修改并退出' : '退出' }}</el-button>
     </template>
   </el-dialog>
 </template>

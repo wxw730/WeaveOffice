@@ -78,6 +78,7 @@ import {
   toErrorPresentation,
   type ErrorPresentation,
 } from '../lib/api-client'
+import { reserveDocumentWindow, type ReservedDocumentWindow } from '../lib/reserve-document-window'
 
 type DocumentView = 'owned' | 'participating' | 'trashed'
 
@@ -103,6 +104,7 @@ const versionPreviewDocument = ref<DocumentSummary | null>(null)
 let activeErrorMessage: MessageHandler | null = null
 let loadRequestSequence = 0
 let viewActive = true
+const pendingDocumentWindows = new Set<ReservedDocumentWindow>()
 
 const currentStatus = computed<DocumentStatus>(() =>
   currentView.value === 'trashed' ? 'trashed' : 'active',
@@ -230,7 +232,33 @@ function deactivateHomeView(): void {
   viewActive = false
   loadRequestSequence += 1
   versionPreviewDocument.value = null
+  for (const pendingWindow of pendingDocumentWindows) pendingWindow.cancel()
+  pendingDocumentWindows.clear()
   clearHomeError()
+}
+
+function prepareDocumentWindow(): ReservedDocumentWindow {
+  const pendingWindow = reserveDocumentWindow()
+  pendingDocumentWindows.add(pendingWindow)
+  return pendingWindow
+}
+
+function openSavedDocument(document: DocumentSummary, pendingWindow: ReservedDocumentWindow): void {
+  if (!viewActive) return
+  if (currentStatus.value === 'active') documents.value.unshift(document)
+  if (!pendingWindow.open(router.resolve(documentRoute(document)).href)) {
+    ElMessage({
+      type: 'warning',
+      message: '文档已保存，但新窗口未能打开。请在“我的文档”列表点击文档名称打开。',
+      duration: 8_000,
+      showClose: true,
+    })
+  }
+}
+
+function finishDocumentWindow(pendingWindow: ReservedDocumentWindow): void {
+  pendingDocumentWindows.delete(pendingWindow)
+  pendingWindow.cancel()
 }
 
 function documentRowClassName(): string {
@@ -344,15 +372,17 @@ async function handleCreateDocument(): Promise<void> {
 
   creating.value = true
   clearHomeError()
+  const pendingWindow = prepareDocumentWindow()
 
   try {
     const document = await createDocument(title, newDocumentType.value)
-    documents.value.unshift(document)
+    if (!viewActive) return
     createDialogOpen.value = false
-    await router.push(documentRoute(document))
+    openSavedDocument(document, pendingWindow)
   } catch (error) {
     showHomeError(presentDocumentError(error))
   } finally {
+    finishDocumentWindow(pendingWindow)
     creating.value = false
   }
 }
@@ -396,10 +426,11 @@ async function handleImportFile(event: Event): Promise<void> {
 
   importing.value = true
   clearHomeError()
+  const pendingWindow = prepareDocumentWindow()
 
   try {
     const result = await importXlsxDocument(file)
-    documents.value.unshift(result.document)
+    if (!viewActive) return
 
     if (result.import.warnings.length > 0) {
       ElMessage({
@@ -410,9 +441,7 @@ async function handleImportFile(event: Event): Promise<void> {
       })
     }
 
-    await router.push(
-      `/collaborative-sheet/${result.document.collaborationKey}`,
-    )
+    openSavedDocument(result.document, pendingWindow)
   } catch (error) {
     showHomeError(
       toErrorPresentation(error, {
@@ -421,6 +450,7 @@ async function handleImportFile(event: Event): Promise<void> {
       }),
     )
   } finally {
+    finishDocumentWindow(pendingWindow)
     importing.value = false
   }
 }
@@ -449,9 +479,10 @@ async function handleDocxImportFile(event: Event): Promise<void> {
 
   importingDocx.value = true
   clearHomeError()
+  const pendingWindow = prepareDocumentWindow()
   try {
     const result = await importDocxDocument(file)
-    documents.value.unshift(result.document)
+    if (!viewActive) return
     if (result.import.warnings.length > 0) {
       ElMessage({
         type: 'warning',
@@ -460,7 +491,7 @@ async function handleDocxImportFile(event: Event): Promise<void> {
         showClose: true,
       })
     }
-    await router.push(documentRoute(result.document))
+    openSavedDocument(result.document, pendingWindow)
   } catch (error) {
     showHomeError(
       toErrorPresentation(error, {
@@ -469,6 +500,7 @@ async function handleDocxImportFile(event: Event): Promise<void> {
       }),
     )
   } finally {
+    finishDocumentWindow(pendingWindow)
     importingDocx.value = false
   }
 }
@@ -781,6 +813,8 @@ onMounted(() => void loadDocuments())
                       v-if="currentStatus === 'active'"
                       class="document-card__title"
                       :to="documentRoute(asDocumentSummary(document))"
+                      target="_blank"
+                      rel="noopener noreferrer"
                     >
                       {{ document.title }}
                     </RouterLink>
@@ -943,7 +977,7 @@ onMounted(() => void loadDocuments())
           />
         </el-form-item>
         <p class="create-dialog__hint">
-          创建后会立即打开，并自动保存到“我的文档”。
+          创建后会在新窗口打开，并自动保存到“我的文档”。
         </p>
         <div class="create-dialog__actions">
           <el-button :disabled="creating" @click="createDialogOpen = false">

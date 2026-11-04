@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { cleanupDatabaseTestUsers } from '../scripts/test-database-fixtures.js'
 import { randomUUID } from 'node:crypto'
 import { loadEnvFile } from 'node:process'
@@ -28,6 +28,17 @@ async function createBrowserImportFile(): Promise<Buffer> {
   worksheet.getCell('D2').numFmt = '¥#,##0.00'
   const data = await workbook.xlsx.writeBuffer()
   return Buffer.from(data as unknown as ArrayBuffer)
+}
+
+async function followDocumentWindow(page: Page, action: () => Promise<unknown>): Promise<void> {
+  const [detail] = await Promise.all([page.waitForEvent('popup'), action()])
+  await detail.waitForURL(/\/collaborative-(?:sheet|document)\//u)
+  await expect(page).toHaveURL(/\/$/u)
+  const path = new URL(detail.url()).pathname
+  await detail.close()
+  // Keep this long editor/auth regression on its original fixture page after
+  // separately asserting that the real list opened an independent document tab.
+  await page.goto(path)
 }
 
 test('login cookie protects the document route and authenticates WebSocket access', async ({
@@ -196,9 +207,9 @@ test('login cookie protects the document route and authenticates WebSocket acces
     .click()
   const homeErrorMessage = page.locator('.el-message--error')
   await expect(homeErrorMessage).toContainText('服务连接失败')
-  await stableDemoDocument
+  await followDocumentWindow(page, () => stableDemoDocument
     .getByRole('link', { name: 'CebOffice Demo' })
-    .click()
+    .click())
   await expect(page).toHaveURL(/\/collaborative-sheet\/demo$/)
   await expect(homeErrorMessage).toHaveCount(0)
   await page.goto('/')
@@ -222,12 +233,12 @@ test('login cookie protects the document route and authenticates WebSocket acces
   ).toBeVisible()
 
   const importTitle = `浏览器导入-${randomUUID()}`
-  await page.locator('input[type="file"][accept*=".xlsx"]').setInputFiles({
+  await followDocumentWindow(page, async () => page.locator('input[type="file"][accept*=".xlsx"]').setInputFiles({
     name: `${importTitle}.xlsx`,
     mimeType:
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     buffer: await createBrowserImportFile(),
-  })
+  }))
   await expect(page).toHaveURL(/\/collaborative-sheet\/[0-9a-f-]{36}$/)
   await expect(page.getByTestId('collaboration-connection')).toHaveAttribute(
     'data-status',
@@ -309,7 +320,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
   const onlineDocumentTitle = `Browser Document ${randomUUID()}`
   await page.getByRole('button', { name: '新建文档', exact: true }).click()
   await page.getByLabel('新建在线文档').fill(onlineDocumentTitle)
-  await page.getByRole('button', { name: '新建并打开' }).click()
+  await followDocumentWindow(page, () => page.getByRole('button', { name: '新建并打开' }).click())
   await expect(page).toHaveURL(/\/collaborative-document\/[0-9a-f-]{36}$/)
   await expect(page.locator('.document-page__title')).toHaveText(
     onlineDocumentTitle,
@@ -916,7 +927,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
   const lifecycleTitle = `Browser Lifecycle ${randomUUID()}`
   await page.getByRole('button', { name: '新建表格', exact: true }).click()
   await page.getByLabel('新建协作表格').fill(lifecycleTitle)
-  await page.getByRole('button', { name: '新建并打开' }).click()
+  await followDocumentWindow(page, () => page.getByRole('button', { name: '新建并打开' }).click())
   await expect(page).toHaveURL(/\/collaborative-sheet\/[0-9a-f-]{36}$/)
   const lifecyclePath = new URL(page.url()).pathname
   await expect(page.getByTestId('collaboration-connection')).toHaveAttribute(
@@ -1830,12 +1841,12 @@ test('imports DOCX into the collaborative Word model and survives refresh', asyn
   await expect(page).toHaveURL(/\/$/)
 
   const docxImportTitle = `Word导入-${randomUUID()}`
-  await page.locator('input[type="file"][accept*=".docx"]').setInputFiles({
+  await followDocumentWindow(page, async () => page.locator('input[type="file"][accept*=".docx"]').setInputFiles({
     name: `${docxImportTitle}.docx`,
     mimeType:
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     buffer: await createDocxFixture(),
-  })
+  }))
   await expect(page).toHaveURL(/\/collaborative-document\/[0-9a-f-]{36}$/)
   await expect(page.locator('.document-page__title')).toHaveText(
     docxImportTitle,

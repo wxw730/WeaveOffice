@@ -8,6 +8,7 @@ import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/message/style/css'
 
 import RoomIdleExitDialog from '../components/RoomIdleExitDialog.vue'
+import DocumentExitedState from '../components/DocumentExitedState.vue'
 import PersistenceSuspensionNotice from '../components/PersistenceSuspensionNotice.vue'
 import { usePersistenceSuspension } from '../lib/use-persistence-suspension'
 import { showCollaborationAccessChangeNotice } from '../lib/collaboration-access-notice'
@@ -25,6 +26,7 @@ import {
 } from '../lib/api-client'
 import { useErrorMessage } from '../lib/error-message'
 import { useRoomIdleTimeout } from '../lib/room-idle-timeout'
+import { useDetailWindowExit } from '../lib/use-detail-window-exit'
 
 const route = useRoute()
 showCollaborationAccessChangeNotice()
@@ -121,22 +123,8 @@ const handleIdleDialogClosed = (): void => {
   spreadsheet.value?.setLeavePromptVisible(false)
 }
 
-const handleRoomExit = async (): Promise<void> => {
-  if (idlePendingEdit.value) {
-    // This button is already the explicit discard choice; do not ask twice.
-    if (!await spreadsheet.value?.discardPendingEdits()) return
-    uncommittedEdit.value = false
-    idlePendingEdit.value = false
-    roomIdleDialogVisible.value = false
-    spreadsheet.value?.setLeavePromptVisible(false)
-    roomActive.value = false
-    resetAwareness('disconnected')
-  }
-  // A cancelled persistence-failure warning must keep the room/dialog intact.
-  await router.push('/')
-}
-
 const reloadRestoredRoom = (): void => {
+  if (documentExited.value) return
   uncommittedEdit.value = false
   idlePendingEdit.value = false
   roomIdleDialogVisible.value = false
@@ -151,6 +139,34 @@ const persistenceSuspension = usePersistenceSuspension(roomIdleTimeout, () => wi
   discard: async () => (await spreadsheet.value?.discardPendingEdits()) ?? true,
 })
 const { status: persistenceStatus, paused: persistencePaused } = persistenceSuspension
+const {
+  exited: documentExited, pending: exitPending,
+  exit: handleRoomExit, reenter: reenterExitedDocument, reset: resetWindowExit,
+} = useDetailWindowExit({
+  async confirmExit() {
+    if (idlePendingEdit.value && !persistencePaused.value) {
+      // This button is already the explicit discard choice; do not ask twice.
+      return (await spreadsheet.value?.discardPendingEdits()) === true
+    }
+    return persistenceSuspension.confirmLeave()
+  },
+  releaseSession() {
+    roomIdleTimeout.stop()
+    exportController?.abort()
+    uncommittedEdit.value = false
+    idlePendingEdit.value = false
+    roomIdleDialogVisible.value = false
+    spreadsheet.value?.setLeavePromptVisible(false)
+    roomActive.value = false
+    resetAwareness('disconnected')
+    // An explicit, confirmed exit must not trigger a second unload warning.
+    persistenceSuspension.reset()
+    errorMessage.close()
+  },
+  onError(error) {
+    errorMessage.show(toErrorPresentation(error, { title: '退出失败', message: '暂时无法退出文档，请稍后重试。' }))
+  },
+})
 watch(persistencePaused, (paused) => {
   if (paused && idlePendingEdit.value) {
     // The existing save-failure notice takes precedence over the idle prompt.
@@ -161,6 +177,7 @@ watch(persistencePaused, (paused) => {
 })
 
 watch([documentId, shareToken], () => {
+  resetWindowExit()
   exportController?.abort()
   persistenceSuspension.reset()
   documentTitle.value = ''
@@ -243,7 +260,8 @@ const handleExport = async (): Promise<void> => {
       'editor-detail-page--mobile': uiMode === 'mobile',
     }"
   >
-    <header v-if="authenticationEnabled" class="sheet-page__header editor-detail-page__header">
+    <DocumentExitedState v-if="documentExited" :busy="exitPending" @reenter="reenterExitedDocument" />
+    <header v-if="authenticationEnabled && !documentExited" class="sheet-page__header editor-detail-page__header">
       <span class="sheet-page__document editor-detail-page__title" :title="documentTitle">
         {{ documentTitle || '加载中…' }}
       </span>
@@ -281,7 +299,7 @@ const handleExport = async (): Promise<void> => {
     </header>
 
     <CollaborationPresenceBar
-      v-if="!authenticationEnabled"
+      v-if="!authenticationEnabled && !documentExited"
       :compact-screen="compact"
       :touch="uiMode === 'mobile'"
       :read-only="readOnly"
@@ -289,13 +307,15 @@ const handleExport = async (): Promise<void> => {
     />
 
     <PersistenceSuspensionNotice
+      v-if="!documentExited"
       :status="persistenceStatus"
+      :busy="exitPending"
       :connected="awarenessSnapshot.connectionStatus === 'connected'"
       @recover="spreadsheet?.recoverPersistence()"
       @exit="handleRoomExit"
     />
     <StandaloneSpreadsheet
-      v-if="roomActive"
+      v-if="roomActive && !documentExited"
       ref="spreadsheet"
       :key="`${documentId}:${shareToken ?? ''}:${roomSessionVersion}`"
       class="sheet-page__spreadsheet"
@@ -308,14 +328,16 @@ const handleExport = async (): Promise<void> => {
       @read-only-change="readOnly = $event"
       @role-change="documentRole = $event"
       @document-replaced="reloadRestoredRoom"
-      @persistence-status="persistenceSuspension.update"
+      @persistence-status="roomActive && !documentExited && persistenceSuspension.update($event)"
       @uncommitted-edit-change="uncommittedEdit = $event"
       @access-invalidated="persistenceSuspension.allowRequiredReload()"
     />
 
     <RoomIdleExitDialog
+      v-if="!documentExited"
       :visible="roomIdleDialogVisible"
       :pending-edit="idlePendingEdit"
+      :busy="exitPending"
       @exit="handleRoomExit"
       @reenter="handleRoomReenter"
       @closed="handleIdleDialogClosed"

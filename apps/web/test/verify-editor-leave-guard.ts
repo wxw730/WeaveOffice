@@ -92,4 +92,18 @@ function setup(withDraft = true) {
   assert.equal(s.events.size, 0)
   s.dispose()
 }
+{
+  const s = setup()
+  s.guard.update('paused')
+  s.dirty.value = true
+  assert.equal(await s.guard.confirmLeave(), false, 'explicit window exit must use the same guard as router navigation')
+  assert.equal(s.counts().discarded, 0)
+  s.accept()
+  assert.equal(await s.guard.confirmLeave(), true)
+  assert.equal(s.counts().discarded, 1)
+  assert.match(s.messages[1]!, /未保存修改/)
+  s.guard.reset()
+  assert.equal(s.events.size, 0, 'confirmed exit removes the stale beforeunload warning before close')
+  s.dispose()
+}
 console.log('Editor leave guard passed: clean/draft, cancel/discard, combined warning, required reload, recovery and cleanup.')

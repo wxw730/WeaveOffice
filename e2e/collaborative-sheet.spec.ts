@@ -1284,7 +1284,7 @@ test('native find stays local and native replace synchronizes its cell changes',
   }
 })
 
-test('an idle client leaves the room and can reenter or return home', async ({
+test('an idle client leaves the room and can reenter or exit without returning home', async ({
   browser,
 }) => {
   const roomId = `idle-room-${Date.now()}-${randomUUID()}`
@@ -1344,11 +1344,13 @@ test('an idle client leaves the room and can reenter or return home', async ({
         new Event('weaveoffice:test-room-idle-timeout'),
       )
     })
+    await firstPage.evaluate(() => { window.close = () => {} })
     await firstPage
       .getByRole('dialog', { name: '已自动退出协作' })
       .getByRole('button', { name: '退出', exact: true })
       .click()
-    await expect(firstPage).toHaveURL(/\/$/)
+    await expect(firstPage.getByTestId('document-exited-state')).toBeVisible()
+    await expect(firstPage).toHaveURL(new RegExp(`${documentPath}$`))
     await expect(secondPage.getByTestId('collaboration-user-count')).toHaveText(
       '1 人在线',
     )

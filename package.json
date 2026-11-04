@@ -95,6 +95,7 @@
     "verify:windows-fonts": "node --import tsx apps/web/test/verify-windows-fonts.ts && node --import tsx apps/web/test/verify-windows-font-roundtrip.ts",
     "verify:spreadsheet-edit-lock": "node --import tsx apps/web/test/verify-spreadsheet-edit-lock.ts",
     "verify:spreadsheet-pending-edit": "node --import tsx apps/web/test/verify-uncommitted-cell-edit.ts && node --import tsx apps/web/test/verify-editor-leave-guard.ts",
+    "verify:detail-window-exit": "node --import tsx apps/web/test/verify-detail-window-exit.ts && node --import tsx apps/web/test/verify-editor-leave-guard.ts",
     "verify:spreadsheet-drawing-lifecycle": "node --import tsx apps/web/test/verify-spreadsheet-drawing-lifecycle.ts",
     "verify:spreadsheet-permission-selection": "node --import tsx apps/web/test/verify-spreadsheet-permission-selection.ts",
     "verify:persistence": "tsx apps/collaboration/test/verify-persistence.ts && tsx apps/collaboration/test/verify-persistence-resilience.ts && tsx apps/collaboration/test/verify-persistence-recovery.ts",
