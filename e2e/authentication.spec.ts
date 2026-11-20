@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openDetailVersions, openSpreadsheetMoreActions } from './helpers/detail-actions'
 import { cleanupDatabaseTestUsers } from '../scripts/test-database-fixtures.js'
 import { randomUUID } from 'node:crypto'
 import { loadEnvFile } from 'node:process'
@@ -105,10 +106,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
   await expect(page.locator('.el-message--success')).toContainText(
     '当前内容已保存为新版本',
   )
-  await page
-    .locator('.sheet-page__header')
-    .getByRole('button', { name: '查看版本', exact: true })
-    .click()
+  await openDetailVersions(page, 'spreadsheet')
   const spreadsheetVersionDrawer = page.getByRole('dialog', {
     name: '文档版本',
     exact: true,
@@ -271,8 +269,9 @@ test('login cookie protects the document route and authenticates WebSocket acces
     .toBe('=B2*C2')
 
   const downloadPromise = page.waitForEvent('download')
-  const exportButton = page.getByRole('button', { name: '导出 XLSX' })
-  await expect(exportButton).toHaveClass(/el-button/)
+  await openSpreadsheetMoreActions(page)
+  const exportButton = page.getByRole('menuitem', { name: '导出 XLSX', exact: true })
+  await expect(exportButton).toBeEnabled()
   await exportButton.click()
   const download = await downloadPromise
   expect(download.suggestedFilename()).toBe(`${importTitle}.xlsx`)
@@ -1085,11 +1084,9 @@ test('login cookie protects the document route and authenticates WebSocket acces
         .locator('.sheet-page__header')
         .getByRole('button', { name: '保存', exact: true }),
     ).toHaveCount(0)
-    await expect(
-      memberPage
-        .locator('.sheet-page__header')
-        .getByRole('button', { name: '查看版本', exact: true }),
-    ).toBeVisible()
+    await openSpreadsheetMoreActions(memberPage)
+    await expect(memberPage.getByRole('menuitem', { name: '查看版本', exact: true })).toBeVisible()
+    await openSpreadsheetMoreActions(memberPage)
     const connectionStatus = memberPage.getByTestId(
       'collaboration-connection',
     )
@@ -1675,10 +1672,7 @@ test('login cookie protects the document route and authenticates WebSocket acces
         )
         .toBe(protectedValue)
 
-      await memberPage
-        .locator('.sheet-page__header')
-        .getByRole('button', { name: '查看版本', exact: true })
-        .click()
+      await openDetailVersions(memberPage, 'spreadsheet')
       const protectedVersionDrawer = memberPage.getByRole('dialog', {
         name: '文档版本',
         exact: true,

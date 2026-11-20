@@ -51,6 +51,7 @@ const emit = defineEmits<{
 }>()
 
 defineExpose({
+  getEmployeeProtection() { return lifecycle?.employeeProtection },
   hasUncommittedEdits() { return lifecycle?.hasUncommittedEdits() ?? false },
   async discardPendingEdits(): Promise<boolean> { return (await lifecycle?.discardPendingEdits()) ?? true },
   setLeavePromptVisible(visible: boolean) { lifecycle?.setLeavePromptVisible(visible) },

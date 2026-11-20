@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
+import { openDetailVersions, openSpreadsheetMoreActions } from '../helpers/detail-actions'
 
 const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
 
@@ -75,10 +76,10 @@ test('production mobile Sheets header preserves save, versions, export and tap p
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.getByRole('button', { name: '保存', exact: true }).tap()
     await expect.poll(() => savedBytes).toBeGreaterThan(0)
-    await page.getByRole('button', { name: '查看版本', exact: true }).tap()
+    await openDetailVersions(page, 'spreadsheet')
     await expect(page.getByText('暂无已保存版本')).toBeVisible()
     await page.locator('.el-drawer__close-btn').tap()
-    await page.getByRole('button', { name: '更多文档操作' }).tap()
+    await openSpreadsheetMoreActions(page)
     await expect(page.getByRole('menuitem', { name: '导出 XLSX' })).toBeVisible()
     await page.locator('.sheet-page__document').tap()
     await page.getByTestId('collaboration-user-avatars').tap()

@@ -319,9 +319,11 @@ onBeforeUnmount(() => {
     >
       保存
     </el-button>
-    <el-button size="small" :disabled="disabled" @click="openVersions">
-      查看版本
-    </el-button>
+    <slot name="actions" :open-versions="openVersions" :disabled="disabled">
+      <el-button size="small" :disabled="disabled" @click="openVersions">
+        查看版本
+      </el-button>
+    </slot>
   </div>
 
   <el-drawer v-model="drawerVisible" title="文档版本" size="min(520px, 100vw)">

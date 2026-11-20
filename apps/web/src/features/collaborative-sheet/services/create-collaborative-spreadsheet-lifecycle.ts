@@ -1,6 +1,7 @@
 import type { IWorkbookData } from '@univerjs/core'
 import type { CollaborationPersistenceStatus } from '@weaveoffice/shared'
 import type { EditorUiMode } from '../../../lib/editor-ui-mode'
+import type { EmployeeRowProtectionController } from './employee-row-protection-controller'
 
 import type {
   CollaborationAwarenessSnapshot,
@@ -64,6 +65,7 @@ export type CollaborativeSpreadsheetLifecyclePerformanceMilestone =
 
 export interface CollaborativeSpreadsheetLifecycle {
   readonly documentId: string
+  readonly employeeProtection?: EmployeeRowProtectionController
   readonly testDriver: CollaborativeSpreadsheetTestDriver
   createVersionSnapshot(): Promise<Uint8Array>
   recoverPersistence(): void
@@ -181,6 +183,7 @@ export async function createCollaborativeSpreadsheetLifecycle(
 
     return {
       documentId: options.documentId,
+      get employeeProtection() { return spreadsheetSession?.employeeProtection },
       testDriver,
       hasUncommittedEdits() { return spreadsheetSession?.hasUncommittedEdits() ?? false },
       async discardPendingEdits() { return (await spreadsheetSession?.discardPendingEdits()) ?? true },

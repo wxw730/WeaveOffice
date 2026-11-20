@@ -3,6 +3,7 @@ import { cleanupDatabaseTestUsers } from '../scripts/test-database-fixtures.js'
 import { loadEnvFile } from 'node:process'
 import { readFile } from 'node:fs/promises'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { clickDetailExport, openDetailVersions } from './helpers/detail-actions'
 import { createMySqlDatabase, readDatabaseConfig } from '@weaveoffice/database'
 import { createS3ObjectStorage, readOptionalObjectStorageConfig } from '@weaveoffice/object-storage'
 import { importXlsxWorkbook } from '@weaveoffice/spreadsheet-import'
@@ -45,7 +46,7 @@ for (const type of ['spreadsheet', 'document'] as const) {
       for (const page of [a, b]) { await page.reload(); await loaded(page, type) }
       // Binary export resolves images through the actual API/file authorization path.
       const downloadPromise = a.waitForEvent('download')
-      await a.getByRole('button', { name: type === 'spreadsheet' ? '导出 XLSX' : '导出 DOCX', exact: true }).click()
+      await clickDetailExport(a, type)
       const download = await downloadPromise
       const exported = await readFile((await download.path())!)
       const zip = await JSZip.loadAsync(exported)
@@ -271,7 +272,7 @@ for (const type of ['spreadsheet', 'document'] as const) {
       await a.keyboard.press('ControlOrMeta+s')
       await expect(a.locator('.el-message--success')).toContainText('当前内容已保存为新版本')
       for (const page of [b, c]) {
-        await page.getByRole('button', { name: '查看版本', exact: true }).click()
+        await openDetailVersions(page, type)
         const drawer = page.getByRole('dialog', { name: '文档版本', exact: true })
         await expect(drawer.locator('.el-timeline-item')).toHaveCount(2)
         await expect(drawer.getByRole('button', { name: '删除', exact: true })).toHaveCount(0)
@@ -333,7 +334,7 @@ for (const type of ['spreadsheet', 'document'] as const) {
       await standalone.close()
       await expect(previewHome).toHaveURL(/\/$/u)
       await previewHome.close()
-      await a.getByRole('button', { name: '查看版本', exact: true }).click()
+      await openDetailVersions(a, type)
       await a.getByRole('dialog', { name: '文档版本', exact: true }).getByRole('button', { name: '切换到此版本' }).first().click()
       await a.getByRole('dialog', { name: '切换文档版本' }).getByRole('button', { name: '确定切换' }).click()
       for (const page of pages) {
@@ -342,7 +343,7 @@ for (const type of ['spreadsheet', 'document'] as const) {
         if (stopRule) await expect.poll(() => conditionalRules(page)).toMatchObject([{ cfId: stopRule, stopIfTrue: true }])
       }
       const downloadPromise = a.waitForEvent('download')
-      await a.getByRole('button', { name: type === 'document' ? '导出 DOCX' : '导出 XLSX', exact: true }).click()
+      await clickDetailExport(a, type)
       const download = await downloadPromise
       const downloadPath = await download.path()
       expect(downloadPath).toBeTruthy()
@@ -354,7 +355,7 @@ for (const type of ['spreadsheet', 'document'] as const) {
         const result = await importXlsxWorkbook(bytes, { fileName: download.suggestedFilename() })
         expect(result.workbook.sheets[result.workbook.sheetOrder[0]!]!.cellData?.[0]?.[0]?.v).toBe(expected)
       }
-      await a.getByRole('button', { name: '查看版本', exact: true }).click()
+      await openDetailVersions(a, type)
       const drawer = a.getByRole('dialog', { name: '文档版本', exact: true })
       await drawer.getByRole('button', { name: '删除', exact: true }).first().click()
       await a.getByRole('dialog', { name: '删除文档版本' }).getByRole('button', { name: '确定删除' }).click()

@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { ElMessage } from 'element-plus'
+import { ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessage } from 'element-plus'
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import 'element-plus/es/components/base/style/css'
 import 'element-plus/es/components/button/style/css'
+import 'element-plus/es/components/dropdown/style/css'
+import 'element-plus/es/components/dropdown-item/style/css'
+import 'element-plus/es/components/dropdown-menu/style/css'
 import 'element-plus/es/components/message/style/css'
 
 import RoomIdleExitDialog from '../components/RoomIdleExitDialog.vue'
@@ -12,7 +15,6 @@ import DocumentExitedState from '../components/DocumentExitedState.vue'
 import PersistenceSuspensionNotice from '../components/PersistenceSuspensionNotice.vue'
 import { usePersistenceSuspension } from '../lib/use-persistence-suspension'
 import { showCollaborationAccessChangeNotice } from '../lib/collaboration-access-notice'
-import DetailExportAction from '../components/DetailExportAction.vue'
 import { useDetailViewport } from '../lib/use-detail-viewport'
 import '../styles/editor-detail-page.css'
 import { currentUser, type DocumentMemberRole } from '../features/auth'
@@ -27,6 +29,7 @@ import {
 import { useErrorMessage } from '../lib/error-message'
 import { useRoomIdleTimeout } from '../lib/room-idle-timeout'
 import { useDetailWindowExit } from '../lib/use-detail-window-exit'
+import type { EmployeeRowProtectionController } from '../features/collaborative-sheet/services/employee-row-protection-controller'
 
 const route = useRoute()
 showCollaborationAccessChangeNotice()
@@ -41,6 +44,8 @@ const StandaloneSpreadsheet = defineAsyncComponent({
   delay: 0,
 })
 const authenticationEnabled = import.meta.env.VITE_DISABLE_AUTH !== 'true'
+const EmployeeRowProtectionDialog = defineAsyncComponent(() => import('../features/collaborative-sheet/components/EmployeeRowProtectionDialog.vue'))
+const employeeProtectionDialogOpen = ref(false)
 const documentTitle = ref('')
 const exporting = ref(false)
 let exportController: AbortController | undefined
@@ -49,6 +54,7 @@ const errorMessage = useErrorMessage()
 const readOnly = ref(false)
 const documentRole = ref<DocumentMemberRole>('viewer')
 const spreadsheet = ref<{
+  getEmployeeProtection(): EmployeeRowProtectionController | undefined
   hasUncommittedEdits(): boolean
   discardPendingEdits(): Promise<boolean>
   setLeavePromptVisible(visible: boolean): void
@@ -177,6 +183,7 @@ watch(persistencePaused, (paused) => {
 })
 
 watch([documentId, shareToken], () => {
+  employeeProtectionDialogOpen.value = false
   resetWindowExit()
   exportController?.abort()
   persistenceSuspension.reset()
@@ -287,14 +294,29 @@ const handleExport = async (): Promise<void> => {
           :share-token="shareToken"
           :user="currentUser ? { id: currentUser.userId, name: currentUser.userName } : undefined"
           @restored="reloadRestoredRoom"
-        />
-        <DetailExportAction
-          :compact="compact"
-          :exporting="exporting"
-          :disabled="persistencePaused || exporting || !documentTitle"
-          format="XLSX"
-          @export="handleExport"
-        />
+        >
+          <template #actions="{ openVersions, disabled }">
+            <el-dropdown trigger="click" placement="bottom-end">
+              <el-button size="small">更多操作</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item
+                    v-if="documentRole === 'owner' && roomActive"
+                    :disabled="persistencePaused || !spreadsheet || awarenessSnapshot.connectionStatus !== 'connected'"
+                    @click="employeeProtectionDialogOpen = true"
+                  >一键防护</el-dropdown-item>
+                  <el-dropdown-item :disabled="disabled" @click="openVersions">
+                    查看版本
+                  </el-dropdown-item>
+                  <el-dropdown-item
+                    :disabled="persistencePaused || exporting || !documentTitle"
+                    @click="handleExport"
+                  >{{ exporting ? '导出中…' : '导出 XLSX' }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </template>
+        </DocumentVersionControls>
       </div>
     </header>
 
@@ -341,6 +363,12 @@ const handleExport = async (): Promise<void> => {
       @exit="handleRoomExit"
       @reenter="handleRoomReenter"
       @closed="handleIdleDialogClosed"
+    />
+    <EmployeeRowProtectionDialog
+      v-if="employeeProtectionDialogOpen && roomActive && !documentExited && documentRole === 'owner'"
+      :get-controller="() => spreadsheet?.getEmployeeProtection()"
+      :disabled="persistencePaused || awarenessSnapshot.connectionStatus !== 'connected'"
+      @close="employeeProtectionDialogOpen = false"
     />
   </main>
 </template>

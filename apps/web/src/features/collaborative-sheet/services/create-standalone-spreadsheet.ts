@@ -11,6 +11,7 @@ import {
   IContextService,
   DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
   IUniverInstanceService,
+  IUndoRedoService,
   UniverInstanceType,
   ImageSourceType,
   LocaleType,
@@ -203,9 +204,11 @@ import { resolveSpreadsheetReadOnlyPolicy } from './spreadsheet-read-only-policy
 import { detectEditorUiMode, type EditorUiMode } from '../../../lib/editor-ui-mode'
 import { registerWindowsFonts } from '../../../lib/univer-windows-fonts'
 import { trackUncommittedCellEdit } from './uncommitted-cell-edit'
+import { EmployeeRowProtectionController } from './employee-row-protection-controller'
 
 export interface StandaloneSpreadsheetSession {
   readonly testDriver: StandaloneSpreadsheetTestDriver
+  readonly employeeProtection?: EmployeeRowProtectionController
   setEditingPaused(paused: boolean): void
   commitPendingEdits(): Promise<void>
   hasUncommittedEdits(): boolean
@@ -297,6 +300,7 @@ export interface StandaloneSpreadsheetTestDriver {
   getSharedFilterRange(sheetId: string): SpreadsheetRangeSnapshot | null
   getMergedRanges(sheetId: string): SpreadsheetRangeSnapshot[]
   getPermissionRules(): import('../adapters').SpreadsheetPermissionRuleSnapshot[]
+  getCellRenderRect(sheetId: string, row: number, column: number): { x: number; y: number; width: number; height: number }
   getCellEditable(sheetId: string, row: number, column: number): boolean
   getCellViewable(sheetId: string, row: number, column: number): boolean
   getNote(
@@ -565,6 +569,7 @@ export async function createStandaloneSpreadsheet(
   let univerAPI: FUniver | null = null
   let pendingEdit: ReturnType<typeof trackUncommittedCellEdit> | undefined
   let editingPaused = false
+  let employeeProtection: EmployeeRowProtectionController | null = null
   let adapter: UniverYjsAdapter | null = null
   let conditionalFormattingAdapter: UniverYjsConditionalFormattingAdapter | null =
     null
@@ -731,6 +736,8 @@ export async function createStandaloneSpreadsheet(
       univer,
     })
     univer.registerPlugin(mobile ? UniverSheetsMobileUIPlugin : UniverSheetsUIPlugin, {
+      // Editable protected cells retain their original appearance; unreadable ranges stay masked.
+      protectedRangeShadow: 'non-editable',
       protectedRangeUserSelector: {
         component: permissionUserSelector.component,
         framework: 'vue3',
@@ -956,6 +963,20 @@ export async function createStandaloneSpreadsheet(
         univerAPI,
         workbookId: workbookData.id,
       })
+      employeeProtection = new EmployeeRowProtectionController({
+        api: univerAPI, workbook: options.collaborativeWorkbook, workbookId: workbookData.id,
+        ownerId: options.user?.id ?? 'local-owner', canManage: options.canManagePermissions === true,
+        isPaused: () => editingPaused, awareness: options.collaborationAwareness, remoteApplyGuard,
+        clipboard: univer.__getInjector().get(ISheetClipboardService),
+        sheetInterceptor: univer.__getInjector().get(SheetInterceptorService),
+        notify: content => {
+          if (!options.suppressReadOnlyPermissionDialogs) univer.__getInjector().get(IMessageService).show({ type: MessageType.Warning, content })
+        },
+        onPolicyChange() {
+          collaborativeUndoManager?.clear()
+          univer.__getInjector().get(IUndoRedoService).clearUndoRedo(workbookData.id)
+        },
+      })
     }
 
     if (options.collaborationAwareness) {
@@ -983,6 +1004,7 @@ export async function createStandaloneSpreadsheet(
     }
     options.signal?.throwIfAborted()
   } catch (error) {
+    employeeProtection?.dispose()
     pendingEdit?.dispose()
     clearReadonlySelectionSubscription()
     cellEditLockAdapter?.dispose()
@@ -1250,6 +1272,10 @@ export async function createStandaloneSpreadsheet(
     },
     getPermissionRules() {
       return permissionAdapter?.getRules() ?? []
+    },
+    getCellRenderRect(sheetId, row, column) {
+      const { x, y, width, height } = getSheet(sheetId).getRange(row, column).getCellRect()
+      return { x, y, width, height }
     },
     getCellEditable(sheetId, row, column) {
       return getSheet(sheetId)
@@ -1719,6 +1745,7 @@ export async function createStandaloneSpreadsheet(
 
   return {
     testDriver,
+    get employeeProtection() { return employeeProtection ?? undefined },
     setEditingPaused(paused) {
       editingPaused = paused
       if (paused) pendingEdit?.setPromptVisible(false)
@@ -1760,6 +1787,8 @@ export async function createStandaloneSpreadsheet(
       disposed = true
 
       try {
+        employeeProtection?.dispose()
+        employeeProtection = null
         pendingEdit?.dispose()
         pendingEdit = undefined
         clearReadonlySelectionSubscription()
