@@ -1,9 +1,26 @@
 # WeaveOffice 开发路线图与技术栈
 
-最后更新：2026-11-20
+最后更新：2026-11-23
 
 本文档记录当前已经确定的产品方向、技术选型、实施顺序和阶段验收标准。开始新的开发阶段前，
 应先阅读本文件和 `docs/collaborative-sheet-plan.md`，并在阶段完成后更新进度。
+
+2026-11-23：按指定版本将 Vue 从 `3.5.41` 升至 `3.5.42`，Element Plus 从 `2.14.5`
+降至 `2.14.3`，根清单均使用精确版本，锁文件及本机依赖同步。Vue 编译器／运行时保持一致，
+Element Plus 必需的 VueUse 配套改为 `14.3.0`，其他包版本不变。不改业务代码、Univer
+版本／补丁、协同协议、数据库或 ConfigMap；仅本次依赖调整需更新 Web 镜像。
+前后端类型检查、生产构建、安装一致性与五组补丁门禁通过；一键防护模型 20 项、版本生命周期
+29 项、导出客户端 54 项及离开／会话安全专项通过。Chrome 浏览器 32 项通过：一键防护与
+更多操作 10 项、编辑器／预览／撤销／选人 17 项、真实 MySQL／对象存储／转换服务详情 5 项，
+覆盖 PC／触摸模拟移动端，已查看两端截图；不是全项目或内网宿主实机验收。
+证据位于 `test-results/vue-element-20261123-employee`、`test-results/vue-element-20261123-editors`
+及 `test-results/vue-element-20261123-real-stack`。构建保留第三方 `use client`、大分包警告，
+VueUse 14.3.0 另有两处 PURE 注释位置警告，不影响构建成功；未增加屏蔽警告的配置。
+
+2026-11-23：`POST /api/v1/auth/gdt-login` 成功响应新增 `sessionToken`，与同时下发的
+`weaveoffice_session` Cookie 值一致。保留 `no-store`、原会话复用／固定到期时间及切换失败处理；
+失败时不返回 Session，其他登录入口和 `/auth/me` 响应不变。不改数据库、配置、前端或协同协议，
+部署只需更新 API 镜像。接口说明见 [GDT 登录](./gdt-token-decryption.md)。
 
 2026-11-03：Excel 详情页增加当前单元格未提交修改的离开提醒：不自动提交、不保存浏览器草稿；
 路由离开提供继续／放弃选择，关闭刷新使用浏览器原生提醒。有草稿的闲置到期保留编辑器与连接，
@@ -29,7 +46,7 @@ WeaveOffice 是开源实时协同办公套件，当前先完成协作电子表�
 
 | 领域 | 选型 | 用途 |
 | --- | --- | --- |
-| 前端 | Vue 3、TypeScript、Vite | 产品界面与构建 |
+| 前端 | Vue 3.5.42、Element Plus 2.14.3、TypeScript、Vite | 产品界面与构建 |
 | 表格/文档 | Univer OSS 1.3.0 | 表格、文档编辑及公式计算 |
 | 协同 | Yjs | CRDT、离线编辑和并发合并 |
 | 实时通信 | WebSocket、`ws`、`y-websocket` | 房间内增量同步 |

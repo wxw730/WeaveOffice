@@ -22,6 +22,7 @@ interface FixtureOptions {
   revoked?: boolean
   refreshFailure?: boolean
   loginFailure?: boolean
+  reuseSession?: boolean
 }
 
 async function withFixture(
@@ -43,7 +44,8 @@ function makeFixture(mode: AuthenticationMode, options: FixtureOptions) {
       calls.push({ userId, currentToken })
       if (options.loginFailure) throw new Error('Expected host service failure')
       return options.unavailable ? null : {
-        user: { userId, userName: '数据库姓名' }, token: 'server-issued-session',
+        user: { userId, userName: '数据库姓名' },
+        token: options.reuseSession && currentToken ? currentToken : 'server-issued-session',
         expiresAt: new Date('2040-01-01T00:00:00.000Z'),
         revokedSessionTokenHash: options.revoked ? hashSessionToken('old-session') : undefined,
       }
@@ -82,13 +84,24 @@ for (const mode of ['local', 'host', 'hybrid'] as const) {
     assert.equal(response.statusCode, mode === 'local' ? 404 : 200)
     if (mode === 'local') { assert.equal(calls.length, 0); return }
     assert.deepEqual(calls, [{ userId: 'w14645', currentToken: null }])
-    assert.deepEqual(response.json(), { user: { userId: 'w14645', userName: '数据库姓名' } })
+    assert.deepEqual(response.json(), {
+      user: { userId: 'w14645', userName: '数据库姓名' }, sessionToken: 'server-issued-session',
+    })
     assert.equal(readSessionToken(response.headers['set-cookie']), 'server-issued-session')
     assert.match(response.headers['set-cookie']!, /HttpOnly; SameSite=Lax;.*Secure/u)
     assert.equal(response.headers['cache-control'], 'no-store')
     assert.ok(!response.body.includes(sample) && !response.body.includes('20261029133928'))
   })
 }
+
+await withFixture('host', { reuseSession: true }, async ({ post, calls }) => {
+  const response = await post({ token: sample }, 'weaveoffice_session=existing-session')
+  assert.equal(response.statusCode, 200)
+  assert.equal(response.json<{ sessionToken: string }>().sessionToken, 'existing-session')
+  assert.equal(readSessionToken(response.headers['set-cookie']), 'existing-session')
+  assert.equal(response.headers['cache-control'], 'no-store')
+  assert.deepEqual(calls, [{ userId: 'w14645', currentToken: 'existing-session' }])
+})
 
 for (const token of [sample, decodeURIComponent(sample)]) {
   await withFixture('hybrid', {}, async ({ post, calls, refreshedHashes }) => {
@@ -115,6 +128,7 @@ for (const payload of [
     const response = await post(payload)
     assert.equal(response.statusCode, 400)
     assert.equal(response.headers['set-cookie'], undefined)
+    assert.equal(Object.hasOwn(response.json(), 'sessionToken'), false)
     assert.equal(calls.length, 0)
   })
 }
@@ -129,6 +143,7 @@ for (const token of [
     assert.equal(response.statusCode, 401)
     assert.equal(response.json().error.code, 'GDT_TOKEN_INVALID')
     assert.equal(response.headers['set-cookie'], undefined)
+    assert.equal(Object.hasOwn(response.json(), 'sessionToken'), false)
     assert.equal(calls.length, 0, 'Invalid credentials must not create or revoke any session')
     assert.equal(errors.length, 0, 'Invalid tokens must not expose cryptographic error logs')
     assert.equal(refreshedHashes.length, 0)
@@ -140,12 +155,16 @@ await withFixture('host', { unavailable: true }, async ({ post, calls, refreshed
   assert.equal(response.statusCode, 401)
   assert.equal(response.json().error.code, 'HOST_USER_UNAVAILABLE')
   assert.equal(response.headers['set-cookie'], undefined)
+  assert.equal(Object.hasOwn(response.json(), 'sessionToken'), false)
   assert.equal(calls.length, 1)
   assert.equal(refreshedHashes.length, 0)
 })
 
 await withFixture('hybrid', { revoked: true }, async ({ post, refreshedHashes }) => {
-  assert.equal((await post({ token: sample }, 'weaveoffice_session=old-session')).statusCode, 200)
+  const response = await post({ token: sample }, 'weaveoffice_session=old-session')
+  assert.equal(response.statusCode, 200)
+  assert.equal(response.json<{ sessionToken: string }>().sessionToken, 'server-issued-session')
+  assert.equal(readSessionToken(response.headers['set-cookie']), 'server-issued-session')
   assert.deepEqual(refreshedHashes, [hashSessionToken('old-session')])
 })
 
@@ -154,6 +173,8 @@ await withFixture('host', { revoked: true, refreshFailure: true }, async ({ post
   assert.equal(response.statusCode, 503)
   assert.equal(response.json().error.code, 'HOST_SESSION_SWITCH_REFRESH_FAILED')
   assert.equal(response.headers['set-cookie'], undefined)
+  assert.equal(Object.hasOwn(response.json(), 'sessionToken'), false)
+  assert.equal(response.body.includes('server-issued-session'), false)
   assert.deepEqual(discardedTokens, ['server-issued-session'])
 })
 
@@ -161,12 +182,17 @@ await withFixture('host', { loginFailure: true }, async ({ post, errors }) => {
   const response = await post({ token: sample })
   assert.equal(response.statusCode, 500)
   assert.equal(response.headers['set-cookie'], undefined)
+  assert.equal(Object.hasOwn(response.json(), 'sessionToken'), false)
+  assert.equal(response.body.includes('server-issued-session'), false)
   assert.equal(errors.length, 1, 'Infrastructure failures are not invalid-token failures')
 })
 
 await withFixture('hybrid', {}, async ({ post, calls }) => {
-  assert.equal((await post({ userId: 'A10001' }, undefined, '/api/v1/auth/host-login')).statusCode, 200)
+  const response = await post({ userId: 'A10001' }, undefined, '/api/v1/auth/host-login')
+  assert.equal(response.statusCode, 200)
+  assert.deepEqual(response.json(), { user: { userId: 'A10001', userName: '数据库姓名' } })
+  assert.equal(readSessionToken(response.headers['set-cookie']), 'server-issued-session')
   assert.deepEqual(calls, [{ userId: 'A10001', currentToken: null }])
 })
 
-console.log(`GDT login HTTP verification passed: ${checks} scenarios; supplied sample, JSON/token validation, mode gating, identity prefix, cookie forwarding, canonical names and shared session-switch failures.`)
+console.log(`GDT login HTTP verification passed: ${checks} scenarios; supplied sample, JSON/token validation, mode gating, identity prefix, matching JSON/cookie session tokens, session reuse, unchanged host-login response and shared session-switch failures.`)

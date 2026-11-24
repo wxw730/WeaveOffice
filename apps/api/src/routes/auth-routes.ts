@@ -51,6 +51,15 @@ const authResponseSchema = {
   properties: { user: userSchema },
 } as const
 
+const gdtAuthResponseSchema = {
+  ...authResponseSchema,
+  required: ['user', 'sessionToken'],
+  properties: {
+    ...authResponseSchema.properties,
+    sessionToken: { type: 'string', minLength: 1 },
+  },
+} as const
+
 const documentAccessResponseSchema = {
   type: 'object',
   additionalProperties: false,
@@ -237,7 +246,12 @@ export function registerAuthRoutes(
 
   if (mode !== 'local' && options.hostLogin) {
     const hostLogin = options.hostLogin
-    async function completeHostLogin(userId: string, currentToken: string | null, reply: ApiReply) {
+    async function completeHostLogin(
+      userId: string,
+      currentToken: string | null,
+      reply: ApiReply,
+      includeSessionToken = false,
+    ) {
       reply.header('cache-control', 'no-store')
       const grant = await hostLogin.login(userId, currentToken)
       if (!grant) return reply.code(401).send({ error: {
@@ -260,7 +274,9 @@ export function registerAuthRoutes(
         }
       }
       setSessionCookie(reply, grant, secureCookies)
-      return { user: grant.user }
+      return includeSessionToken
+        ? { user: grant.user, sessionToken: grant.token }
+        : { user: grant.user }
     }
 
     server.post<{ Body: { userId: string } }>(
@@ -280,7 +296,7 @@ export function registerAuthRoutes(
       { schema: {
         body: { type: 'object', additionalProperties: false, required: ['token'],
           properties: { token: { type: 'string', minLength: 1, maxLength: MAX_GDT_TOKEN_LENGTH } } },
-        response: { 200: authResponseSchema, 401: errorResponseSchema, 503: errorResponseSchema },
+        response: { 200: gdtAuthResponseSchema, 401: errorResponseSchema, 503: errorResponseSchema },
       } },
       async (request, reply) => {
         reply.header('cache-control', 'no-store')
@@ -295,7 +311,7 @@ export function registerAuthRoutes(
           }
           throw error
         }
-        return completeHostLogin(userId, readSessionToken(request.headers.cookie), reply)
+        return completeHostLogin(userId, readSessionToken(request.headers.cookie), reply, true)
       },
     )
   }

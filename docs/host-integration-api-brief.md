@@ -40,13 +40,28 @@
 - **请求头**：`Content-Type: application/json`
 - **请求参数**：JSON Body 的 `token`，必填 string，1～4096字符；支持标准 Base64 或一次 URL 编码。
 - **处理**：SM4 解密后取第一个逗号前的工号，匹配 `sys_user.user_name`；逗号后内容暂不校验有效期。
-- **响应及会话**：与上面的宿主登录完全相同，返回 `user` 并设置 Cookie；同样需 host/hybrid 模式。
+- **响应及会话**：返回 `user` 和 `sessionToken`，同时设置 Cookie；会话复用／有效期规则与宿主登录相同，同样需 host/hybrid 模式。
+
+请求示例：
 
 ```json
 {"token":"宿主提供的SM4密文"}
 ```
 
-不要额外传 `userId` 或姓名；身份从密文解析、姓名从数据库读取，不在响应中返回明文或密钥。
+成功响应（HTTP `200`）：
+
+```json
+{
+  "user": {"userId":"A10001","userName":"张三"},
+  "sessionToken": "与weaveoffice_session相同的值"
+}
+```
+
+`user` 字段含义同上；`sessionToken` 为 string，是原始 Session Token，与响应 Cookie
+`weaveoffice_session` 的值相同，不是数据库 ID 或哈希。其他接口仍使用 Cookie 认证。
+该值是敏感登录凭证，勿记录或公开；响应设置 `Cache-Control: no-store`。
+
+不要额外传 `userId` 或姓名；身份从密文解析、姓名从数据库读取，不回传输入密文、解密明文或密钥。
 
 ## 二、批量新增文档与人员关系
 

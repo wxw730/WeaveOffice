@@ -43,10 +43,16 @@ function encrypt(userId: string): string {
   return Buffer.concat([cipher.update(`${userId},20000101000000`), cipher.final()]).toString('base64')
 }
 
-function tokenFrom(response: InjectResponse): string {
+function tokenFrom(response: InjectResponse, includeSessionToken = true): string {
   assert.equal(response.statusCode, 200, response.body)
   const token = readSessionToken(response.headers['set-cookie'])
   assert.ok(token)
+  assert.equal(response.headers['cache-control'], 'no-store')
+  if (includeSessionToken) {
+    assert.equal(response.json<{ sessionToken: string }>().sessionToken, token)
+  } else {
+    assert.equal(Object.hasOwn(response.json(), 'sessionToken'), false)
+  }
   return token
 }
 
@@ -90,8 +96,16 @@ try {
   await api.listen({ host: '127.0.0.1', port: 0 })
 
   const first = await postGdt(userA)
-  assert.deepEqual(first.json(), { user: { userId: userA, userName: '甲用户 Jack' } })
   const firstToken = tokenFrom(first)
+  assert.deepEqual(first.json(), {
+    user: { userId: userA, userName: '甲用户 Jack' }, sessionToken: firstToken,
+  })
+  const meFromBody = await api.inject({
+    method: 'GET', url: '/api/v1/auth/me',
+    headers: { cookie: `weaveoffice_session=${first.json<{ sessionToken: string }>().sessionToken}` },
+  })
+  assert.equal(meFromBody.statusCode, 200)
+  assert.deepEqual(meFromBody.json(), { user: { userId: userA, userName: '甲用户 Jack' } })
   assert.equal(await sessionCount(userA), 1)
   const deadline = await expiresAt(firstToken)
   assert.ok(deadline > Date.now() + 3_590_000 && deadline < Date.now() + 3_601_000)
@@ -107,8 +121,9 @@ try {
     method: 'POST', url: '/api/v1/auth/host-login', payload: { userId: userA },
     headers: { cookie: `weaveoffice_session=${firstToken}` },
   })
-  assert.equal(tokenFrom(hostResponse), firstToken)
-  assert.equal(tokenFrom(await postGdt(userA, tokenFrom(hostResponse))), firstToken)
+  assert.equal(tokenFrom(hostResponse, false), firstToken)
+  assert.deepEqual(hostResponse.json(), { user: { userId: userA, userName: '甲用户 Jack' } })
+  assert.equal(tokenFrom(await postGdt(userA, tokenFrom(hostResponse, false))), firstToken)
   assert.equal(await sessionCount(userA), 1, 'The two login entry points share one session policy')
   checks++
 
@@ -137,6 +152,7 @@ try {
   const failed = await postGdt(userA, renewed)
   assert.equal(failed.statusCode, 503)
   assert.equal(failed.headers['set-cookie'], undefined)
+  assert.equal(Object.hasOwn(failed.json(), 'sessionToken'), false)
   assert.equal(await sessionCount(userA), 1, 'The unissued session must be discarded')
   assert.equal(await authentication.authenticate(renewed), null)
   checks++
@@ -151,6 +167,7 @@ try {
     assert.equal(response.statusCode, 401)
     assert.equal(response.json().error.code, 'HOST_USER_UNAVAILABLE')
     assert.equal(response.headers['set-cookie'], undefined)
+    assert.equal(Object.hasOwn(response.json(), 'sessionToken'), false)
     assert.equal((await authentication.authenticate(retried))?.userId, userA)
     checks++
   }
@@ -159,6 +176,7 @@ try {
     headers: { cookie: `weaveoffice_session=${retried}` },
   })
   assert.equal(rejected.statusCode, 401)
+  assert.equal(Object.hasOwn(rejected.json(), 'sessionToken'), false)
   assert.equal((await authentication.authenticate(retried))?.userId, userA)
   checks++
 
@@ -171,7 +189,7 @@ try {
   assert.equal((await authentication.authenticate(otherDevice))?.userId, userA)
   checks++
 
-  console.log(`GDT login MySQL integration passed: ${checks} scenarios; fixed-expiry concurrent reuse, host-login interoperability, independent devices, canonical users/status, no implicit document permissions, account switch, notification failure/retry, expiry and logout. Fixture writes roll back.`)
+  console.log(`GDT login MySQL integration passed: ${checks} scenarios; JSON/cookie session equality and authentication, fixed-expiry concurrent reuse, unchanged host-login response, independent devices, canonical users/status, no implicit document permissions, account switch, notification failure/retry, expiry and logout. Fixture writes roll back.`)
 } finally {
   try { await api.close() }
   finally {
