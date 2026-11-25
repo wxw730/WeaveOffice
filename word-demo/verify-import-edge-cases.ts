@@ -54,6 +54,12 @@ function assertYjsRoundTrip(imported: ImportedDocumentResult): void {
     decoded.body?.textRuns?.length,
     imported.document.body?.textRuns?.length,
   )
+  for (const segment of ['headers', 'footers'] as const) {
+    assert.deepEqual(
+      Object.values(decoded[segment] ?? {}).map((entry) => entry.body?.dataStream).sort(),
+      Object.values(imported.document[segment] ?? {}).map((entry) => entry.body?.dataStream).sort(),
+    )
+  }
   collaborativeDocument.destroy()
 }
 
@@ -269,9 +275,19 @@ const fixtures: Array<{
       assert.doesNotMatch(stream, /旧版文本框副本/u)
       assert.match(stream, /外层表格/u)
       assert.match(stream, /嵌套表格文字/u)
+      assert(
+        Object.values(imported.document.headers ?? {}).some((header) =>
+          header.body?.dataStream.includes('页眉文字'),
+        ),
+      )
+      assert(
+        Object.values(imported.document.footers ?? {}).some((footer) =>
+          footer.body?.dataStream.includes('页脚文字'),
+        ),
+      )
+      assert(!imported.warnings.includes('页眉内容暂未导入。'))
+      assert(!imported.warnings.includes('页脚内容暂未导入。'))
       for (const warning of [
-        '页眉内容暂未导入。',
-        '页脚内容暂未导入。',
         '脚注内容暂未导入。',
         '批注内容暂未导入。',
         '修订记录未保留，已按当前可见正文导入。',
