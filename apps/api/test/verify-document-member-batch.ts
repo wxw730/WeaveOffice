@@ -66,7 +66,7 @@ async function verify(): Promise<void> {
     )
     const doc = await documents.create(owner.user.userId, { title: 'Batch spreadsheet', type: 'spreadsheet' })
     const cookie = `${SESSION_COOKIE_NAME}=${owner.token}`
-    const url = `/api/v1/documents/${doc.id}/members/batch`
+    const url = '/api/v1/documents/members/batch'
     const request = (payload: unknown, sessionCookie: string | undefined = cookie, path = url) => api.inject({
       method: 'POST', url: path, payload,
       headers: sessionCookie ? { cookie: sessionCookie } : {},
@@ -76,27 +76,32 @@ async function verify(): Promise<void> {
       { userId: targets[2]!, role: 'viewer' },
     ]
     // Empty string deliberately removes authentication; undefined uses owner.
-    assert.equal((await request({ members: input }, '')).statusCode, 401)
+    assert.equal((await request({ documentId: doc.id, members: input }, '')).statusCode, 401)
     for (const payload of [
       {}, { members: null }, { members: [] }, { members: [{ userId: targets[0], role: 'owner' }] },
       { members: [{ userId: ' bad-user', role: 'viewer' }] },
       { members: [{ userId: targets[0], role: 'viewer', extra: true }] },
       { members: input, extra: true },
       { members: Array.from({ length: MAX_DOCUMENT_MEMBER_BATCH_SIZE + 1 }, (_, i) => ({ userId: `missing-${i}`, role: 'viewer' })) },
-    ]) assert.equal((await request(payload)).statusCode, 400)
-    assert.equal((await request({ members: input }, cookie, '/api/v1/documents/not-a-uuid/members/batch')).statusCode, 400)
+    ]) assert.equal((await request({ documentId: doc.id, ...payload })).statusCode, 400)
+    for (const documentId of [undefined, null, '', 'not-a-uuid', 'sheet:demo', 123, {}, []]) {
+      assert.equal((await request({ documentId, members: input })).statusCode, 400)
+    }
+    assert.equal((await request({ members: input })).statusCode, 400, 'documentId must be supplied in JSON')
+    assert.equal((await request({ members: input }, cookie, `${url}?documentId=${doc.id}`)).statusCode, 400, 'query parameters cannot replace JSON documentId')
+    assert.equal((await request({ members: input }, cookie, `/api/v1/documents/${doc.id}/members/batch`)).statusCode, 404, 'the old add-only URL is no longer registered')
     for (const inputs of [
       [{ userId: targets[0]!, role: 'editor' }, { userId: targets[0]!, role: 'viewer' }],
       [{ userId: targets[0]!, role: 'editor' }, { userId: targets[0]!, role: 'editor' }],
     ]) {
-      const duplicate = await request({ members: inputs })
+      const duplicate = await request({ documentId: doc.id, members: inputs })
       assert.equal(duplicate.statusCode, 400)
       assert.equal(duplicate.json<{ error: { code: string } }>().error.code, 'DOCUMENT_MEMBER_BATCH_INVALID')
     }
     assert.equal(notifications.length, 0)
     assert.equal((await documents.listMembers(owner.user.userId, doc.id)).length, 1)
 
-    const added = await request({ members: input })
+    const added = await request({ documentId: doc.id, members: input })
     assert.equal(added.statusCode, 200, added.body)
     const body = added.json<BatchBody>()
     assert.deepEqual(body.addedUserIds, [targets[1], targets[2]])
@@ -111,18 +116,18 @@ async function verify(): Promise<void> {
     assert.equal((await authentication.authorizeDocument(editor.token, doc.collaborationKey))?.role, 'editor')
     assert.equal((await authentication.authorizeDocument(viewer.token, doc.collaborationKey))?.role, 'viewer')
     for (const user of [editor, viewer, outsider]) {
-      const denied = await request({ members: [{ userId: 'unregistered-user', role: 'editor' }] }, `${SESSION_COOKIE_NAME}=${user.token}`)
+      const denied = await request({ documentId: doc.id, members: [{ userId: 'unregistered-user', role: 'editor' }] }, `${SESSION_COOKIE_NAME}=${user.token}`)
       assert.equal(denied.statusCode, 403)
       assert.equal(denied.json<{ error: { code: string } }>().error.code, 'DOCUMENT_MEMBER_MANAGE_DENIED')
     }
     assert.equal(notifications.length, 1, 'rejected requests must not notify collaboration')
 
-    const repeat = await request({ members: input })
+    const repeat = await request({ documentId: doc.id, members: input })
     assert.equal(repeat.statusCode, 200)
     assert.deepEqual(repeat.json<BatchBody>().addedUserIds, [])
     assert.deepEqual(repeat.json<BatchBody>().existingUserIds, [targets[1], targets[2]])
     assert.deepEqual(repeat.json<BatchBody>().members, body.members, 'idempotent replay must not update timestamps or roles')
-    const mixed = await request({ members: [
+    const mixed = await request({ documentId: doc.id, members: [
       { userId: owner.user.userId, role: 'viewer' },
       { userId: targets[1], role: 'viewer' },
       { userId: targets[4], role: 'editor' },
@@ -134,21 +139,20 @@ async function verify(): Promise<void> {
     assert.deepEqual(mixed.json<BatchBody>().existingUserIds, [owner.user.userId, targets[1], targets[2]])
 
     const beforeUnknown = notifications.length
-    const missing = await request({ members: [
+    const missing = await request({ documentId: doc.id, members: [
       { userId: targets[5], role: 'editor' }, { userId: `missing-${suffix}`, role: 'viewer' },
     ] })
     assert.equal(missing.statusCode, 404)
     assert.equal(missing.json<{ error: { code: string } }>().error.code, 'DOCUMENT_USER_NOT_FOUND')
     assert.equal((await documents.listMembers(owner.user.userId, doc.id)).some(({ userId }) => userId === targets[5]), false)
     assert.equal(notifications.length, beforeUnknown)
-    assert.equal((await request({ members: input }, cookie, `/api/v1/documents/${randomUUID()}/members/batch`)).statusCode, 403)
+    assert.equal((await request({ documentId: randomUUID(), members: input })).statusCode, 403)
     await documents.trash(owner.user.userId, doc.id)
-    assert.equal((await request({ members: input })).statusCode, 403)
+    assert.equal((await request({ documentId: doc.id, members: input })).statusCode, 403)
     await documents.restore(owner.user.userId, doc.id)
 
     const word = await documents.create(owner.user.userId, { title: 'Batch Word', type: 'document' })
-    const wordUrl = `/api/v1/documents/${word.id}/members/batch`
-    assert.equal((await request({ members: input }, cookie, wordUrl)).statusCode, 200)
+    assert.equal((await request({ documentId: word.id, members: input })).statusCode, 200)
     assert.equal((await authentication.authorizeDocument(editor.token, word.collaborationKey))?.document.type, 'document')
     assert.equal((await authentication.authorizeDocument(viewer.token, word.collaborationKey))?.role, 'viewer')
 
@@ -157,7 +161,7 @@ async function verify(): Promise<void> {
       const bulk = await documents.create(owner.user.userId, { title: `${size} members`, type: 'spreadsheet' })
       const beforeBulk = notifications.length
       const started = performance.now()
-      const bulkResponse = await request({ members: largeInput.slice(0, size) }, cookie, `/api/v1/documents/${bulk.id}/members/batch`)
+      const bulkResponse = await request({ documentId: bulk.id, members: largeInput.slice(0, size) })
       assert.equal(bulkResponse.statusCode, 200, bulkResponse.body)
       assert.equal(bulkResponse.json<BatchBody>().members.length, size)
       assert.equal(bulkResponse.json<BatchBody>().addedUserIds.length, size)
@@ -170,23 +174,22 @@ async function verify(): Promise<void> {
     }
 
     const lateUnknown = await documents.create(owner.user.userId, { title: 'Late missing user', type: 'document' })
-    const unknownResponse = await request({ members: [
+    const unknownResponse = await request({ documentId: lateUnknown.id, members: [
       ...largeInput.slice(0, 1000), { userId: `zz-missing-${suffix}`, role: 'editor' },
-    ] }, cookie, `/api/v1/documents/${lateUnknown.id}/members/batch`)
+    ] })
     assert.equal(unknownResponse.statusCode, 404)
     assert.equal((await documents.listMembers(owner.user.userId, lateUnknown.id)).length, 1, 'a missing user in a later SQL group must reject the entire request')
 
     const partialNotice = await documents.create(owner.user.userId, { title: 'Middle notification failure', type: 'spreadsheet' })
-    const noticeUrl = `/api/v1/documents/${partialNotice.id}/members/batch`
     const beforePartial = notifications.length
     failNotificationUserId = targets[400]
-    const partial = await request({ members: largeInput.slice(0, 1000) }, cookie, noticeUrl)
+    const partial = await request({ documentId: partialNotice.id, members: largeInput.slice(0, 1000) })
     assert.equal(partial.statusCode, 503)
     assert.equal(notifications.length - beforePartial, 10, 'later groups still get attempted after a middle failure')
     assert.equal((await documents.listMembers(owner.user.userId, partialNotice.id)).length, 1001, 'notification failure must not undo committed permissions')
     failNotificationUserId = undefined
     const beforeRetry = notifications.length
-    const noticeRetry = await request({ members: largeInput.slice(0, 1000) }, cookie, noticeUrl)
+    const noticeRetry = await request({ documentId: partialNotice.id, members: largeInput.slice(0, 1000) })
     assert.equal(noticeRetry.statusCode, 200)
     assert.deepEqual(noticeRetry.json<BatchBody>().addedUserIds, [])
     assert.equal(noticeRetry.json<BatchBody>().existingUserIds.length, 1000)
@@ -226,12 +229,12 @@ async function verify(): Promise<void> {
     assert.deepEqual(cases.members.map(({ role }) => role), ['editor', 'viewer'], 'differently cased IDs are separate users under ascii_bin')
 
     failNotification = true
-    const failedNotice = await request({ members: [{ userId: targets[5], role: 'viewer' }] })
+    const failedNotice = await request({ documentId: doc.id, members: [{ userId: targets[5], role: 'viewer' }] })
     assert.equal(failedNotice.statusCode, 503)
     assert.equal(failedNotice.json<{ error: { code: string } }>().error.code, 'COLLABORATION_ACCESS_REFRESH_FAILED')
     assert.ok((await documents.listMembers(owner.user.userId, doc.id)).some(({ userId }) => userId === targets[5]))
     failNotification = false
-    const retried = await request({ members: [{ userId: targets[5], role: 'editor' }] })
+    const retried = await request({ documentId: doc.id, members: [{ userId: targets[5], role: 'editor' }] })
     assert.equal(retried.statusCode, 200)
     assert.deepEqual(retried.json<BatchBody>().addedUserIds, [])
     assert.equal(retried.json<BatchBody>().members[0]?.role, 'viewer')

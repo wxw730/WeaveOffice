@@ -1,6 +1,6 @@
 # 文档成员批量权限接口
 
-日期：2026-10-12。适用于 Excel 表格和 Word 文档；本次只增加服务端接口，不接入页面。
+最后更新：2026-11-30。适用于 Excel 表格和 Word 文档；接口不接入页面。
 
 ## 1. 地址与认证
 
@@ -8,14 +8,15 @@
 
 | 方法 | 地址 | 用途 |
 | --- | --- | --- |
-| POST | `/api/v1/documents/:documentId/members/batch` | 批量新增成员，已有成员不覆盖 |
+| POST | `/api/v1/documents/members/batch` | 批量新增成员，已有成员不覆盖；文档 ID 位于 JSON |
 | POST | `/api/v1/documents/:documentId/members/batch-update` | 批量修改已有成员的 editor/viewer 角色 |
 | POST | `/api/v1/documents/:documentId/members/batch-remove` | 批量移除正式成员权限 |
 
 新操作使用独立 POST 路径，不改变现有单成员 PATCH/DELETE 接口，不占用其中合法的
 `memberUserId=batch`，也不要求网关转发 DELETE 请求体。
 
-- `documentId` 为文档 UUID。
+- `documentId` 为 `documents.id` 文档 UUID；批量新增放在 JSON Body 中，与 `members` 同级；
+  批量修改、批量移除仍放在 URL 路径中。
 - 沿用当前 Cookie Session，Cookie 名为 `weaveoffice_session`；必须由该活动文档的所有者调用。
 - 编辑者、查看者、分享访问者或其他用户不能调用；已删除/回收站中的文档也不能管理成员。
 - 这不是免鉴权的宿主系统内部接口，也不允许在请求体指定调用者身份。后续接入宿主认证时，
@@ -23,8 +24,12 @@
 
 ## 2. 批量新增请求
 
+`POST /api/v1/documents/members/batch`，请求头 `Content-Type: application/json`。
+2026-11-30 起不再保留旧的带文档 ID 的新增路径，旧路径返回 404；调用方须同时更新 URL 与正文。
+
 ```json
 {
+  "documentId": "b0fb4044-d33a-4358-ae4d-a38ba97ac469",
   "members": [
     { "userId": "10001", "role": "editor" },
     { "userId": "10002", "role": "viewer" }
@@ -32,6 +37,7 @@
 }
 ```
 
+`documentId` 必填且须为合法 UUID，不从路径或查询参数回退读取；缺少或格式不正确返回 400。
 每次请求 1～3000 名用户，每名用户可以分别指定角色；调用方不需要自己拆批：
 
 - `editor`：文档级编辑权限。
@@ -97,6 +103,7 @@ ID 按现有 `ascii_bin` 数据库键精确匹配，大小写不自动转换；�
 }
 ```
 
+此接口仍从 URL 路径读取 `documentId`，JSON 只包含 `members`；本次未调整修改接口契约。
 数量、工号、角色及重复用户的规则与新增接口一致。只接受当前正式成员，不是新增与修改混合的
 upsert 接口；任何目标不是当前成员（包括用户账号不存在）都返回 404，整批不修改。
 若包含所有者，即使请求角色与现状无关，也返回 409，整批不修改。
@@ -135,6 +142,7 @@ upsert 接口；任何目标不是当前成员（包括用户账号不存在）�
 { "userIds": ["10001", "10002"] }
 ```
 
+此接口仍从 URL 路径读取 `documentId`，JSON 只包含 `userIds`；本次未调整移除接口契约。
 每次 1～3000 个不同的合法工号，不带角色。包含所有者返回 409，整批不移除。
 已不在正式成员名单中的用户，包括账号不存在的合法工号，都作为 absent 返回，便于重复调用。
 
@@ -188,6 +196,7 @@ MySQL 提交与跨服务通知不是一个分布式事务。通知失败时返�
 | HTTP | 错误码 | 含义 |
 | --- | --- | --- |
 | 400 | `REQUEST_VALIDATION_FAILED` | UUID/请求结构/字段/角色/工号不合法，或人数不在 1～3000 |
+| 404 | `NOT_FOUND` | 调用了已移除的旧批量新增路径 |
 | 400 | `DOCUMENT_MEMBER_BATCH_INVALID` | 同批重复用户；领域服务直接调用时也校验人数、工号与角色 |
 | 401 | `AUTHENTICATION_REQUIRED` | Cookie 会话不存在或失效 |
 | 403 | `DOCUMENT_MEMBER_MANAGE_DENIED` | 非所有者，或文档不存在/不处于活动状态 |
@@ -216,6 +225,8 @@ npm run build
 专项覆盖混合角色、100/1000/3000 人单请求及 3001 人拒绝、已有成员/所有者保护、重复调用、
 精确用户 ID、后续 SQL 分组未知用户整批拒绝、第二个插入分组失败整批回滚、并发重复添加、
 Word/Excel 授权、通知中间分组失败及全分组重试，以及真实 HTTP 等待取消/后续分组停止。
+新增接口的契约回归还覆盖 JSON `documentId` 缺失／类型错误／非法 UUID、查询参数不能代替正文、
+旧路径 404，以及不同文档通过正文 ID 正确授权与通知。
 新增专项还覆盖 3000 人修改/移除、角色不变的时间戳保留、非成员修改整批拒绝、所有者操作整批
 拒绝、第二个更新/删除分组失败整批回滚、并发移除及修改/移除竞争、修改/移除通知失败后重试、
 账号与其他文档权限不受影响。在线连接组验证跨通知分组的分享/直接成员权限切换、批量降级多
@@ -227,4 +238,4 @@ Word/Excel 授权、通知中间分组失败及全分组重试，以及真实 HT
 
 本次部署只需更新 **API** 服务及其共享 `packages/documents` 代码；Web、Collaboration、Conversion
 的生产代码与协议不变。没有数据库迁移、新依赖、Univer 补丁或新增环境变量。
-本次仍使用当前用户/认证体系，未实施宿主系统会话解析或用户表替换。
+2026-11-30 的路径／正文调整同样仅需更新 API；鉴权、领域服务、数据库和分组通知规则不变。

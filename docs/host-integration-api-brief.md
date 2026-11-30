@@ -66,7 +66,7 @@
 ## 二、批量新增文档与人员关系
 
 - **方法**：`POST`
-- **地址**：`/api/v1/documents/:documentId/members/batch`
+- **地址**：`/api/v1/documents/members/batch`
 - **请求头**：`Content-Type: application/json`
 - **认证**：携带 `weaveoffice_session` Cookie；调用者必须是该活动文档的所有者。
 - **用途**：同一Excel／Word文档，一次添加1～3000名用户的权限，不创建文档或用户。
@@ -75,13 +75,14 @@
 
 | 参数 | 位置 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- | --- |
-| `documentId` | Path | string | 是 | 文档UUID，即 `documents.id`，不是 `collaborationKey` |
+| `documentId` | JSON Body | string | 是 | 文档UUID，即 `documents.id`，与 `members` 同级 |
 | `members` | JSON Body | array | 是 | 1～3000项，同批用户不能重复 |
 | `members[].userId` | JSON Body | string | 是 | `sys_user.user_name`，用户须存在且 `status=1`；格式同宿主登录的 `userId` |
 | `members[].role` | JSON Body | string | 是 | `editor`：可编辑；`viewer`：只读；不能指定 `owner` |
 
 ```json
 {
+  "documentId": "b0fb4044-d33a-4358-ae4d-a38ba97ac469",
   "members": [
     {"userId":"A10001","role":"editor"},
     {"userId":"A10002","role":"viewer"}

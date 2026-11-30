@@ -184,7 +184,7 @@ async function verify(): Promise<void> {
     await Promise.all([fallback, guest].map(closed))
     const sharedEditor = await connect('guest', documentId, 'test-share', 'editor')
     const beforeBatch = notifications, beforeBobBatch = counts.get('bob')!
-    const batch = await request('POST', `/api/v1/documents/${documentId}/members/batch`, { members: [
+    const batch = await request('POST', '/api/v1/documents/members/batch', { documentId, members: [
       // The active connection is in the second 100-user notification group.
       ...Array.from({ length: 100 }, (_, i) => ({ userId: `batch-${i}`, role: 'viewer' })),
       { userId: 'guest', role: 'viewer' }, { userId: 'owner', role: 'viewer' },
@@ -195,7 +195,7 @@ async function verify(): Promise<void> {
     assert.equal(members.get('owner'), 'owner', 'batch add must preserve existing ownership')
     await closed(sharedEditor)
     const batchViewer = await connect('guest', documentId, 'test-share', 'viewer')
-    const repeatedBatch = await request('POST', `/api/v1/documents/${documentId}/members/batch`, { members: [
+    const repeatedBatch = await request('POST', '/api/v1/documents/members/batch', { documentId, members: [
       { userId: 'guest', role: 'editor' },
     ] })
     assert.equal(repeatedBatch.statusCode, 200)

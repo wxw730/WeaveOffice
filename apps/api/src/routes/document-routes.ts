@@ -41,6 +41,10 @@ interface AddDocumentMembersBody {
   members: AddDocumentMemberInput[]
 }
 
+interface AddDocumentMembersRequestBody extends AddDocumentMembersBody {
+  documentId: string
+}
+
 interface RemoveDocumentMembersBody {
   userIds: string[]
 }
@@ -188,6 +192,15 @@ const documentMemberBatchBodySchema = {
         },
       },
     },
+  },
+} as const
+
+const addDocumentMembersBodySchema = {
+  ...documentMemberBatchBodySchema,
+  required: ['documentId', 'members'],
+  properties: {
+    documentId: { type: 'string', format: 'uuid' },
+    ...documentMemberBatchBodySchema.properties,
   },
 } as const
 
@@ -435,17 +448,11 @@ export function registerDocumentRoutes(
     },
   )
 
-  server.post<{ Body: AddDocumentMembersBody; Params: DocumentParams }>(
-    '/api/v1/documents/:documentId/members/batch',
+  server.post<{ Body: AddDocumentMembersRequestBody }>(
+    '/api/v1/documents/members/batch',
     {
       schema: {
-        params: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['documentId'],
-          properties: { documentId: { type: 'string', format: 'uuid' } },
-        },
-        body: documentMemberBatchBodySchema,
+        body: addDocumentMembersBodySchema,
         response: {
           200: documentMemberBatchResponseSchema,
           400: errorResponseSchema,
@@ -461,11 +468,12 @@ export function registerDocumentRoutes(
       if (!user) return sendAuthenticationRequired(reply)
 
       try {
-        const result = await documents.addMembers(user.userId, request.params.documentId, request.body.members)
+        const { documentId, members } = request.body
+        const result = await documents.addMembers(user.userId, documentId, members)
         // Revalidate all requested users in 100-user groups, including retries
         // after post-commit notification failures. No HTTP inside SQL.
         if (!await notifyDocumentMemberBatchAccess(server, reply, options.accessRefresher,
-          request.params.documentId, result.members.map(({ userId }) => userId))) return reply
+          documentId, result.members.map(({ userId }) => userId))) return reply
         return result
       } catch (error) {
         if (error instanceof DocumentMemberError) return sendDocumentMemberError(reply, error)
