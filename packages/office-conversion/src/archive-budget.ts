@@ -2,6 +2,7 @@ import { createInflateRaw } from 'node:zlib'
 import { Readable } from 'node:stream'
 import { SaxesParser } from 'saxes'
 import { OfficeConversionError, type OfficeConversionLimits } from '@weaveoffice/shared'
+import { createXmlStreamDecoder } from './xml-stream-decoder.js'
 
 function limit(ok: boolean, label: string): asserts ok {
   if (!ok) throw new OfficeConversionError('CONVERSION_RESOURCE_LIMIT', `导入文件超过资源限制：${label}；请调整文件或联系管理员。`, 413)
@@ -113,7 +114,7 @@ export async function checkOfficeArchiveBudget(bytes: Uint8Array, limits: Office
       if (tag.local === 'tr' && table) { table.columns = Math.max(table.columns, table.currentColumns); table.inRow = false; limit(table.rows * table.columns <= limits.maxDocTableCells, 'Word 表格逻辑单元格数量') }
       if (tag.local === 'tbl' && table) tables.pop()
     })
-    const decoder = new TextDecoder('utf-8', { fatal: true })
+    const decoder = xml ? createXmlStreamDecoder() : undefined
     const compressed = data.subarray(start, start + entry.compressed)
     const source = Readable.from((function* () { for (let offset = 0; offset < compressed.length; offset += 64 * 1024) yield compressed.subarray(offset, offset + 64 * 1024) })())
     const stream = entry.method === 8 ? source.pipe(createInflateRaw()) : source
@@ -123,10 +124,10 @@ export async function checkOfficeArchiveBudget(bytes: Uint8Array, limits: Office
         size += chunk.length
         inflatedTotal += chunk.length
         limit(size <= limits.maxEntryBytes && inflatedTotal <= limits.maxInflatedBytes, '实际解压大小')
-        if (xml) { xmlTotal += chunk.length; limit(size <= limits.maxXmlBytes && xmlTotal <= limits.maxXmlTotalBytes, 'XML 字节大小'); parser!.write(decoder.decode(chunk, { stream: true })) }
+        if (xml) { xmlTotal += chunk.length; limit(size <= limits.maxXmlBytes && xmlTotal <= limits.maxXmlTotalBytes, 'XML 字节大小'); parser!.write(decoder!.decode(chunk)) }
         if (media) { mediaTotal += chunk.length; limit(size <= limits.maxImageBytes && mediaTotal <= limits.maxImageTotalBytes, '媒体字节大小') }
       }
-      parser?.write(decoder.decode()).close()
+      if (parser && decoder) parser.write(decoder.finish()).close()
       if (size !== entry.inflated) invalid()
     } catch (error) {
       if (error instanceof OfficeConversionError) throw error

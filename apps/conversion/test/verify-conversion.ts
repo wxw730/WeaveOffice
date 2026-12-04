@@ -69,7 +69,7 @@ const clientOptions = { baseUrl, token: config.token, imageSigningToken: 'api-on
 const client = createOfficeConversionClient(clientOptions)
 const callbackReplica = createOfficeConversionClient(clientOptions)
 const readAccess = { currentUserId: 'conversion-owner', isOwner: true }
-let corpusCount = 0, roundtripCount = 0
+let corpusCount = 0, roundtripCount = 0, utf16ImportCount = 0
 try {
   for (const kind of ['xlsx', 'docx'] as const) {
     const directory = new URL(`../../../${kind === 'xlsx' ? 'excel' : 'word'}-demo/`, import.meta.url)
@@ -117,6 +117,32 @@ try {
       roundtripCount++
       corpusCount++
       jobImages.delete(documentId)
+    }
+  }
+
+  // Custom XML can use UTF-16 even when workbook/document XML uses UTF-8.
+  // Exercise the real HTTP client and task subprocess, not only the ZIP guard.
+  for (const kind of ['xlsx', 'docx'] as const) {
+    const fixture = kind === 'xlsx'
+      ? '../../../excel-demo/01-多种硬换行.xlsx'
+      : '../../../word-demo/01-基础段落与换行.docx'
+    const original = await readFile(new URL(fixture, import.meta.url))
+    const fileName = `xml-encoding.${kind}`
+    const baseline = await client.importOffice(kind, original, fileName)
+    for (const encoding of ['utf-16le', 'utf-16be'] as const) {
+      const zip = await JSZip.loadAsync(original)
+      const xml = Buffer.from('\ufeff<?xml version="1.0" encoding="UTF-16"?><root>中文、Emoji😀</root>', 'utf16le')
+      zip.file('customXml/item1.xml', encoding === 'utf-16be' ? xml.swap16() : xml)
+      const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+      const imported = await client.importOffice(kind, bytes, fileName)
+      assert.deepEqual(imported.stats, baseline.stats, `${kind}/${encoding}: stats`)
+      assert.deepEqual(imported.warnings, baseline.warnings, `${kind}/${encoding}: warnings`)
+      if (kind === 'xlsx') {
+        assert.equal(modelDifference(canonical(decodeCollaborativeWorkbookUpdateWithFeatures(imported.initialUpdate, readAccess)), canonical(decodeCollaborativeWorkbookUpdateWithFeatures(baseline.initialUpdate, readAccess))), undefined, `${kind}/${encoding}: workbook semantics`)
+      } else {
+        assert.deepEqual(canonical(decodeCollaborativeDocumentUpdate(imported.initialUpdate)), canonical(decodeCollaborativeDocumentUpdate(baseline.initialUpdate)), `${kind}/${encoding}: document semantics`)
+      }
+      utf16ImportCount++
     }
   }
 
@@ -232,7 +258,7 @@ try {
   await assert.rejects(client.exportOffice('xlsx', encodeInitialWorkbookUpdate((await importXlsxWorkbook(new Uint8Array(await twoCells.xlsx.writeBuffer() as ArrayBuffer), { fileName: 'two.xlsx' })).workbook), { readAccess }), (error: unknown) => error instanceof OfficeConversionError && error.code === 'CONVERSION_RESOURCE_LIMIT')
   config.limits.maxStyledCells = originalStyledLimit
   assert.throws(() => readConversionConfig({ CONVERSION_MAX_CONCURRENT_TASKS: '-1' }), TypeError)
-  console.log('Independent conversion regression passed.', { corpusCount, roundtripCount, blankStyles: [500, 322], auth: true, overload: true, timeoutRecovery: true, cancellationRecovery: true, boundedQueue: true, imageConcurrency: callbackPeak, viewPermissions: true, budgets: true })
+  console.log('Independent conversion regression passed.', { corpusCount, roundtripCount, utf16ImportCount, blankStyles: [500, 322], auth: true, overload: true, timeoutRecovery: true, cancellationRecovery: true, boundedQueue: true, imageConcurrency: callbackPeak, viewPermissions: true, budgets: true })
 } finally {
   await service.close()
   callback.closeAllConnections()

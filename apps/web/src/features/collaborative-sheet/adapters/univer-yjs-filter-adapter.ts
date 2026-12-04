@@ -6,6 +6,10 @@ import {
 } from '@univerjs/core'
 import type { FUniver } from '@univerjs/core/facade'
 import {
+  FormulaCalculationTriggerService,
+  SetTriggerFormulaCalculationStartMutation,
+} from '@univerjs/engine-formula'
+import {
   ReCalcSheetsFilterMutation,
   RemoveSheetsFilterMutation,
   SetSheetsFilterCriteriaMutation,
@@ -22,6 +26,7 @@ import type {
   LocalCollaborativeWorkbook,
 } from '../collaboration'
 import type { UniverYjsRemoteApplyGuard } from './univer-yjs-remote-apply-guard'
+import { recalculateFilterVisibility } from './recalculate-filter-visibility'
 
 const CUSTOM_FILTER_OPERATORS = new Set([
   'equal',
@@ -488,25 +493,45 @@ export class UniverYjsFilterAdapter {
         .getWorkbook(this.options.workbookId)
         ?.getSheetBySheetId(sheetId)
 
-      if (
-        !worksheet ||
-        !worksheet
-          .getInject()
-          .get(SheetsFilterService)
-          .getFilterModel(this.options.workbookId, sheetId)
-      ) {
+      const filterModel = worksheet
+        ?.getInject()
+        .get(SheetsFilterService)
+        .getFilterModel(this.options.workbookId, sheetId)
+
+      if (!worksheet || !filterModel) {
         return
       }
 
       this.options.remoteApplyGuard.run(() => {
-        worksheet
-          .getInject()
-          .get(ICommandService)
-          .syncExecuteCommand(
+        const injector = worksheet.getInject()
+        const commandService = injector.get(ICommandService)
+        const formulaTrigger = injector.get(FormulaCalculationTriggerService)
+        recalculateFilterVisibility({
+          getFilteredOutRows: () => filterModel.filteredOutRows,
+          withoutFormulaTrigger: operation => formulaTrigger.runWithoutTriggering(operation),
+          recalculate: () => commandService.syncExecuteCommand(
             ReCalcSheetsFilterMutation.id,
             { unitId: this.options.workbookId, subUnitId: sheetId },
             { onlyLocal: true, fromCollab: true },
-          )
+          ),
+          onVisibilityChanged: () => {
+            const { startRow, endRow } = filterModel.getRange()
+            // Match Univer's filter dirty range, but only when visibility
+            // changed. Manual criteria/range mutations keep their native path.
+            commandService.syncExecuteCommand(
+              SetTriggerFormulaCalculationStartMutation.id,
+              {
+                dirtyRanges: [{
+                  unitId: this.options.workbookId,
+                  sheetId,
+                  range: { startRow, endRow, startColumn: 0, endColumn: worksheet.getMaxColumns() - 1 },
+                }],
+                clearDependencyTreeCache: { [this.options.workbookId]: { [sheetId]: '1' } },
+              },
+              { onlyLocal: true },
+            )
+          },
+        })
       })
     })
   }
