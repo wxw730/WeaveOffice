@@ -62,7 +62,7 @@ function expectInitializationPerformance(
   documentId: string,
 ): void {
   expect(snapshot.documentId).toBe(documentId)
-  expect(snapshot.version).toBe(1)
+  expect(snapshot.version).toBe(2)
   expect(snapshot.phases.totalMs).toBeGreaterThan(0)
   for (const duration of Object.values(snapshot.phases)) {
     expect(duration).toBeGreaterThanOrEqual(0)

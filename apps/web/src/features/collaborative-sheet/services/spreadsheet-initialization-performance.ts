@@ -1,3 +1,5 @@
+import type { DetailEditorPreparationTiming } from '../../../lib/detail-editor-preparation-timing.js'
+
 export type SpreadsheetInitializationMilestone =
   | 'document-access-ready'
   | 'collaboration-connected'
@@ -21,13 +23,15 @@ export interface SpreadsheetInitializationPerformanceSnapshot {
   phases: {
     collaborationConnectionMs: number
     documentAccessMs: number
+    editorResourcesMs: number
+    editorPreparationMs: number
     editorInitializationMs: number
     firstRenderMs: number
     initialSyncMs: number
     totalMs: number
     workbookMaterializationMs: number
   }
-  version: 1
+  version: 2
 }
 
 export interface SpreadsheetInitializationPerformanceRecorder {
@@ -37,6 +41,7 @@ export interface SpreadsheetInitializationPerformanceRecorder {
 
 interface CreateRecorderOptions {
   documentId: string
+  preparation?: DetailEditorPreparationTiming
   getEditorResourceTiming?: () => SpreadsheetEditorResourceTiming | undefined
   now?: () => number
   onComplete?(snapshot: SpreadsheetInitializationPerformanceSnapshot): void
@@ -100,8 +105,11 @@ export function createSpreadsheetInitializationPerformanceRecorder(
   options: CreateRecorderOptions,
 ): SpreadsheetInitializationPerformanceRecorder {
   const now = options.now ?? (() => performance.now())
-  const startedAt = now()
+  const startedAt = options.preparation?.startedAt ?? now()
   const milestones = new Map<SpreadsheetInitializationMilestone, number>()
+  if (options.preparation) {
+    milestones.set('document-access-ready', startedAt + options.preparation.documentAccessMs)
+  }
   let completedSnapshot: SpreadsheetInitializationPerformanceSnapshot | null =
     null
 
@@ -141,6 +149,8 @@ export function createSpreadsheetInitializationPerformanceRecorder(
 
       mark('first-render')
       const accessReadyAt = readMilestone('document-access-ready')
+      const preparationReadyAt = options.preparation
+        ? startedAt + options.preparation.totalMs : accessReadyAt
       const connectedAt = readMilestone('collaboration-connected')
       const syncedAt = readMilestone('collaboration-synced')
       const workbookMaterializedAt = readMilestone('workbook-materialized')
@@ -156,9 +166,11 @@ export function createSpreadsheetInitializationPerformanceRecorder(
           options.toISOString?.() ?? new Date().toISOString(),
         phases: {
           collaborationConnectionMs: roundMilliseconds(
-            connectedAt - accessReadyAt,
+            connectedAt - preparationReadyAt,
           ),
           documentAccessMs: roundMilliseconds(accessReadyAt - startedAt),
+          editorResourcesMs: roundMilliseconds(options.preparation?.editorResourcesMs ?? 0),
+          editorPreparationMs: roundMilliseconds(preparationReadyAt - startedAt),
           editorInitializationMs: roundMilliseconds(
             editorReadyAt - workbookMaterializedAt,
           ),
@@ -169,7 +181,7 @@ export function createSpreadsheetInitializationPerformanceRecorder(
             workbookMaterializedAt - syncedAt,
           ),
         },
-        version: 1,
+        version: 2,
       }
       options.onComplete?.(completedSnapshot)
       return completedSnapshot

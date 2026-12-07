@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessage } from 'element-plus'
-import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessage, ElResult } from 'element-plus'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import 'element-plus/es/components/base/style/css'
@@ -9,6 +9,7 @@ import 'element-plus/es/components/dropdown/style/css'
 import 'element-plus/es/components/dropdown-item/style/css'
 import 'element-plus/es/components/dropdown-menu/style/css'
 import 'element-plus/es/components/message/style/css'
+import 'element-plus/es/components/result/style/css'
 
 import RoomIdleExitDialog from '../components/RoomIdleExitDialog.vue'
 import DocumentExitedState from '../components/DocumentExitedState.vue'
@@ -17,7 +18,8 @@ import { usePersistenceSuspension } from '../lib/use-persistence-suspension'
 import { showCollaborationAccessChangeNotice } from '../lib/collaboration-access-notice'
 import { useDetailViewport } from '../lib/use-detail-viewport'
 import '../styles/editor-detail-page.css'
-import { currentUser, type DocumentMemberRole } from '../features/auth'
+import { currentUser, getDocumentAccess, type DocumentAccess, type DocumentMemberRole } from '../features/auth'
+import { EditorResourceLoadError, prepareDetailEditor, type DetailEditorPreparationTiming } from '../lib/prepare-detail-editor'
 import type { CollaborationAwarenessSnapshot } from '../features/collaborative-sheet/collaboration'
 import CollaborationPresenceBar from '../features/collaborative-sheet/components/CollaborationPresenceBar.vue'
 import SpreadsheetLoadingState from '../features/collaborative-sheet/components/SpreadsheetLoadingState.vue'
@@ -25,6 +27,7 @@ import { exportXlsxDocument } from '../features/documents'
 import DocumentVersionControls from '../features/document-versions/DocumentVersionControls.vue'
 import {
   toErrorPresentation,
+  type ErrorPresentation,
 } from '../lib/api-client'
 import { useErrorMessage } from '../lib/error-message'
 import { useRoomIdleTimeout } from '../lib/room-idle-timeout'
@@ -35,21 +38,23 @@ const route = useRoute()
 showCollaborationAccessChangeNotice()
 const router = useRouter()
 const { compact, uiMode, viewportStyle } = useDetailViewport()
-const StandaloneSpreadsheet = defineAsyncComponent({
-  loader: () =>
-    import(
-      '../features/collaborative-sheet/components/StandaloneSpreadsheet.vue'
-    ),
-  loadingComponent: SpreadsheetLoadingState,
-  delay: 0,
-})
+const spreadsheetComponent = shallowRef<typeof import('../features/collaborative-sheet/components/StandaloneSpreadsheet.vue')['default'] | null>(null)
+const initialAccess = shallowRef<DocumentAccess | null>(null)
+const preparationTiming = shallowRef<DetailEditorPreparationTiming>()
+const preparingEditor = ref(true)
+const preparationError = ref<ErrorPresentation | null>(null)
+let preparationController: AbortController | undefined
+const reloadPage = (): void => window.location.reload()
 const authenticationEnabled = import.meta.env.VITE_DISABLE_AUTH !== 'true'
 const EmployeeRowProtectionDialog = defineAsyncComponent(() => import('../features/collaborative-sheet/components/EmployeeRowProtectionDialog.vue'))
 const employeeProtectionDialogOpen = ref(false)
 const documentTitle = ref('')
 const exporting = ref(false)
 let exportController: AbortController | undefined
-onBeforeUnmount(() => exportController?.abort())
+onBeforeUnmount(() => {
+  exportController?.abort()
+  preparationController?.abort()
+})
 const errorMessage = useErrorMessage()
 const readOnly = ref(false)
 const documentRole = ref<DocumentMemberRole>('viewer')
@@ -99,6 +104,7 @@ const handleRoomIdleTimeout = (): void => {
     roomIdleDialogVisible.value = true
     return
   }
+  preparationController?.abort()
   roomActive.value = false
   roomIdleDialogVisible.value = true
   resetAwareness('disconnected')
@@ -159,6 +165,7 @@ const {
   releaseSession() {
     roomIdleTimeout.stop()
     exportController?.abort()
+    preparationController?.abort()
     uncommittedEdit.value = false
     idlePendingEdit.value = false
     roomIdleDialogVisible.value = false
@@ -206,6 +213,54 @@ const handleDocumentTypeMismatch = async (): Promise<void> => {
     query: shareToken.value ? { share: shareToken.value } : undefined,
   })
 }
+
+async function prepareSpreadsheet(): Promise<void> {
+  preparationController?.abort()
+  const controller = new AbortController()
+  preparationController = controller
+  spreadsheetComponent.value = null
+  initialAccess.value = null
+  preparationTiming.value = undefined
+  preparingEditor.value = true
+  preparationError.value = null
+  const id = documentId.value
+  const share = shareToken.value
+  try {
+    const prepared = await prepareDetailEditor({
+      loadAccess: signal => authenticationEnabled ? getDocumentAccess(id, share, signal) : Promise.resolve(null),
+      loadEditor: () => import('../features/collaborative-sheet/components/StandaloneSpreadsheet.vue'),
+      expectedType: 'spreadsheet', signal: controller.signal,
+    })
+    if (controller.signal.aborted || !roomActive.value || documentExited.value ||
+      id !== documentId.value || share !== shareToken.value) return
+    if (!prepared.editor) {
+      await handleDocumentTypeMismatch()
+      return
+    }
+    initialAccess.value = prepared.access
+    preparationTiming.value = prepared.timing
+    documentRole.value = prepared.access?.role ?? 'owner'
+    readOnly.value = documentRole.value === 'viewer'
+    documentTitle.value = prepared.access?.document.title ?? ''
+    spreadsheetComponent.value = prepared.editor.default
+  } catch (error) {
+    if (controller.signal.aborted) return
+    resetAwareness('disconnected')
+    preparationError.value = toErrorPresentation(error, {
+      title: error instanceof EditorResourceLoadError ? '编辑器资源加载失败' : '文档加载失败',
+      message: error instanceof EditorResourceLoadError ? error.message : '加载文档时发生错误，请稍后重试。',
+    })
+  } finally {
+    if (preparationController === controller) preparingEditor.value = false
+  }
+}
+
+// Every new room session gets fresh access, including idle reentry and version
+// replacement. Route changes abort old HTTP work and ignore late imports.
+watch([documentId, shareToken, roomSessionVersion, roomActive], () => {
+  if (roomActive.value && !documentExited.value) void prepareSpreadsheet()
+  else preparationController?.abort()
+}, { immediate: true })
 
 const handleExport = async (): Promise<void> => {
   if (persistencePaused.value || exporting.value || !documentId.value || !documentTitle.value) return
@@ -336,19 +391,24 @@ const handleExport = async (): Promise<void> => {
       @recover="spreadsheet?.recoverPersistence()"
       @exit="handleRoomExit"
     />
-    <StandaloneSpreadsheet
-      v-if="roomActive && !documentExited"
+    <SpreadsheetLoadingState v-if="roomActive && !documentExited && preparingEditor" />
+    <section v-else-if="roomActive && !documentExited && preparationError" class="sheet-page__result" role="alert">
+      <el-result icon="error" :title="preparationError.title" :sub-title="preparationError.message">
+        <template #extra><el-button type="primary" @click="reloadPage">重新加载</el-button></template>
+      </el-result>
+    </section>
+    <component
+      :is="spreadsheetComponent"
+      v-else-if="roomActive && !documentExited && spreadsheetComponent"
       ref="spreadsheet"
       :key="`${documentId}:${shareToken ?? ''}:${roomSessionVersion}`"
       class="sheet-page__spreadsheet"
       :document-id="documentId"
+      :access="initialAccess"
+      :preparation-timing="preparationTiming"
       :ui-mode="uiMode"
       :share-token="shareToken"
       @awareness-change="awarenessSnapshot = $event"
-      @document-title-change="documentTitle = $event"
-      @document-type-mismatch="handleDocumentTypeMismatch"
-      @read-only-change="readOnly = $event"
-      @role-change="documentRole = $event"
       @document-replaced="reloadRestoredRoom"
       @persistence-status="roomActive && !documentExited && persistenceSuspension.update($event)"
       @uncommitted-edit-change="uncommittedEdit = $event"
@@ -431,6 +491,12 @@ const handleExport = async (): Promise<void> => {
 .sheet-page__spreadsheet {
   min-height: 0;
   flex: 1;
+}
+
+.sheet-page__result {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
 }
 
 </style>

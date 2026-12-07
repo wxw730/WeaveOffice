@@ -92,6 +92,7 @@
     "verify:files:integration": "node --env-file=.env --import tsx packages/files/test/verify-file-integration.ts",
     "verify:spreadsheet-export": "tsx apps/web/test/verify-spreadsheet-export.ts",
     "verify:spreadsheet-performance": "tsx apps/web/test/verify-spreadsheet-initialization-performance.ts",
+    "verify:detail-preparation": "node --import tsx apps/web/test/verify-detail-editor-preparation.ts",
     "verify:spreadsheet-readonly-copy": "node --import tsx apps/web/test/verify-spreadsheet-readonly-copy.ts",
     "verify:windows-fonts": "node --import tsx apps/web/test/verify-windows-fonts.ts && node --import tsx apps/web/test/verify-windows-font-roundtrip.ts",
     "verify:spreadsheet-edit-lock": "node --import tsx apps/web/test/verify-spreadsheet-edit-lock.ts",

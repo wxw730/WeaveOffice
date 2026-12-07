@@ -7,7 +7,8 @@ import 'element-plus/es/components/base/style/css'
 import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/result/style/css'
 
-import { getDocumentAccess, type DocumentMemberRole } from '../../auth'
+import { getDocumentAccess, type DocumentAccess, type DocumentMemberRole } from '../../auth'
+import type { DetailEditorPreparationTiming } from '../../../lib/detail-editor-preparation-timing'
 import {
   toErrorPresentation,
   type ErrorPresentation,
@@ -36,6 +37,8 @@ import { reloadForCollaborationAccessChange } from '../../../lib/collaboration-a
 const props = defineProps<{
   uiMode?: EditorUiMode
   documentId: string
+  access: DocumentAccess | null
+  preparationTiming?: DetailEditorPreparationTiming
   shareToken?: string
 }>()
 const emit = defineEmits<{
@@ -43,10 +46,6 @@ const emit = defineEmits<{
   (event: 'access-invalidated'): void
   (event: 'persistence-status', status: CollaborationPersistenceStatus): void
   (event: 'awareness-change', snapshot: CollaborationAwarenessSnapshot): void
-  (event: 'document-title-change', title: string): void
-  (event: 'document-type-mismatch', type: 'document'): void
-  (event: 'read-only-change', readOnly: boolean): void
-  (event: 'role-change', role: DocumentMemberRole): void
   (event: 'document-replaced'): void
 }>()
 
@@ -186,6 +185,7 @@ onMounted(async () => {
   const initializationPerformance =
     createSpreadsheetInitializationPerformanceRecorder({
       documentId: props.documentId,
+      preparation: props.preparationTiming,
       onComplete: publishSpreadsheetInitializationPerformance,
     })
 
@@ -204,13 +204,9 @@ onMounted(async () => {
     if (import.meta.env.VITE_DISABLE_AUTH === 'true') {
       documentRole.value = 'owner'
     } else {
-      const access = await getDocumentAccess(props.documentId, props.shareToken)
-      if (access.document.type !== 'spreadsheet') {
-        emit('document-type-mismatch', access.document.type)
-        return
-      }
+      const access = props.access
+      if (!access || access.document.type !== 'spreadsheet') throw new Error('Missing spreadsheet access context.')
       documentRole.value = access.role
-      emit('document-title-change', access.document.title)
       collaborationUser = {
         id: access.user.userId,
         name: access.user.userName,
@@ -218,8 +214,6 @@ onMounted(async () => {
       collaborationGeneration = access.document.collaborationGeneration
     }
     initializationPerformance.mark('document-access-ready')
-    emit('read-only-change', isReadOnly.value)
-    emit('role-change', documentRole.value ?? 'owner')
 
     const initialWorkbookData =
       import.meta.env.VITE_DISABLE_AUTH === 'true' || props.documentId === 'demo'

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElButton, ElResult, ElSkeleton } from 'element-plus'
-import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import 'element-plus/es/components/base/style/css'
@@ -32,17 +32,13 @@ import {
 import { useErrorMessage } from '../lib/error-message'
 import { useRoomIdleTimeout } from '../lib/room-idle-timeout'
 import { useDetailWindowExit } from '../lib/use-detail-window-exit'
+import { EditorResourceLoadError, prepareDetailEditor } from '../lib/prepare-detail-editor'
 
 const route = useRoute()
 showCollaborationAccessChangeNotice()
 const router = useRouter()
 const { compact, uiMode, viewportStyle } = useDetailViewport()
-const StandaloneDocument = defineAsyncComponent(
-  () =>
-    import(
-      '../features/collaborative-document/components/StandaloneDocument.vue'
-    ),
-)
+const documentComponent = shallowRef<typeof import('../features/collaborative-document/components/StandaloneDocument.vue')['default'] | null>(null)
 const access = ref<DocumentAccess | null>(null)
 const loading = ref(true)
 const errorPresentation = ref<ErrorPresentation | null>(null)
@@ -63,6 +59,8 @@ const awarenessSnapshot = ref<CollaborationAwarenessSnapshot>({
   users: [],
 })
 let requestSequence = 0
+let preparationController: AbortController | undefined
+const reloadPage = (): void => window.location.reload()
 
 const documentId = computed(() => {
   const value = route.params.documentId
@@ -85,6 +83,7 @@ const resetAwareness = (
 }
 
 const handleRoomIdleTimeout = (): void => {
+  preparationController?.abort()
   roomActive.value = false
   roomIdleDialogVisible.value = true
   resetAwareness('disconnected')
@@ -100,6 +99,7 @@ const handleRoomReenter = (): void => {
   roomActive.value = true
   resetAwareness('connecting')
   roomIdleTimeout.restart()
+  void loadDocument()
 }
 
 let restoredRoomReloading = false
@@ -122,6 +122,10 @@ const reloadRestoredRoom = async (): Promise<void> => {
 
 async function loadDocument(): Promise<void> {
   const sequence = ++requestSequence
+  preparationController?.abort()
+  const controller = new AbortController()
+  preparationController = controller
+  documentComponent.value = null
   loading.value = true
   access.value = null
   errorPresentation.value = null
@@ -133,26 +137,33 @@ async function loadDocument(): Promise<void> {
   }
 
   try {
-    const nextAccess = await getDocumentAccess(
-      documentId.value,
-      shareToken.value,
-    )
-    if (sequence !== requestSequence) return
+    const id = documentId.value
+    const share = shareToken.value
+    const prepared = await prepareDetailEditor({
+      loadAccess: signal => getDocumentAccess(id, share, signal),
+      loadEditor: () => import('../features/collaborative-document/components/StandaloneDocument.vue'),
+      expectedType: 'document', signal: controller.signal,
+    })
+    if (sequence !== requestSequence || controller.signal.aborted || documentExited.value ||
+      id !== documentId.value || share !== shareToken.value) return
+    const nextAccess = prepared.access
+    if (!nextAccess) throw new Error('Missing document access context.')
 
     if (nextAccess.document.type === 'spreadsheet') {
       await router.replace({
         name: 'collaborative-sheet',
-        params: { documentId: documentId.value },
-        query: shareToken.value ? { share: shareToken.value } : undefined,
+        params: { documentId: id },
+        query: share ? { share } : undefined,
       })
       return
     }
     access.value = nextAccess
+    documentComponent.value = prepared.editor?.default ?? null
   } catch (error) {
-    if (sequence !== requestSequence) return
+    if (sequence !== requestSequence || controller.signal.aborted) return
     const presentation = toErrorPresentation(error, {
-      title: '文档加载失败',
-      message: '暂时无法读取在线文档，请稍后重试。',
+      title: error instanceof EditorResourceLoadError ? '编辑器资源加载失败' : '文档加载失败',
+      message: error instanceof EditorResourceLoadError ? error.message : '暂时无法读取在线文档，请稍后重试。',
     })
     errorPresentation.value = presentation
     errorMessage.show(presentation)
@@ -171,6 +182,7 @@ const {
   releaseSession() {
     roomIdleTimeout.stop()
     exportController?.abort()
+    preparationController?.abort()
     requestSequence += 1
     roomIdleDialogVisible.value = false
     roomActive.value = false
@@ -242,6 +254,7 @@ watch(
 )
 onBeforeUnmount(() => {
   exportController?.abort()
+  preparationController?.abort()
   requestSequence += 1
 })
 </script>
@@ -314,14 +327,16 @@ onBeforeUnmount(() => {
         :sub-title="errorPresentation.message"
       >
         <template #extra>
+          <el-button type="primary" @click="reloadPage">重新加载</el-button>
           <RouterLink to="/">
-            <el-button type="primary">返回文档列表</el-button>
+            <el-button>返回文档列表</el-button>
           </RouterLink>
         </template>
       </el-result>
     </section>
-    <StandaloneDocument
-      v-else-if="!documentExited && access && roomActive"
+    <component
+      :is="documentComponent"
+      v-else-if="!documentExited && access && roomActive && documentComponent"
       ref="standaloneDocument"
       :key="`${documentId}:${shareToken ?? ''}:${roomSessionVersion}`"
       :collaboration-generation="access.document.collaborationGeneration"
