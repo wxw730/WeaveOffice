@@ -137,6 +137,11 @@ export interface ImportXlsxOptions {
 }
 
 export interface SpreadsheetImporter {
+  /** Optional for existing injected XLSX-only importers. */
+  importXls?(
+    data: Uint8Array,
+    options: ImportXlsxOptions,
+  ): Promise<SpreadsheetImportResult>
   importXlsx(
     data: Uint8Array,
     options: ImportXlsxOptions,
@@ -2104,5 +2109,9 @@ export async function importXlsxWorkbook(
 }
 
 export function createSpreadsheetImporter(): SpreadsheetImporter {
-  return { importXlsx: importXlsxWorkbook }
+  return {
+    importXlsx: importXlsxWorkbook,
+    // Keep the legacy parser out of the unchanged XLSX execution path.
+    importXls: async (data, options) => (await import('./xls-importer.js')).importXlsWorkbook(data, options),
+  }
 }

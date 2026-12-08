@@ -1,6 +1,6 @@
 /** Stable, runtime-neutral Office conversion protocol and resource budgets. */
 export const OFFICE_CONVERSION_PROTOCOL_VERSION = 1
-export type OfficeConversionOperation = 'import-xlsx' | 'import-docx' | 'export-xlsx' | 'export-docx'
+export type OfficeConversionOperation = 'import-xls' | 'import-xlsx' | 'import-docx' | 'export-xlsx' | 'export-docx'
 export interface OfficeConversionLimits {
   maxInputBytes: number
   maxArchiveEntries: number

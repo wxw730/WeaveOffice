@@ -1,0 +1,23 @@
+{
+  "name": "weaveoffice-collaboration-load-test",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone offline-capable Yjs collaboration load generator; no production source imports",
+  "engines": { "node": ">=20.9.0", "npm": ">=8.0.0" },
+  "scripts": {
+    "start": "node cli.mjs",
+    "check": "node cli.mjs --check",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "lib0": "0.2.117",
+    "ws": "8.21.3",
+    "y-websocket": "3.1.0",
+    "yjs": "13.6.32"
+  },
+  "overrides": {
+    "y-protocols": "1.0.7",
+    "isomorphic.js": "0.2.5"
+  }
+}

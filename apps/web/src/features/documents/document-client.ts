@@ -1,5 +1,6 @@
 import {
   DOCX_MIME_TYPE,
+  XLS_MIME_TYPE,
   XLSX_MIME_TYPE,
   type DocumentType,
 } from '@weaveoffice/shared'
@@ -200,12 +201,26 @@ export async function createDocument(
 export async function importXlsxDocument(
   file: File,
 ): Promise<SpreadsheetImportResponse> {
+  return importSpreadsheetFile(file, 'xlsx')
+}
+
+export async function importXlsDocument(file: File): Promise<SpreadsheetImportResponse> {
+  return importSpreadsheetFile(file, 'xls')
+}
+
+export async function importSpreadsheetDocument(file: File): Promise<SpreadsheetImportResponse> {
+  if (/\.xls$/iu.test(file.name)) return importXlsDocument(file)
+  if (/\.xlsx$/iu.test(file.name)) return importXlsxDocument(file)
+  throw new Error('请选择 .xls 或 .xlsx 格式的 Excel 工作簿。')
+}
+
+async function importSpreadsheetFile(file: File, kind: 'xls' | 'xlsx'): Promise<SpreadsheetImportResponse> {
   const response = await requestApi(
-    `/api/v1/imports/xlsx?fileName=${encodeURIComponent(file.name)}`,
+    `/api/v1/imports/${kind}?fileName=${encodeURIComponent(file.name)}`,
     {
       method: 'POST',
       headers: {
-        'content-type': XLSX_MIME_TYPE,
+        'content-type': kind === 'xls' ? XLS_MIME_TYPE : XLSX_MIME_TYPE,
       },
       body: file,
     },

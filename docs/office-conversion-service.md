@@ -81,6 +81,52 @@ Word 原生导出会并行解析图片，转换侧默认最多同时读 2 张，
 `excel-demo/测试excel.xlsx` 两张表经服务转换后仍为 500、322 个记录；包括合并边框和空白填色。
 其他样例与拆分前的同一转换器进行完整语义对比，避免只检查“接口返回 201”。
 
+## 2026-12-07：新增旧版 XLS 导入
+
+使用 npm 的 `@e965/xlsx@0.20.3`（Apache-2.0，第三方重新发布的 SheetJS CE），精确锁定版本，
+锁文件保存 npm 制品地址和完整性摘要。仅新增这一个第三方包，无安装期脚本执行；未把参考包
+或 JS 源码直接复制进项目，也未改为使用 `xlsx@0.18.5`。当前未进行与官方发布包的完整文件级比对。
+
+首页“导入 Excel”和根目录 `HostOfficeHome.txt` 示例接受 `.xls`／`.xlsx`。新增接口：
+
+- `POST /api/v1/imports/xls?fileName=名称.xls`
+- 请求头 `Content-Type: application/vnd.ms-excel`，携带原有 Session Cookie。
+- 请求体为原文件二进制，不是 JSON 或 FormData；成功响应沿用 XLSX 的 `document` 和 `import` 结构。
+- 转换内部新增 `POST /internal/convert/import-xls`；不提供 XLS 导出。
+
+生产路径为“API 鉴权 → Conversion 每任务子进程 → OLE/BIFF 预检 → SheetJS 解析 → 内存中生成
+规范化 XLSX → 既有 ZIP/XML 预算及 XLSX 映射 → 既有 Yjs 编码 → MySQL／原 XLS 对象存储”。
+中间 XLSX 不落磁盘、不保存为原文件；保留上传的 XLS 字节、扩展名及 MIME。失败继续使用原事务
+和文件补偿。XLSX、DOCX 的解析算法、导出票据、WebSocket 协议和数据库结构不变。
+
+支持 OLE 容器内的 BIFF5（Excel 5.0/95）与 BIFF8（Excel 97—2003）普通工作表；拒绝加密、
+损坏、非 Excel OLE、仅改名的 XLSX/HTML/XML 及不支持的更早 BIFF 流。不自动执行宏或读取外部
+链接资源。原文件默认 20 MiB；OLE 条目／实际流字节、BIFF 记录、样式、实际单元格、工作表、
+行列及合并覆盖分别受现有预算控制；解析后的稀疏坐标和规范化后的 ZIP/XML 再次校验。
+规范化 XLSX 也受输入字节预算限制，超限整份失败；仍有子进程 heap/native 内存与 CPU 边界，
+不把这些限制解释成对第三方解析器的完整安全沙箱。
+
+重点保留单元格类型、前导零文本、公式表达式、数字格式、1900/1904 日期系统、多工作表、
+可解析的合并、行高列宽及隐藏信息。ESM 显式加载同包编码表，覆盖 BIFF5 CP936 中文；
+SheetJS 的 `date1904="true"` 仅在生成的中间文件内规范为 ExcelJS 支持的 `"1"`，不改原 XLSX。
+公式缓存值继续不进入 Yjs，浏览器由 Univer 重算，导出继续为 XLSX。
+
+每次 XLS 导入均返回兼容性警告：图片、图表、复杂样式、条件格式、数据验证、筛选条件、冻结设置等
+不保证保留；不是无损转换承诺。检测到定义名称时额外提示相关公式可能无法计算。原工作表/范围
+保护未映射到系统用户身份，不能作为权限迁移方案；原始文件仍可由授权用户按现有规则访问。
+
+验证入口：`npm run verify:xls-import`（20 项解析/预算与前端请求契约）、
+`npm run verify:conversion`（实际 HTTP／子进程的 XLS 导入、XLSX 往返、错误/超限/超时恢复及
+现有 34 份 XLSX/DOCX 语料）、`npm run verify:imports`（真实 MySQL/S3 的授权、原文件及失败补偿）。
+真实详情新增 `legacy XLS` 双 Chrome 场景，覆盖首页二进制上传、新窗口、双端公式重算、编辑同步、
+刷新恢复、XLSX 导出和原 XLS 逐字节校验；原五项详情回归通过。宿主 Vue2/Element UI 示例的
+16 项检查包含新增 XLS 导入、正确 MIME、兼容性提示及完成后打开；仅使用 npm 获取的测试运行时。
+未收到真实业务 XLS，未在内网宿主客户端实机验收；需用实际文件核对兼容性。
+
+本项部署更新 **Web、API、Conversion**，不必更新 Collaboration，无新 DDL／ConfigMap／端口。
+建议先更新 Conversion，再更新 API/Web；仅使用宿主示例页的调用方还需同步复制 `HostOfficeHome.txt`。
+现有 `/api/v1/` 代理能够覆盖新接口，无需增加内部路由。
+
 ## 配置
 
 转换专用模板：[conversion.env.example](../deploy/kubernetes/config/conversion.env.example)。

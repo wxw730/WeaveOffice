@@ -10,6 +10,7 @@ import * as Y from 'yjs'
 import {
   DOCUMENT_DRAWING_FIELD_PREFIX,
   parseDocumentFileSource,
+  XLS_MIME_TYPE,
 } from '@weaveoffice/shared'
 
 import {
@@ -48,6 +49,7 @@ import {
 import { createApiServer } from '../src/routes/index.js'
 import { createDocxFixture } from '../../../packages/document-import/test/docx-fixture.js'
 import { createNativeCellImageDocument } from '../../../packages/spreadsheet-export/test/cell-image-fixture.js'
+import { createXlsFixture } from '../../../packages/spreadsheet-import/test/xls-fixture.js'
 
 interface UpdateRow {
   revision_no: string
@@ -125,6 +127,36 @@ async function verify(): Promise<void> {
     const cookie = `${SESSION_COOKIE_NAME}=${owner.token}`
     const xlsx = await createXlsx()
     const docx = await createDocxFixture()
+    const xls = createXlsFixture(true)
+    const sendXls = (fileName: string, payload = xls, authenticated = true) => server.inject({
+      method: 'POST', url: `/api/v1/imports/xls?fileName=${encodeURIComponent(fileName)}`,
+      headers: { 'content-type': XLS_MIME_TYPE, ...(authenticated ? { cookie } : {}) }, payload,
+    })
+    assert.equal((await sendXls('未登录.xls', xls, false)).statusCode, 401)
+    assert.equal((await sendXls('文件名不符.xlsx')).statusCode, 400)
+    const badXls = await sendXls('错误.xls', xlsx)
+    assert.equal(badXls.statusCode, 400)
+    assert.equal(badXls.json().error.code, 'XLS_FILE_INVALID')
+    const importedXls = await sendXls('旧版报价.XLS')
+    assert.equal(importedXls.statusCode, 201, importedXls.body)
+    assert.equal(importedXls.json().document.title, '旧版报价')
+    assert.equal(importedXls.json().document.role, 'owner')
+    assert.equal(importedXls.json().import.sheetCount, 2)
+    assert.match(importedXls.json().import.warnings[0], /旧版 XLS/)
+    const legacyId = importedXls.json().document.id as string
+    const legacyFiles = await database.queryRows<ImportedFileRow>('select * from uploaded_files where document_id = ?', [legacyId])
+    assert.equal(legacyFiles.length, 1)
+    assert.equal(legacyFiles[0]!.content_type, XLS_MIME_TYPE)
+    assert.equal(legacyFiles[0]!.original_name, '旧版报价.XLS')
+    assert.deepEqual((await objectStorage.getObject(legacyFiles[0]!.object_key)).body, new Uint8Array(xls))
+    const legacyUpdates = await database.queryRows<UpdateRow>('select revision_no, `update` as `update` from yjs_document_updates where document_id = ?', [legacyId])
+    assert.equal(legacyUpdates.length, 1)
+    const legacyModel = decodeCollaborativeWorkbookUpdateWithFeatures(legacyUpdates[0]!.update, { currentUserId: userId, isOwner: true })
+    const legacySheet = legacyModel.workbook.sheets[legacyModel.workbook.sheetOrder[0]!]!
+    assert.equal(legacyModel.workbook.dateSystem, 'date1904')
+    assert.equal(legacySheet.cellData?.[1]?.[0]?.v, '00123')
+    assert.equal(legacySheet.cellData?.[1]?.[3]?.f, '=$B$2*$C$2')
+    assert.equal((await documents.listMembers(userId, legacyId)).length, 1)
 
     const unauthenticated = await server.inject({
       method: 'POST',
@@ -496,17 +528,19 @@ async function verify(): Promise<void> {
       [userId],
     )
     try {
-      const failedImport = await failureServer.inject({
-        method: 'POST',
-        url: '/api/v1/imports/xlsx?fileName=storage-failure.xlsx',
-        headers: { cookie, 'content-type': XLSX_MIME_TYPE },
-        payload: xlsx,
-      })
-      assert.equal(failedImport.statusCode, 503)
-      assert.equal(
-        failedImport.json().error.code,
-        'FILE_CONTENT_UNAVAILABLE',
-      )
+      for (const [kind, bytes, contentType] of [['xlsx', xlsx, XLSX_MIME_TYPE], ['xls', xls, XLS_MIME_TYPE]] as const) {
+        const failedImport = await failureServer.inject({
+          method: 'POST',
+          url: `/api/v1/imports/${kind}?fileName=storage-failure.${kind}`,
+          headers: { cookie, 'content-type': contentType },
+          payload: bytes,
+        })
+        assert.equal(failedImport.statusCode, 503)
+        assert.equal(
+          failedImport.json().error.code,
+          'FILE_CONTENT_UNAVAILABLE',
+        )
+      }
     } finally {
       await failureServer.close()
     }
@@ -517,7 +551,7 @@ async function verify(): Promise<void> {
     assert.equal(afterFailureRows[0]?.count, beforeFailureRows[0]?.count)
 
     console.log(
-      'Document import/export API verification passed: XLSX and DOCX authentication, validation, atomic Yjs persistence, type safety, WPS/native cell and floating images embedded from object storage, and downloadable content.',
+      'Document import/export API verification passed: XLS/XLSX/DOCX authentication, validation, atomic Yjs persistence, original XLS storage and compensation, type safety, WPS/native cell and floating images embedded from object storage, and downloadable content.',
     )
   } finally {
     await server.close()

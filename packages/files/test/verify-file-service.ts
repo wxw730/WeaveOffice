@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { XLS_MIME_TYPE } from '@weaveoffice/shared'
 
 import type { ObjectStorage, StoredObject } from '@weaveoffice/object-storage'
 
@@ -138,6 +139,19 @@ async function verify(): Promise<void> {
   })
   assert.equal(imported.purpose, 'import')
   assert.match(imported.objectKey, /\/import\//u)
+
+  const legacy = await harness.service.upload({
+    body: new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+    contentType: XLS_MIME_TYPE, documentId: imported.documentId!, originalName: 'source.xls',
+    ownerId: imported.ownerId, purpose: 'import',
+  })
+  assert.equal(legacy.contentType, XLS_MIME_TYPE)
+  assert.match(legacy.objectKey, /\.xls$/u)
+  await assert.rejects(harness.service.upload({
+    body: new TextEncoder().encode('<html>not a binary workbook</html>'),
+    contentType: XLS_MIME_TYPE, documentId: imported.documentId!, originalName: 'renamed.xls',
+    ownerId: imported.ownerId, purpose: 'import',
+  }), (error: unknown) => error instanceof FileServiceError && error.code === 'FILE_CONTENT_INVALID')
 
   const preallocatedImageId = '33333333-3333-4333-8333-333333333333'
   const importedImage = await harness.service.upload({

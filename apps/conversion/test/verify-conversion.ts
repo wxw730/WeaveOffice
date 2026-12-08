@@ -13,6 +13,7 @@ import { decodeCollaborativeDocumentUpdate } from '@weaveoffice/document-export'
 import { importXlsxWorkbook, encodeInitialWorkbookUpdate } from '@weaveoffice/spreadsheet-import'
 import { decodeCollaborativeWorkbookUpdateWithFeatures } from '@weaveoffice/spreadsheet-export'
 import { createConversionServer } from '../src/server.js'
+import { createXlsFixture } from '../../../packages/spreadsheet-import/test/xls-fixture.js'
 
 const canonical = (value: unknown): unknown => {
   if (typeof value === 'string') return value.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu, '<uuid>')
@@ -71,6 +72,26 @@ const callbackReplica = createOfficeConversionClient(clientOptions)
 const readAccess = { currentUserId: 'conversion-owner', isOwner: true }
 let corpusCount = 0, roundtripCount = 0, utf16ImportCount = 0
 try {
+  const legacy = await client.importOffice('xls', createXlsFixture(true), '旧版导入.xls')
+  const legacyModel = decodeCollaborativeWorkbookUpdateWithFeatures(legacy.initialUpdate, readAccess)
+  const legacySheet = legacyModel.workbook.sheets[legacyModel.workbook.sheetOrder[0]!]!
+  assert.equal(legacyModel.workbook.dateSystem, 'date1904')
+  assert.equal(legacySheet.cellData?.[1]?.[0]?.v, '00123')
+  assert.equal(legacySheet.cellData?.[1]?.[3]?.f, '=$B$2*$C$2')
+  assert.match(legacy.warnings[0]!, /旧版 XLS/)
+  const legacyExport = await client.exportOffice('xlsx', legacy.initialUpdate, { readAccess })
+  const legacyRoundtrip = await client.importOffice('xlsx', legacyExport.data, '旧版导出.xlsx')
+  assert.equal(decodeCollaborativeWorkbookUpdateWithFeatures(legacyRoundtrip.initialUpdate, readAccess).workbook.dateSystem, 'date1904')
+  await assert.rejects(client.importOffice('xls', Buffer.from('invalid'), 'bad.xls'), (error: unknown) => error instanceof OfficeConversionError && error.code === 'XLS_FILE_INVALID' && error.statusCode === 400)
+  const beforeLegacyLimit = config.limits.maxContentCells
+  config.limits.maxContentCells = 1
+  await assert.rejects(client.importOffice('xls', createXlsFixture(), 'too-big.xls'), (error: unknown) => error instanceof OfficeConversionError && error.statusCode === 413)
+  config.limits.maxContentCells = beforeLegacyLimit
+  await client.importOffice('xls', createXlsFixture(), 'recovered.xls')
+  config.taskTimeoutMs = 100
+  await assert.rejects(client.importOffice('xls', createXlsFixture(), 'timeout.xls'), (error: unknown) => error instanceof OfficeConversionError && error.code === 'CONVERSION_TIMEOUT')
+  config.taskTimeoutMs = 60_000
+  await client.importOffice('xls', createXlsFixture(), 'after-timeout.xls')
   for (const kind of ['xlsx', 'docx'] as const) {
     const directory = new URL(`../../../${kind === 'xlsx' ? 'excel' : 'word'}-demo/`, import.meta.url)
     for (const name of (await readdir(directory)).filter(name => name.endsWith(`.${kind}`))) {

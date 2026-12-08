@@ -129,7 +129,7 @@ for (const [type, importing] of [['spreadsheet', false], ['spreadsheet', true], 
     await expect(page.locator('.el-message--error')).toContainText('服务暂时无法完成请求')
     await expect(page).toHaveURL(/\/$/u)
     expect(context.pages()).toHaveLength(1)
-    if (importing) await expect(page.getByRole('button', { name: type === 'spreadsheet' ? '导入 XLSX' : '导入 DOCX', exact: true })).toBeEnabled()
+    if (importing) await expect(page.getByRole('button', { name: type === 'spreadsheet' ? '导入 Excel' : '导入 DOCX', exact: true })).toBeEnabled()
     else await expect(page.getByRole('button', { name: '新建并打开', exact: true })).toBeEnabled()
   })
 }
@@ -192,9 +192,9 @@ test('invalid import files are rejected before reserving a window or writing to 
   let writes = 0
   context.on('request', request => { if (request.method() !== 'GET') writes++ })
   await page.goto('/')
-  await expect(page.getByRole('button', { name: '导入 XLSX', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '导入 Excel', exact: true })).toBeVisible()
   await page.locator('input[type="file"][accept*=".xlsx"]').setInputFiles({
-    name: '不支持的文件.xls', mimeType: 'application/octet-stream', buffer: Buffer.from('invalid-extension'),
+    name: '不支持的文件.ods', mimeType: 'application/octet-stream', buffer: Buffer.from('invalid-extension'),
   })
   await expect(page.locator('.el-message--error')).toContainText('文件格式不支持')
   expect(context.pages()).toHaveLength(1)

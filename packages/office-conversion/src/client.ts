@@ -38,7 +38,7 @@ export function createOfficeConversionClient(options: { baseUrl: string; token: 
     }
   }
   return {
-    async importOffice(kind: 'xlsx' | 'docx', bytes: Uint8Array, fileName: string, signal?: AbortSignal): Promise<ConvertedImport> {
+    async importOffice(kind: 'xls' | 'xlsx' | 'docx', bytes: Uint8Array, fileName: string, signal?: AbortSignal): Promise<ConvertedImport> {
       const frame = await request(`import-${kind}`, { fileName }, bytes, signal)
       const { title, stats, warnings, images } = frame.metadata
       if (typeof title !== 'string' || !stats || typeof stats !== 'object' || Array.isArray(stats) || !Object.values(stats).every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0) || !Array.isArray(warnings) || !warnings.every(value => typeof value === 'string') || !Array.isArray(images) || frame.parts.length !== images.length + 1 || !frame.parts[0]?.byteLength) throw new OfficeConversionError('CONVERSION_PROTOCOL_INVALID', '导入结果不完整。', 502)

@@ -15,6 +15,7 @@ import { createMySqlAuthenticationService, createMySqlHostLoginService, SESSION_
 import { createMySqlDatabase, readDatabaseConfig } from '@weaveoffice/database'
 import { createMySqlDocumentService } from '@weaveoffice/documents'
 import { createSpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
+import { createXlsFixture } from '../packages/spreadsheet-import/test/xls-fixture.ts'
 import { createDocxImporter } from '@weaveoffice/document-import'
 import { createApiServer } from '../apps/api/src/routes/index.js'
 import { cleanupDatabaseTestUsers } from './test-database-fixtures.js'
@@ -233,21 +234,21 @@ try {
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
   zip.file('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>宿主 Word 导入测试</w:t></w:r></w:p></w:body></w:document>')
   const docx = await zip.generateAsync({ type: 'nodebuffer' })
-  for (const [type, bytes] of [['xlsx', xlsx], ['docx', docx]]) {
+  for (const [type, bytes] of [['xlsx', xlsx], ['xls', createXlsFixture()], ['docx', docx]]) {
     await page.evaluate(() => { window.__openTimeline = [] })
     const opensBefore = await page.evaluate(() => window.__openCalls.length)
     let release
     importBarrier = new Promise(resolve => { release = resolve })
     const popup = context.waitForEvent('page')
     try {
-      await page.locator(`input[type=file][accept^=".${type}"]`).setInputFiles({ name: `宿主导入 ${type}.${type}`, mimeType: 'application/octet-stream', buffer: bytes })
+      await page.locator(`input[type=file][accept*=".${type}"]`).setInputFiles({ name: `宿主导入 ${type}.${type}`, mimeType: 'application/octet-stream', buffer: bytes })
       await expect(page.locator('.host-office-home__actions .el-button.is-loading')).toBeDisabled()
       await expect(page.locator('.host-office-home__actions .el-button.is-loading')).toContainText('导入中…')
       await expect(page.getByRole('button', { name: '新建表格', exact: true })).toBeDisabled()
       assert.equal(await page.evaluate(() => window.__openCalls.length), opensBefore)
     } finally { importBarrier = null; release() }
     const handle = await popup
-    await handle.waitForURL(new RegExp('/collaborative-' + (type === 'xlsx' ? 'sheet' : 'document') + '/'))
+    await handle.waitForURL(new RegExp('/collaborative-' + (type === 'docx' ? 'document' : 'sheet') + '/'))
     assert.deepEqual(await page.evaluate(() => window.__openTimeline), ['fetch', 'open'])
     assertOpenCall(await page.evaluate(() => window.__openCalls.at(-1)), new URL(handle.url()).pathname)
     assert.deepEqual(await page.evaluate(() => window.__openLoading.at(-1)), { busy: false, loadingButtons: 0 })
@@ -258,15 +259,22 @@ try {
       await expect(page.locator('.el-alert--warning')).toContainText('文件已导入，请留意兼容性提示')
       await expect(page.locator('.el-alert--warning')).toContainText('渐变或图案填充')
       await page.screenshot({ path: path.join(root, 'test-results/host-office-home/import-warning.png'), fullPage: true })
+    } else if (type === 'xls') {
+      await expect(page.locator('.el-alert--warning')).toContainText('旧版 XLS')
     } else {
       await expect(page.locator('.el-alert--warning')).toHaveCount(0)
     }
     await handle.close()
     const request = requests.find(item => item.path === '/api/v1/imports/' + type)
-    assert.equal(request.bytes.subarray(0, 2).toString(), 'PK')
-    assert.ok(request.contentType.startsWith('application/vnd.openxmlformats-officedocument.'))
+    if (type === 'xls') {
+      assert.deepEqual(request.bytes.subarray(0, 8), Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))
+      assert.equal(request.contentType, 'application/vnd.ms-excel')
+    } else {
+      assert.equal(request.bytes.subarray(0, 2).toString(), 'PK')
+      assert.ok(request.contentType.startsWith('application/vnd.openxmlformats-officedocument.'))
+    }
   }
-  record('real XLSX/DOCX import shows Loading and does not open before completion; binary/MIME/cookie remain correct and each success auto-opens exactly once')
+  record('real XLS/XLSX/DOCX import shows Loading and does not open before completion; binary/MIME/cookie remain correct and each success auto-opens exactly once')
   record('real unsupported Excel gradient produces the retained yellow compatibility warning, not a save-success notice; the next clean DOCX clears old warnings')
 
   rejectCreate = true
@@ -283,7 +291,7 @@ try {
   record('failed creation opens no window, shows no success controls and never retries the mutation')
 
   rejectImport = true
-  await page.locator('input[type=file][accept^=".xlsx"]').setInputFiles({ name: '失败导入.xlsx', mimeType: 'application/octet-stream', buffer: xlsx })
+  await page.locator('input[type=file][accept*=".xlsx"]').setInputFiles({ name: '失败导入.xlsx', mimeType: 'application/octet-stream', buffer: xlsx })
   await expect(page.locator('.el-message--error').last()).toContainText('测试导入失败')
   assert.equal(await page.evaluate(() => window.__openCalls.length), opensBeforeFailure)
   await expect(page.getByRole('button', { name: '打开文档', exact: true })).toHaveCount(0)

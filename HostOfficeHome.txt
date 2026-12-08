@@ -39,8 +39,8 @@
         </div>
         <div class="host-office-home__actions">
           <input ref="xlsxInput" class="host-office-home__file-input" type="file"
-            accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            aria-label="选择 XLSX 文件" @change="importFile($event, 'xlsx')" />
+            accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            aria-label="选择 XLS/XLSX 文件" @change="importFile($event, 'xlsx')" />
           <input ref="docxInput" class="host-office-home__file-input" type="file"
             accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             aria-label="选择 DOCX 文件" @change="importFile($event, 'docx')" />
@@ -52,7 +52,7 @@
           <el-button :loading="importingType === 'xlsx'" :disabled="!ready || operationBusy"
             @click="selectFile('xlsx')">
             <i v-if="importingType !== 'xlsx'" class="el-icon-upload2" aria-hidden="true"></i>
-            {{ importingType === 'xlsx' ? '导入中…' : '导入 XLSX' }}
+            {{ importingType === 'xlsx' ? '导入中…' : '导入 Excel' }}
           </el-button>
           <el-button type="primary" :disabled="!ready || operationBusy" @click="openCreate('document')">
             <i class="el-icon-document-add" aria-hidden="true"></i>新建文档
@@ -218,6 +218,7 @@ const API_PREFIX = '/api/v1'
 const MAX_IMPORT_BYTES = 20 * 1024 * 1024
 const USER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,35}$/
 const IMPORT_CONTENT_TYPES = {
+  xls: 'application/vnd.ms-excel',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 }
@@ -540,7 +541,8 @@ export default {
       const file = input.files && input.files[0]
       input.value = '' // 支持再次选择同一文件。
       if (!file || !this.ready || this.operationBusy) return
-      if (!file.name.toLowerCase().endsWith('.' + type)) { this.showError(new Error('请选择 .' + type + ' 格式的文件。')); return }
+      const format = type === 'xlsx' && /\.xls$/i.test(file.name) ? 'xls' : type
+      if (!file.name.toLowerCase().endsWith('.' + format)) { this.showError(new Error('请选择 ' + (type === 'xlsx' ? '.xls 或 .xlsx' : '.' + type) + ' 格式的文件。')); return }
       if (!file.size || file.size > MAX_IMPORT_BYTES) {
         this.showError(new Error('请选择非空且不超过 ' + (MAX_IMPORT_BYTES / 1024 / 1024) + ' MB 的文件。'))
         return
@@ -552,8 +554,8 @@ export default {
       this.importWarnings = []
       try {
         // 接口接收文件二进制，不是 FormData，也不能将文件 JSON.stringify。
-        const body = await this.request('/imports/' + type + '?fileName=' + encodeURIComponent(file.name), {
-          method: 'POST', body: file, contentType: IMPORT_CONTENT_TYPES[type], timeout: 180000,
+        const body = await this.request('/imports/' + format + '?fileName=' + encodeURIComponent(file.name), {
+          method: 'POST', body: file, contentType: IMPORT_CONTENT_TYPES[format], timeout: 180000,
         })
         if (!this.isActive(generation)) return
         if (!body || !body.document || !this.documentHref(body.document)) throw new Error('导入结果不正确，请刷新列表确认文档是否已导入。')

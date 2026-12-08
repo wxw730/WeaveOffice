@@ -173,6 +173,10 @@ const API_ERROR_PRESENTATIONS: Record<string, ErrorPresentation> = {
     title: '导出格式不匹配',
     message: '请选择与当前文档类型匹配的导出格式。',
   },
+  XLS_FILE_INVALID: {
+    title: '无法导入旧版表格',
+    message: '请选择未损坏、未加密的 .xls 二进制工作簿；不支持仅修改扩展名的 XLSX、HTML 或 XML 文件。',
+  },
   XLSX_FILE_INVALID: {
     title: '无法导入表格',
     message: '请选择未损坏、未加密的 .xlsx 文件后重试。',

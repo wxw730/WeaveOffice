@@ -37,14 +37,14 @@ apps/
 ├── web/                    Vue 3、Univer 和 Yjs 客户端
 ├── api/                    Express 业务 API
 ├── collaboration/          Yjs WebSocket 协作服务
-└── conversion/             XLSX/DOCX 独立转换服务（内部 3001）
+└── conversion/             XLS/XLSX/DOCX 独立转换服务（内部 3001）
 packages/
 ├── auth/                   账号、Cookie 会话和文档鉴权
 ├── database/               MySQL 8、原生 SQL 和版本化迁移
 ├── documents/              文档、成员和权限领域服务
 ├── sharing/                分享令牌、角色、有效期和授权扩展
 ├── collaboration-core/     Yjs 持久化和房间生命周期
-├── spreadsheet-import/     XLSX 转换和初始 Yjs 更新编码
+├── spreadsheet-import/     XLS/XLSX 转换和初始 Yjs 更新编码
 ├── spreadsheet-export/     Yjs 解码和 XLSX 文件生成
 ├── document-import/        DOCX 转换和初始 Yjs 更新编码
 ├── document-export/        DOCX 文件生成
@@ -129,13 +129,18 @@ MySQL 正常时 `/ready` 返回 `database: connected`；未配置或不可用时
 完整令牌只在创建时显示，数据库只保存摘要。当前版本不提供分享密码和取消分享入口，对应的
 `password_hash`、`revoked_at` 字段和失效查询条件已经预留。
 
-首页支持上传不超过 20 MB 的 `.xlsx` 文件并创建新的协作表格。首版导入工作表、值、公式、基础
+首页“导入 Excel”支持上传不超过 20 MB 的 `.xls` 或 `.xlsx` 文件并创建新的协作表格。XLSX 导入工作表、值、公式、基础
 样式、数字格式、边框、合并区域、隐藏状态、冻结区域、行高和列宽；文档元数据、所有者成员关系
 和首个 Yjs 更新会在 MySQL 同一个事务中保存。支持的 Excel 浮动图片和 Word 图片直接写入对象
 存储，纯样式空白格保留。上传接口为 `POST /api/v1/imports/xlsx?fileName=...`，请求体使用 XLSX
-原始二进制。XLSX/DOCX 转换在独立服务的有限并发子进程中执行，超限整份拒绝、不裁剪样式。
+原始二进制。XLS/XLSX/DOCX 转换在独立服务的有限并发子进程中执行，超限整份拒绝、不裁剪样式。
 详情页导出前先通过原协作连接冻结当前快照并等待其 MySQL 增量保存确认，再鉴权、转换、下载；
 不会因保存尚未完成而回退导出旧内容。XLSX 公式保存表达式，Excel 打开时重新计算。
+
+旧版 XLS 使用 `POST /api/v1/imports/xls?fileName=...`，请求体为原始二进制，
+`Content-Type: application/vnd.ms-excel`。支持 BIFF5/BIFF8 工作簿，先在转换服务内规范化为
+XLSX，再复用现有导入和协同链路；图片、图表及复杂样式等不保证保留，导入后会显示兼容性提示，
+导出仍为 XLSX。详见[旧版 XLS 导入说明](docs/office-conversion-service.md)。
 
 终端三启动转换服务（必需用于导入/导出，不影响普通编辑）：
 

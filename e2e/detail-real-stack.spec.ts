@@ -10,6 +10,7 @@ import { importXlsxWorkbook } from '@weaveoffice/spreadsheet-import'
 import { createDocxImporter } from '@weaveoffice/document-import'
 import JSZip from 'jszip'
 import { DOCX_MIME_TYPE, XLSX_MIME_TYPE } from '@weaveoffice/shared'
+import { createXlsFixture } from '../packages/spreadsheet-import/test/xls-fixture'
 
 test.skip(process.env.WEAVE_AUTH_E2E !== 'true', 'Run with playwright.detail-regression.config.ts and WEAVE_AUTH_E2E=true')
 
@@ -101,6 +102,71 @@ for (const type of ['spreadsheet', 'document'] as const) {
     }
   })
 }
+
+test('legacy XLS: list upload, original S3 file, formula calculation, peers, refresh and XLSX export', async ({ browser, baseURL }) => {
+  loadEnvFile('.env')
+  const suffix = randomUUID().slice(0, 8)
+  const ids = [`xls-owner-${suffix}`, `xls-peer-${suffix}`]
+  const owner = await browser.newContext({ baseURL })
+  const peer = await browser.newContext({ baseURL })
+  const errors: string[] = []
+  try {
+    await register(owner, ids[0]!); await register(peer, ids[1]!)
+    const home = await owner.newPage()
+    home.on('pageerror', error => errors.push(error.message))
+    await home.goto('/')
+    await expect(home.getByRole('button', { name: '导入 Excel', exact: true })).toBeVisible()
+    const responsePromise = home.waitForResponse(response => response.url().includes('/api/v1/imports/xls?'))
+    const windowPromise = owner.waitForEvent('page')
+    const bytes = createXlsFixture(true)
+    await home.locator('input[type=file][accept*=".xlsx"]').setInputFiles({ name: `旧版协同-${suffix}.XLS`, mimeType: 'application/octet-stream', buffer: bytes })
+    const response = await responsePromise
+    expect(response.status()).toBe(201)
+    const result = await response.json() as { document: { id: string; collaborationKey: string }; import: { warnings: string[] } }
+    expect(result.import.warnings[0]).toContain('旧版 XLS')
+    const detail = await windowPromise
+    detail.on('pageerror', error => errors.push(error.message))
+    await expect(detail).toHaveURL(new RegExp(`/collaborative-sheet/${result.document.collaborationKey}$`))
+    await loaded(detail, 'spreadsheet')
+    await expect(home).toHaveURL(/\/$/u)
+    expect((await owner.request.post(`/api/v1/documents/${result.document.id}/members`, { data: { userId: ids[1], role: 'editor' } })).status()).toBe(201)
+    const other = await peer.newPage()
+    other.on('pageerror', error => errors.push(error.message))
+    await other.goto(`/collaborative-sheet/${result.document.collaborationKey}`)
+    await loaded(other, 'spreadsheet')
+    for (const page of [detail, other]) {
+      expect(await page.evaluate(() => { const d = window.__COLLABORATIVE_SHEET_E2E__!; return d.getCellValue(d.getSheetIds()[0]!, 1, 0) })).toBe('00123')
+      await expect.poll(() => page.evaluate(() => { const d = window.__COLLABORATIVE_SHEET_E2E__!; return d.getCellValue(d.getSheetIds()[0]!, 1, 3) })).toBe('27.00')
+    }
+    await detail.evaluate(() => { const d = window.__COLLABORATIVE_SHEET_E2E__!; d.setCellValue(d.getSheetIds()[0]!, 1, 1, 10) })
+    await expect.poll(() => other.evaluate(() => { const d = window.__COLLABORATIVE_SHEET_E2E__!; return d.getCellValue(d.getSheetIds()[0]!, 1, 3) })).toBe('30.00')
+    await detail.reload(); await loaded(detail, 'spreadsheet')
+    await expect.poll(() => detail.evaluate(() => { const d = window.__COLLABORATIVE_SHEET_E2E__!; return d.getCellValue(d.getSheetIds()[0]!, 1, 3) })).toBe('30.00')
+    const downloadPromise = detail.waitForEvent('download')
+    await clickDetailExport(detail, 'spreadsheet')
+    const download = await downloadPromise
+    expect(download.suggestedFilename()).toMatch(/\.xlsx$/u)
+    const exported = await importXlsxWorkbook(await readFile((await download.path())!), { fileName: 'exported.xlsx' })
+    expect(exported.workbook.dateSystem).toBe('date1904')
+    const sheet = exported.workbook.sheets[exported.workbook.sheetOrder[0]!]!
+    expect(sheet.cellData?.[1]?.[0]?.v).toBe('00123')
+    expect(sheet.cellData?.[1]?.[1]?.v).toBe(10)
+    expect(sheet.cellData?.[1]?.[3]?.f).toBe('=$B$2*$C$2')
+    const database = createMySqlDatabase(readDatabaseConfig())
+    const storage = createS3ObjectStorage(readOptionalObjectStorageConfig()!)
+    try {
+      const files = await database.queryRows<{ object_key: string; original_name: string; content_type: string }>('select object_key, original_name, content_type from uploaded_files where document_id = ? and purpose = ?', [result.document.id, 'import'])
+      expect(files).toHaveLength(1)
+      expect(files[0]!.content_type).toBe('application/vnd.ms-excel')
+      expect(files[0]!.original_name).toBe(`旧版协同-${suffix}.XLS`)
+      expect(Buffer.from((await storage.getObject(files[0]!.object_key)).body).equals(Buffer.from(bytes))).toBe(true)
+    } finally { await storage.close(); await database.close() }
+    expect(errors).toEqual([])
+  } finally {
+    await owner.close(); await peer.close()
+    await cleanup(ids)
+  }
+})
 
 async function register(context: BrowserContext, userId: string): Promise<void> {
   const response = await context.request.post('/api/v1/auth/register', { data: {

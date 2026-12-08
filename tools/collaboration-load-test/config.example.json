@@ -1,0 +1,21 @@
+{
+  "documentUrl": "http://15.65.1.109:8080/collaborative-sheet/55cff738-89ff-4861-a66e-672494690bea",
+  "sheetName": "工作表1",
+  "range": "A2:Z501",
+  "usersFile": "users.txt",
+  "stages": [10, 20, 50, 100],
+  "durationSeconds": 300,
+  "warmupSeconds": 10,
+  "intervalMs": 2000,
+  "ackTimeoutMs": 10000,
+  "connectTimeoutMs": 30000,
+  "requestTimeoutMs": 15000,
+  "setupConcurrency": 3,
+  "connectionSpacingMs": 100,
+  "healthUrls": [],
+  "healthIntervalMs": 2000,
+  "maxBufferedBytes": 1048576,
+  "maxPlannedOperations": 200000,
+  "randomSeed": 20261208,
+  "resultsDirectory": "results"
+}

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { hasXlsContainerSignature, XLS_MIME_TYPE } from '@weaveoffice/shared'
 
 import type { ObjectStorage } from '@weaveoffice/object-storage'
 
@@ -18,6 +19,7 @@ export const FILE_UPLOAD_CONTENT_TYPES = [
   'text/plain',
   'text/csv',
   'application/zip',
+  XLS_MIME_TYPE,
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 ] as const
@@ -93,6 +95,7 @@ interface CreateFileServiceOptions {
 const CONTENT_TYPE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
   'application/vnd.weaveoffice.yjs-update': ['yjs'],
   'application/pdf': ['pdf'],
+  [XLS_MIME_TYPE]: ['xls'],
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['xlsx'],
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['docx'],
   'application/zip': ['zip'],
@@ -133,6 +136,7 @@ function startsWith(body: Uint8Array, signature: readonly number[]): boolean {
 }
 
 function hasValidSignature(contentType: string, body: Uint8Array): boolean {
+  if (contentType === XLS_MIME_TYPE) return hasXlsContainerSignature(body)
   if (contentType === 'image/png') {
     return startsWith(body, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   }
@@ -193,11 +197,12 @@ function validateUpload(input: UploadFileInput): {
   }
   if (
     input.purpose === 'import' &&
+    contentType !== XLS_MIME_TYPE &&
     !contentType.startsWith('application/vnd.openxmlformats-officedocument.')
   ) {
     throw new FileServiceError(
       'FILE_CONTENT_TYPE_UNSUPPORTED',
-      '原始导入文件只能使用 XLSX 或 DOCX 格式。',
+      '原始导入文件只能使用 XLS、XLSX 或 DOCX 格式。',
     )
   }
   if (

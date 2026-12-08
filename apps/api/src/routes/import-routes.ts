@@ -26,7 +26,7 @@ import {
   type SpreadsheetImporter,
   type SpreadsheetImportedImageFile,
 } from '@weaveoffice/spreadsheet-import'
-import { DocumentListsMetadataError } from '@weaveoffice/shared'
+import { DocumentListsMetadataError, XLS_MIME_TYPE } from '@weaveoffice/shared'
 import { OfficeConversionError } from '@weaveoffice/shared'
 import type { OfficeConversionClient, ConvertedImport, ConversionImage } from '@weaveoffice/office-conversion'
 
@@ -304,90 +304,95 @@ export function registerImportRoutes(
   } = options
 
   if (spreadsheetImporter || conversion) {
-    server.addContentTypeParser(
-      XLSX_MIME_TYPE,
-      { parseAs: 'buffer', bodyLimit: options.maximumInputBytes ?? MAX_XLSX_FILE_SIZE_BYTES },
-      (_request, body, done) => done(null, body),
-    )
+    for (const kind of ['xlsx', 'xls'] as const) {
+      if (kind === 'xls' && !conversion && !spreadsheetImporter?.importXls) continue
+      const contentType = kind === 'xls' ? XLS_MIME_TYPE : XLSX_MIME_TYPE
+      server.addContentTypeParser(
+        contentType,
+        { parseAs: 'buffer', bodyLimit: options.maximumInputBytes ?? MAX_XLSX_FILE_SIZE_BYTES },
+        (_request, body, done) => done(null, body),
+      )
 
-    server.post<{ Body: Buffer; Querystring: ImportXlsxQuery }>(
-      '/api/v1/imports/xlsx',
-      {
-        admission: options.admission,
-        schema: {
-          querystring: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['fileName'],
-            properties: {
-              fileName: {
-                type: 'string',
-                minLength: 6,
-                maxLength: 255,
-                pattern: '\\.[xX][lL][sS][xX]$',
+      server.post<{ Body: Buffer; Querystring: ImportXlsxQuery }>(
+        `/api/v1/imports/${kind}`,
+        {
+          admission: options.admission,
+          schema: {
+            querystring: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['fileName'],
+              properties: {
+                fileName: {
+                  type: 'string',
+                  minLength: kind === 'xls' ? 5 : 6,
+                  maxLength: 255,
+                  pattern: kind === 'xls' ? '\\.[xX][lL][sS]$' : '\\.[xX][lL][sS][xX]$',
+                },
               },
             },
-          },
-          response: {
-            201: spreadsheetImportResponseSchema,
-            400: errorResponseSchema,
-            401: errorResponseSchema,
-            413: errorResponseSchema,
-            503: errorResponseSchema,
+            response: {
+              201: spreadsheetImportResponseSchema,
+              400: errorResponseSchema,
+              401: errorResponseSchema,
+              413: errorResponseSchema,
+              503: errorResponseSchema,
+            },
           },
         },
-      },
-      async (request, reply) => {
-        const user = await authenticateRequest(request, authentication)
-        if (!user) {
-          return sendAuthenticationRequired(reply)
-        }
+        async (request, reply) => {
+          const user = await authenticateRequest(request, authentication)
+          if (!user) {
+            return sendAuthenticationRequired(reply)
+          }
 
-        try {
-          const imported: ConvertedImport = conversion
-            ? await conversion.importOffice('xlsx', request.body, request.query.fileName, request.signal)
-            : await (async () => {
-              const result = await spreadsheetImporter!.importXlsx(request.body, { fileName: request.query.fileName })
-              return { title: result.workbook.name, initialUpdate: encodeInitialWorkbookUpdate(result.workbook, result.features), imageFiles: result.imageFiles, stats: { ...result.stats }, warnings: result.warnings }
-            })()
-          if (imported.imageFiles.length > 0 && !files) {
-            throw new FileServiceError(
-              'FILE_CONTENT_UNAVAILABLE',
-              '该 XLSX 包含图片，但对象存储尚未配置。',
+          try {
+            const imported: ConvertedImport = conversion
+              ? await conversion.importOffice(kind, request.body, request.query.fileName, request.signal)
+              : await (async () => {
+                const importer = kind === 'xls' ? spreadsheetImporter!.importXls! : spreadsheetImporter!.importXlsx
+                const result = await importer(request.body, { fileName: request.query.fileName })
+                return { title: result.workbook.name, initialUpdate: encodeInitialWorkbookUpdate(result.workbook, result.features), imageFiles: result.imageFiles, stats: { ...result.stats }, warnings: result.warnings }
+              })()
+            if (imported.imageFiles.length > 0 && !files) {
+              throw new FileServiceError(
+                'FILE_CONTENT_UNAVAILABLE',
+                `该 ${kind.toUpperCase()} 包含图片，但对象存储尚未配置。`,
+              )
+            }
+            const document = await documents.create(
+              user.userId,
+              { title: imported.title, type: 'spreadsheet' },
+              imported.initialUpdate,
             )
-          }
-          const document = await documents.create(
-            user.userId,
-            { title: imported.title, type: 'spreadsheet' },
-            imported.initialUpdate,
-          )
-          if (files) {
-            await storeOfficeImport(server, files, documents, {
-              body: request.body,
-              contentType: XLSX_MIME_TYPE,
-              documentId: document.id,
-              fileName: request.query.fileName,
-              imageFiles: imported.imageFiles,
-              ownerId: user.userId,
-            })
-          }
+            if (files) {
+              await storeOfficeImport(server, files, documents, {
+                body: request.body,
+                contentType,
+                documentId: document.id,
+                fileName: request.query.fileName,
+                imageFiles: imported.imageFiles,
+                ownerId: user.userId,
+              })
+            }
 
-          return reply.code(201).send({
-            document,
-            import: { ...imported.stats, warnings: imported.warnings },
-          })
-        } catch (error) {
-          if (error instanceof OfficeConversionError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } })
-          if (error instanceof SpreadsheetImportError) {
-            return sendImportError(reply, error)
+            return reply.code(201).send({
+              document,
+              import: { ...imported.stats, warnings: imported.warnings },
+            })
+          } catch (error) {
+            if (error instanceof OfficeConversionError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } })
+            if (error instanceof SpreadsheetImportError) {
+              return sendImportError(reply, error)
+            }
+            if (error instanceof FileServiceError) {
+              return sendImportStorageError(reply, error)
+            }
+            throw error
           }
-          if (error instanceof FileServiceError) {
-            return sendImportStorageError(reply, error)
-          }
-          throw error
-        }
-      },
-    )
+        },
+      )
+    }
   }
 
   if (documentImporter || conversion) {

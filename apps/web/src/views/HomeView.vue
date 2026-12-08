@@ -64,7 +64,7 @@ import DocumentVersionPreviewDialog from '../features/document-versions/Document
 import {
   createDocument,
   importDocxDocument,
-  importXlsxDocument,
+  importSpreadsheetDocument,
   listDocuments,
   permanentlyDeleteDocument,
   renameDocument,
@@ -408,10 +408,10 @@ async function handleImportFile(event: Event): Promise<void> {
     return
   }
 
-  if (!file.name.toLowerCase().endsWith('.xlsx')) {
+  if (!/\.xlsx?$/iu.test(file.name)) {
     showHomeError({
       title: '文件格式不支持',
-      message: '当前仅支持导入 .xlsx 格式的 Excel 工作簿。',
+      message: '请选择 .xls 或 .xlsx 格式的 Excel 工作簿。',
     })
     return
   }
@@ -419,7 +419,7 @@ async function handleImportFile(event: Event): Promise<void> {
   if (file.size > MAX_XLSX_FILE_SIZE_BYTES) {
     showHomeError({
       title: '文件过大',
-      message: '请选择不超过 20 MB 的 .xlsx 文件。',
+      message: '请选择不超过 20 MB 的 .xls 或 .xlsx 文件。',
     })
     return
   }
@@ -429,7 +429,7 @@ async function handleImportFile(event: Event): Promise<void> {
   const pendingWindow = prepareDocumentWindow()
 
   try {
-    const result = await importXlsxDocument(file)
+    const result = await importSpreadsheetDocument(file)
     if (!viewActive) return
 
     if (result.import.warnings.length > 0) {
@@ -693,7 +693,7 @@ onMounted(() => void loadDocuments())
               ref="importInput"
               class="visually-hidden"
               type="file"
-              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               @change="handleImportFile"
             />
             <input
@@ -725,7 +725,7 @@ onMounted(() => void loadDocuments())
                 class="workspace-action__icon"
                 aria-hidden="true"
               />
-              {{ importing ? '导入中…' : '导入 XLSX' }}
+              {{ importing ? '导入中…' : '导入 Excel' }}
             </el-button>
             <el-button type="primary" @click="openCreateDialog('document')">
               <FilePlusCorner

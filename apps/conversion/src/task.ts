@@ -1,6 +1,6 @@
 import { createDocxImporter, encodeInitialDocumentUpdate } from '@weaveoffice/document-import'
 import { decodeCollaborativeDocumentUpdate, exportDocumentToDocx } from '@weaveoffice/document-export'
-import { importXlsxWorkbook, encodeInitialWorkbookUpdate } from '@weaveoffice/spreadsheet-import'
+import { importXlsWorkbook, importXlsxWorkbook, encodeInitialWorkbookUpdate } from '@weaveoffice/spreadsheet-import'
 import { decodeCollaborativeWorkbookUpdateWithFeatures, exportWorkbookToXlsxWithFeatures } from '@weaveoffice/spreadsheet-export'
 import { OfficeConversionError, parseDocumentFileSource, type OfficeConversionOperation } from '@weaveoffice/shared'
 import { checkOfficeArchiveBudget, packFrame, unpackFrame, readBoundedBody, type ConversionConfig } from '@weaveoffice/office-conversion'
@@ -13,11 +13,13 @@ export async function executeConversion(input: Uint8Array, operation: OfficeConv
   if (body.byteLength > (operation.startsWith('import-') ? config.limits.maxInputBytes : config.maxOutputBytes)) throw new OfficeConversionError('CONVERSION_RESOURCE_LIMIT', '输入超过配置的大小限制。', 413)
   if (operation.startsWith('import-')) {
     if (typeof metadata.fileName !== 'string' || metadata.fileName.length > 255) throw new OfficeConversionError('CONVERSION_PROTOCOL_INVALID', '文件名无效。', 400)
-    try { await checkOfficeArchiveBudget(body, config.limits) } catch (error) {
+    try { if (operation !== 'import-xls') await checkOfficeArchiveBudget(body, config.limits) } catch (error) {
       if (error instanceof OfficeConversionError && error.code === 'CONVERSION_ARCHIVE_INVALID') throw new OfficeConversionError(operation === 'import-xlsx' ? 'XLSX_FILE_INVALID' : 'DOCX_FILE_INVALID', '文件结构损坏、加密或使用了不支持的 ZIP 结构。', 400)
       throw error
     }
-    const imported = operation === 'import-xlsx'
+    const imported = operation === 'import-xls'
+      ? await importXlsWorkbook(body, { fileName: metadata.fileName, limits: config.limits })
+      : operation === 'import-xlsx'
       ? await importXlsxWorkbook(body, { fileName: metadata.fileName, limits: config.limits })
       : await createDocxImporter(config.limits).importDocx(body, { fileName: metadata.fileName })
     const initialUpdate = 'workbook' in imported

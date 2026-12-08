@@ -19,7 +19,7 @@ export function createConversionServer(config: ConversionConfig) {
     void (async () => {
       if (!authorized(req.headers.authorization)) throw new OfficeConversionError('CONVERSION_ACCESS_DENIED', '转换服务访问被拒绝。', 401)
       const operation = req.url?.replace('/internal/convert/', '') as OfficeConversionOperation
-      if (req.method !== 'POST' || !req.url?.startsWith('/internal/convert/') || !['import-xlsx', 'import-docx', 'export-xlsx', 'export-docx'].includes(operation)) throw new OfficeConversionError('CONVERSION_ROUTE_NOT_FOUND', '转换接口不存在。', 404)
+      if (req.method !== 'POST' || !req.url?.startsWith('/internal/convert/') || !['import-xls', 'import-xlsx', 'import-docx', 'export-xlsx', 'export-docx'].includes(operation)) throw new OfficeConversionError('CONVERSION_ROUTE_NOT_FOUND', '转换接口不存在。', 404)
       if (!accepting || active >= config.maxConcurrentTasks && queued >= config.maxQueuedTasks) throw new OfficeConversionError('CONVERSION_BUSY', '转换服务繁忙，请稍后重试。', 503)
       if (req.headers['content-type'] !== CONVERSION_CONTENT_TYPE) throw new OfficeConversionError('CONVERSION_PROTOCOL_INVALID', '转换协议不匹配。', 400)
       const started = Date.now()
