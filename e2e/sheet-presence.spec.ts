@@ -4,6 +4,8 @@ import type { FUniver } from '@univerjs/core/facade'
 import type { IMarkSelectionService } from '@univerjs/sheets-ui'
 import type { WebsocketCollaborationSession } from '../apps/web/src/features/collaborative-sheet/collaboration/websocket-collaboration-session'
 import type { StandaloneSpreadsheetSession } from '../apps/web/src/features/collaborative-sheet/services/create-standalone-spreadsheet'
+import type { UniverAwarenessAdapter } from '../apps/web/src/features/collaborative-sheet/adapters/univer-awareness-adapter'
+import type { EditingPresenceShape } from '../apps/web/src/features/collaborative-sheet/adapters/univer-editing-presence-adapter'
 
 declare global {
   interface Window {
@@ -12,13 +14,15 @@ declare global {
       marks: IMarkSelectionService
       collaboration: WebsocketCollaborationSession
       session: StandaloneSpreadsheetSession
+      editingShape(): EditingPresenceShape | undefined
+      cleanupBots?(): void
     }
   }
 }
 
-async function mount(page: Page, documentId: string, userId: string, readOnly = false, userName = userId): Promise<void> {
+async function mount(page: Page, documentId: string, userId: string, readOnly = false, userName = userId, renderPeerSelections = true): Promise<void> {
   await page.goto('/login')
-  await page.evaluate(async ({ documentId, userId, readOnly, userName }) => {
+  await page.evaluate(async ({ documentId, userId, readOnly, userName, renderPeerSelections }) => {
     const dataPath = '/src/features/collaborative-sheet/data/blank-workbook.ts'
     const connectionPath = '/src/features/collaborative-sheet/collaboration/websocket-collaboration-session.ts'
     const editorPath = '/src/features/collaborative-sheet/services/create-standalone-spreadsheet.ts'
@@ -29,6 +33,12 @@ async function mount(page: Page, documentId: string, userId: string, readOnly = 
     const uiPath = '/node_modules/.vite/deps/@univerjs_sheets-ui.js'
     const facade = await import(facadePath) as typeof import('@univerjs/core/facade')
     const ui = await import(uiPath) as typeof import('@univerjs/sheets-ui')
+    const sheetsPath = '/node_modules/.vite/deps/@univerjs_sheets.js'
+    const sheets = await import(sheetsPath) as typeof import('@univerjs/sheets')
+    const renderPath = '/node_modules/.vite/deps/@univerjs_engine-render.js'
+    const render = await import(renderPath) as typeof import('@univerjs/engine-render')
+    const overlayPath = '/src/features/collaborative-sheet/adapters/univer-awareness-adapter.ts'
+    const overlay = await import(overlayPath) as typeof import('../apps/web/src/features/collaborative-sheet/adapters/univer-awareness-adapter')
     await import('/src/features/collaborative-sheet/styles/univer.css')
     const collaboration = await connection.createWebsocketCollaborationSession({
       documentId, initialWorkbookData: data.createBlankWorkbook(documentId), user: { id: userId, name: userName },
@@ -37,12 +47,25 @@ async function mount(page: Page, documentId: string, userId: string, readOnly = 
     host.style.position = 'fixed'
     host.style.inset = '0'
     document.body.replaceChildren(host)
-    let captured: { api: FUniver; getMarks(): IMarkSelectionService } | undefined
+    let captured: { api: FUniver; getMarks(): IMarkSelectionService; editingShape(): EditingPresenceShape | undefined; createOverlay(): UniverAwarenessAdapter } | undefined
     const newAPI = facade.FUniver.newAPI
     // Capture native services only inside the test; do not expose the injector in production.
     facade.FUniver.newAPI = wrapped => {
       const api = newAPI(wrapped)
-      if ('__getInjector' in wrapped) captured = { api, getMarks: () => wrapped.__getInjector().get(ui.IMarkSelectionService) }
+      if ('__getInjector' in wrapped) captured = {
+        api,
+        getMarks: () => wrapped.__getInjector().get(ui.IMarkSelectionService),
+        editingShape: () => wrapped.__getInjector().get(render.IRenderManagerService)
+          .getRenderUnitById(collaboration.workbook.toWorkbookData().id)?.scene.getObjectsByLayer(100)
+          .find(object => object.oKey.startsWith('weaveoffice-editing-presence:')) as EditingPresenceShape | undefined,
+        createOverlay: () => overlay.createUniverAwarenessAdapter({
+          awareness: collaboration.awareness, univerAPI: api,
+          workbookId: collaboration.workbook.toWorkbookData().id, container: host,
+          selectionsService: wrapped.__getInjector().get(sheets.SheetsSelectionsService),
+          markSelectionService: wrapped.__getInjector().get(ui.IMarkSelectionService),
+          hoverManager: wrapped.__getInjector().get(ui.HoverManagerService),
+        }),
+      }
       return api
     }
     let session: StandaloneSpreadsheetSession
@@ -55,9 +78,12 @@ async function mount(page: Page, documentId: string, userId: string, readOnly = 
     } finally { facade.FUniver.newAPI = newAPI }
     if (!captured) throw new Error('Native spreadsheet services were not captured.')
     const native = captured
-    window.__SHEET_PRESENCE_TEST__ = { api: native.api, get marks() { return native.getMarks() }, collaboration, session }
-    window.addEventListener('pagehide', () => { session.dispose(); collaboration.destroy() }, { once: true })
-  }, { documentId, userId, readOnly, userName })
+    // Historical selection/fade tests explicitly opt into the OLD adapter.
+    // Production now displays editingCell only through its lightweight shape.
+    const peerOverlay = renderPeerSelections ? native.createOverlay() : undefined
+    window.__SHEET_PRESENCE_TEST__ = { api: native.api, get marks() { return native.getMarks() }, collaboration, session, editingShape: native.editingShape }
+    window.addEventListener('pagehide', () => { peerOverlay?.dispose(); session.dispose(); collaboration.destroy() }, { once: true })
+  }, { documentId, userId, readOnly, userName, renderPeerSelections })
   await expect(page.locator('canvas[id^="univer-sheet-main-canvas"]')).toBeVisible()
 }
 
@@ -120,14 +146,15 @@ async function selectRange(page: Page, range: string): Promise<void> {
   }, range)
 }
 
-async function clickCell(page: Page, range: string): Promise<void> {
+async function clickCell(page: Page, range: string, double = false): Promise<void> {
   const point = await page.evaluate(range => {
     const rect = window.__SHEET_PRESENCE_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!.getRange(range).getCellRect()
     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
   }, range)
   const canvas = await page.locator('canvas[id^="univer-sheet-main-canvas"]').boundingBox()
   if (!canvas) throw new Error('Spreadsheet canvas is not visible.')
-  await page.mouse.click(canvas.x + point.x, canvas.y + point.y)
+  if (double) await page.mouse.dblclick(canvas.x + point.x, canvas.y + point.y)
+  else await page.mouse.click(canvas.x + point.x, canvas.y + point.y)
 }
 
 async function hoverCell(page: Page, range: string): Promise<void> {
@@ -149,6 +176,210 @@ async function hoverCell(page: Page, range: string): Promise<void> {
   if (!canvas) throw new Error('Spreadsheet canvas is not visible.')
   await page.mouse.move(canvas.x + point.x, canvas.y + point.y)
 }
+
+for (const readOnly of [false, true]) {
+test(`ordinary selections remain invisible and cell synchronization works (viewer=${readOnly})`, async ({ browser }) => {
+  const a = await browser.newPage(), b = await browser.newPage()
+  const room = `sheet-overlays-disabled-${randomUUID()}`
+  const errors: string[] = []
+  for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+  try {
+    await mount(a, room, 'Alice', false, 'Alice', false)
+    await mount(b, room, 'Bob', readOnly, 'Bob', false)
+    for (const page of [a, b]) {
+      await expect.poll(() => page.evaluate(() => window.__SHEET_PRESENCE_TEST__!.collaboration.awareness.getSnapshot().users.length)).toBe(2)
+    }
+    await selectRange(a, 'B3')
+    // Simulate an existing client/load generator that still publishes selections.
+    // Receiving these messages must not create borders, name labels or handlers.
+    await a.evaluate(() => {
+      const state = window.__SHEET_PRESENCE_TEST__!
+      for (let index = 0; index < 50; index++) state.collaboration.awareness.updateLocation('sheet-1', [{
+        startRow: index + 1, endRow: index + 1, startColumn: 2, endColumn: 2,
+      }])
+      state.session.testDriver.setCellValue('sheet-1', 1, 0, 'from Alice')
+    })
+    await expect.poll(() => peerSelections(b)).toContainEqual({ selectedSheetId: 'sheet-1',
+      selections: [{ startRow: 50, endRow: 50, startColumn: 2, endColumn: 2 }] })
+    await expect.poll(() => b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getCellValue('sheet-1', 1, 0))).toBe('from Alice')
+    if (!readOnly) {
+      await b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.setCellValue('sheet-1', 1, 1, 42))
+      await expect.poll(() => a.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getCellValue('sheet-1', 1, 1))).toBe(42)
+    }
+    expect(await nativeHighlights(a)).toEqual([])
+    expect(await nativeHighlights(b)).toEqual([])
+    expect(errors).toEqual([])
+  } finally { await a.close(); await b.close() }
+})
+}
+
+const editingPeers = (page: Page) => page.evaluate(() => window.__SHEET_PRESENCE_TEST__!.editingShape()?.getEditingPeers()
+  .map(peer => ({ name: peer.name, range: peer.range, sheetId: peer.sheetId })) ?? [])
+
+for (const readOnly of [false, true]) {
+test(`lightweight editing overlay: start, persistent name, commit, cancel and disconnect (viewer=${readOnly})`, async ({ browser }) => {
+  const a = await browser.newPage(), b = await browser.newPage()
+  const errors: string[] = []
+  for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+  try {
+    const room = `editing-overlay-${randomUUID()}`
+    await mount(a, room, 'Alice', false, 'Alice', false)
+    await mount(b, room, 'Bob', readOnly, 'Bob', false)
+    await clickCell(a, 'B3')
+    expect(await editingPeers(b)).toEqual([])
+    await clickCell(a, 'B3', true)
+    await a.keyboard.type('new value')
+    await expect.poll(() => editingPeers(b)).toEqual([expect.objectContaining({ name: 'Alice', range: {
+      startRow: 2, endRow: 2, startColumn: 1, endColumn: 1,
+    } })])
+    await b.waitForTimeout(1100)
+    expect(await editingPeers(b)).toHaveLength(1)
+    expect(await labelInkBelowCell(b, 'B3')).toBeGreaterThan(20)
+    await a.keyboard.press('Enter')
+    await expect.poll(() => editingPeers(b)).toEqual([])
+    await expect.poll(() => b.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getCellValue('sheet-1', 2, 1))).toBe('new value')
+    await clickCell(a, 'C4')
+    await a.keyboard.press('F2')
+    await expect.poll(() => editingPeers(b)).toHaveLength(1)
+    await a.keyboard.press('Escape')
+    await expect.poll(() => editingPeers(b)).toEqual([])
+    // Direct typing is a real edit too, not only double-click.
+    await clickCell(a, 'D5')
+    await a.keyboard.type('draft')
+    await expect.poll(() => editingPeers(b)).toHaveLength(1)
+    await a.close()
+    await expect.poll(() => editingPeers(b)).toEqual([])
+    expect(await nativeHighlights(b)).toEqual([])
+    expect(errors).toEqual([])
+  } finally { await a.close(); await b.close() }
+})
+}
+
+test('100 real Awareness peers reuse one passive shape without native mark refreshes', async ({ page }) => {
+  test.setTimeout(90000)
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  const room = `editing-overlay-100-${randomUUID()}`
+  await mount(page, room, 'Observer', false, 'Observer', false)
+  const result = await page.evaluate(async room => {
+    const yPath = '/node_modules/.vite/deps/yjs.js'
+    const wsPath = '/node_modules/.vite/deps/y-websocket.js'
+    const Y = await import(yPath) as typeof import('yjs')
+    const { WebsocketProvider } = await import(wsPath) as typeof import('y-websocket')
+    const state = window.__SHEET_PRESENCE_TEST__!
+    const shape = state.editingShape()!
+    let refreshes = 0
+    const refresh = state.marks.refreshShapes.bind(state.marks)
+    state.marks.refreshShapes = () => { refreshes++; return refresh() }
+    const bots = Array.from({ length: 100 }, (_, i) => {
+      const doc = new Y.Doc()
+      const provider = new WebsocketProvider(`ws://${location.host}/collaboration`, `sheet:${room}`, doc, { disableBc: true })
+      provider.awareness.setLocalState({ user: { id: `bot-${i}`, name: `Editor ${i}`, color: '#DC2626' }, selectedSheetId: null, selections: [] })
+      return { doc, provider }
+    })
+    const wait = async (predicate: () => boolean) => {
+      const deadline = performance.now() + 20000
+      while (!predicate()) { if (performance.now() > deadline) throw new Error('Peer state timeout'); await new Promise(resolve => setTimeout(resolve, 20)) }
+    }
+    try {
+      await wait(() => bots.every(bot => bot.provider.synced))
+      const before = performance.now()
+      for (let pass = 0; pass < 3; pass++) {
+        bots.forEach(({ provider }, i) => provider.awareness.setLocalStateField('editingCell', {
+          claimId: `claim-${pass}-${i}`, sheetId: 'sheet-1', range: { startRow: 1 + i, endRow: 1 + i, startColumn: pass, endColumn: pass },
+        }))
+        await wait(() => shape.getEditingPeers().length === 100 && shape.getEditingPeers().every(peer => peer.range.startColumn === pass))
+      }
+      const elapsedMs = performance.now() - before
+      const count = shape.getScene()?.getObjectsByLayer(100).length
+      const stable = state.editingShape() === shape
+      const passive = !shape.evented
+      const boxes = [...shape.getEditingPeers()]
+      const drawStart = performance.now()
+      for (let i = 0; i < 3; i++) {
+        shape.setBoxes(boxes.map(box => ({ ...box, right: box.right + i + 1 })))
+        await new Promise(requestAnimationFrame)
+      }
+      const threeFramesMs = performance.now() - drawStart
+      state.cleanupBots = () => {
+        state.marks.refreshShapes = refresh
+        bots.forEach(({ doc, provider }) => { provider.destroy(); provider.awareness.destroy(); doc.destroy() })
+      }
+      return { refreshes, elapsedMs, threeFramesMs, count, stable, passive }
+    } catch (error) {
+      state.marks.refreshShapes = refresh
+      bots.forEach(({ doc, provider }) => { provider.destroy(); provider.awareness.destroy(); doc.destroy() })
+      throw error
+    }
+  }, room)
+  console.log('100-peer editing overlay isolated measurement', result)
+  expect(result).toMatchObject({ refreshes: 0, count: 1, stable: true, passive: true })
+  // Isolate the renderer from 100 co-located generators and their N² inbound
+  // messages. This coarse ceiling is not a system capacity/SLA assertion.
+  expect(result.threeFramesMs).toBeLessThan(1000)
+  await clickCell(page, 'E1', true)
+  await page.keyboard.type('still responsive')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => page.evaluate(() => window.__SHEET_PRESENCE_TEST__!.session.testDriver.getCellValue('sheet-1', 0, 4))).toBe('still responsive')
+  await page.evaluate(() => window.__SHEET_PRESENCE_TEST__!.cleanupBots?.())
+  await expect.poll(() => editingPeers(page)).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('editing overlay follows native zoom, scroll, freeze and resize; hides hidden cells and disposes', async ({ browser }, testInfo) => {
+  const a = await browser.newPage(), b = await browser.newPage()
+  const errors: string[] = []
+  for (const page of [a, b]) page.on('pageerror', error => errors.push(error.message))
+  try {
+    const room = `editing-geometry-${randomUUID()}`
+    await mount(a, room, 'Alice', false, '张三 <>&', false)
+    await mount(b, room, 'Bob', false, 'Bob', false)
+    await b.evaluate(() => {
+      const sheet = window.__SHEET_PRESENCE_TEST__!.api.getActiveWorkbook()!.getActiveSheet()!
+      sheet.hideRows(25)
+      sheet.hideColumns(20)
+      sheet.setColumnWidth(7, 120)
+      sheet.setRowHeight(11, 40)
+      sheet.setFreeze({ startRow: 2, startColumn: 1, xSplit: 1, ySplit: 2 })
+      sheet.zoom(1.25)
+      sheet.scrollToCell(6, 3, 0)
+    })
+    await a.evaluate(() => window.__SHEET_PRESENCE_TEST__!.collaboration.awareness.updateEditingCell({
+      claimId: 'geometry-claim', sheetId: 'sheet-1', range: { startRow: 11, endRow: 11, startColumn: 7, endColumn: 7 },
+    }))
+    await expect.poll(() => editingPeers(b)).toEqual([expect.objectContaining({ name: '张三 <>&' })])
+    const ink = () => b.evaluate(() => {
+      const state = window.__SHEET_PRESENCE_TEST__!
+      const color = state.editingShape()!.getEditingPeers()[0]!.color
+      const rgb = [1, 3, 5].map(offset => Number.parseInt(color.slice(offset, offset + 2), 16))
+      const canvas = document.querySelector<HTMLCanvasElement>('canvas[id^="univer-sheet-main-canvas"]')!
+      const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data
+      let matches = 0
+      for (let i = 0; i < pixels.length; i += 4) if (rgb.every((c, j) => Math.abs(pixels[i + j]! - c) < 3) && pixels[i + 3]! > 200) matches++
+      return matches
+    })
+    await expect.poll(ink).toBeGreaterThan(50)
+    await b.setViewportSize({ width: 900, height: 700 })
+    await expect.poll(ink).toBeGreaterThan(50)
+    await testInfo.attach('editing-zoom-freeze', { body: await b.screenshot(), contentType: 'image/png' })
+    for (const [row, col] of [[25, 1], [1, 20]]) {
+      await a.evaluate(({ row, col }) => window.__SHEET_PRESENCE_TEST__!.collaboration.awareness.updateEditingCell({
+        claimId: 'hidden-claim', sheetId: 'sheet-1', range: { startRow: row!, endRow: row!, startColumn: col!, endColumn: col! },
+      }), { row, col })
+      await expect.poll(() => editingPeers(b)).toEqual([])
+    }
+    expect(await b.evaluate(() => {
+      const state = window.__SHEET_PRESENCE_TEST__!
+      const shape = state.editingShape()!
+      let disposed = 0
+      const dispose = shape.dispose.bind(shape)
+      shape.dispose = () => { disposed++; dispose() }
+      state.session.dispose()
+      return disposed
+    })).toBe(1)
+    expect(errors).toEqual([])
+  } finally { await a.close(); await b.close() }
+})
 
 for (const readOnly of [false, true]) {
 test(`spreadsheet mouse, keyboard and Facade selections render for peers (viewer=${readOnly})`, async ({ browser }, testInfo) => {

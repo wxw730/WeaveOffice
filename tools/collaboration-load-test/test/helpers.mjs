@@ -9,6 +9,7 @@ import * as Y from 'yjs'
 import * as encoding from 'lib0/encoding'
 import * as decoding from 'lib0/decoding'
 import * as sync from 'y-protocols/sync'
+import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
 import { normalizeConfig } from '../lib/config.mjs'
 
 export function fixtureDocument(rows = 510, columns = 26) {
@@ -33,12 +34,31 @@ export function fixtureDocument(rows = 510, columns = 26) {
 export async function fixtureServer({ users = 4, dropUpdates = false, checkpointOk = true, denyIndex = -1, pauseAfterUpdate = false } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'weaveoffice-load-unit-'))
   const fixture = fixtureDocument(), key = randomUUID(), sessions = new Map()
-  const metrics = { cellUpdates: 0, checkpointRequests: 0, httpCalls: [], websocketHeadersValidated: 0, outgoingDropped: 0 }
+  const awareness = new Awareness(fixture.document)
+  awareness.setLocalState(null)
+  const metrics = { cellUpdates: 0, checkpointRequests: 0, httpCalls: [], websocketHeadersValidated: 0, outgoingDropped: 0,
+    editStarts: 0, editReleases: 0, updatesWithoutClaim: 0 }
   const sockets = new WebSocketServer({ noServer: true })
   const send = (socket, bytes) => { if (socket.readyState === WebSocket.OPEN) socket.send(bytes) }
   const status = (socket, value) => { const out = encoding.createEncoder(); encoding.writeVarUint(out, 4); encoding.writeVarString(out, value); send(socket, encoding.toUint8Array(out)) }
   const json = (response, code, value, headers = {}) => { response.writeHead(code, { 'content-type': 'application/json', ...headers }); response.end(value ? JSON.stringify(value) : undefined) }
   const userIds = Array.from({ length: users }, (_, i) => `load_test_${i}`)
+  awareness.on('update', ({ added, updated, removed }, socket) => {
+    const ids = [...added, ...updated, ...removed]
+    for (const id of added) socket?.awarenessIds?.add(id)
+    const encoder = encoding.createEncoder()
+    encoding.writeVarUint(encoder, 1)
+    encoding.writeVarUint8Array(encoder, encodeAwarenessUpdate(awareness, ids))
+    for (const client of sockets.clients) send(client, encoding.toUint8Array(encoder))
+  })
+  const activeClaims = new Set()
+  awareness.on('change', ({ added, updated, removed }) => {
+    for (const id of [...added, ...updated, ...removed]) {
+      const editing = !!awareness.getStates().get(id)?.editingCell
+      if (editing && !activeClaims.has(id)) { activeClaims.add(id); metrics.editStarts++ }
+      if (!editing && activeClaims.delete(id)) metrics.editReleases++
+    }
+  })
   const server = http.createServer(async (request, response) => {
     metrics.httpCalls.push({ method: request.method, path: request.url })
     const cookie = request.headers.cookie
@@ -70,8 +90,9 @@ export async function fixtureServer({ users = 4, dropUpdates = false, checkpoint
     metrics.websocketHeadersValidated++
     sockets.handleUpgrade(request, socket, head, ws => sockets.emit('connection', ws))
   })
-  fixture.document.on('update', update => {
+  fixture.document.on('update', (update, socket) => {
     metrics.cellUpdates++
+    if (![...(socket?.awarenessIds ?? [])].some(id => activeClaims.has(id))) metrics.updatesWithoutClaim++
     if (dropUpdates) { metrics.outgoingDropped++; return }
     const encoder = encoding.createEncoder()
     encoding.writeVarUint(encoder, 0)
@@ -80,8 +101,13 @@ export async function fixtureServer({ users = 4, dropUpdates = false, checkpoint
     if (pauseAfterUpdate) for (const socket of sockets.clients) status(socket, 'paused')
   })
   sockets.on('connection', socket => {
+    socket.awarenessIds = new Set()
+    socket.on('close', () => removeAwarenessStates(awareness, [...socket.awarenessIds], socket))
     status(socket, 'healthy')
     const hello = encoding.createEncoder(); encoding.writeVarUint(hello, 0); sync.writeSyncStep1(hello, fixture.document); send(socket, encoding.toUint8Array(hello))
+    const presence = encoding.createEncoder(); encoding.writeVarUint(presence, 1)
+    encoding.writeVarUint8Array(presence, encodeAwarenessUpdate(awareness, [...awareness.getStates().keys()]))
+    send(socket, encoding.toUint8Array(presence))
     socket.on('message', message => {
       const decoder = decoding.createDecoder(new Uint8Array(message))
       const type = decoding.readVarUint(decoder)
@@ -89,6 +115,8 @@ export async function fixtureServer({ users = 4, dropUpdates = false, checkpoint
         const encoder = encoding.createEncoder(); encoding.writeVarUint(encoder, 0)
         sync.readSyncMessage(decoder, encoder, fixture.document, socket)
         if (encoding.length(encoder) > 1) send(socket, encoding.toUint8Array(encoder))
+      } else if (type === 1) {
+        applyAwarenessUpdate(awareness, decoding.readVarUint8Array(decoder), socket)
       } else if (type === 5) {
         metrics.checkpointRequests++
         const id = decoding.readVarString(decoder), encoder = encoding.createEncoder()
@@ -106,12 +134,13 @@ export async function fixtureServer({ users = 4, dropUpdates = false, checkpoint
   const config = normalizeConfig({ documentUrl: `${origin}/collaborative-sheet/${key}`, sheetName: '工作表1', range: 'A2:Z501',
     stages: [users], durationSeconds: 1, warmupSeconds: 0, intervalMs: 100, ackTimeoutMs: 150, connectTimeoutMs: 1000,
     setupConcurrency: 10, connectionSpacingMs: 0, healthUrls: [`${origin}/health`], healthIntervalMs: 1000 }, directory)
-  return { config, key, sessions, metrics, ...fixture,
+  return { config, key, sessions, metrics, awareness, ...fixture,
     async close() {
       for (const client of sockets.clients) client.terminate()
       await new Promise(resolve => sockets.close(resolve))
       server.closeAllConnections()
       await new Promise(resolve => server.close(resolve))
+      awareness.destroy()
       fixture.document.destroy()
       await rm(directory, { recursive: true, force: true })
     } }

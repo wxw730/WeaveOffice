@@ -26,7 +26,7 @@ function subtract(after, before) {
 
 async function phase({ config, actors, observerPlan, durationSeconds, expected, nonce, fail, getFault, signal }) {
   const operations = [], pending = new Map()
-  const counts = { planned: 0, sent: 0, observed: 0, observedDuringWindow: 0, timedOut: 0, skippedPending: 0, skippedScheduler: 0, skippedBackpressure: 0, unattempted: 0 }
+  const counts = { planned: 0, sent: 0, observed: 0, observedDuringWindow: 0, timedOut: 0, skippedPending: 0, skippedScheduler: 0, skippedBackpressure: 0, skippedOccupied: 0, unattempted: 0 }
   const started = performance.now() + 30, end = started + durationSeconds * 1000
   const stopMonitor = startGeneratorMonitor()
   let generator
@@ -77,21 +77,31 @@ async function phase({ config, actors, observerPlan, durationSeconds, expected, 
         const value = nonce * 1000000000 + index * 1000000 + ++actor.sequence
         const operation = { clientIndex: index + 1, sequence: actor.sequence, row: config.target.startRow + index,
           column: config.target.startColumn + columnOffset, status: 'pending', schedulerLagMs: now - scheduled, propagationMs: null }
-        const item = { actor, operation, value, sentAt: performance.now(), timer: null }
-        actor.pending = true
-        pending.set(key, item)
-        item.timer = setTimeout(() => pendingFinish(key, 'timeout'), config.ackTimeoutMs)
-        operations.push(operation)
-        expected.set(key, value)
+        const claimId = actor.client.beginEdit(actor.plan.sheetId, operation.row, operation.column)
+        if (!claimId) { counts.skippedOccupied++; continue }
         try {
-          actor.client.presence(actor.plan.sheetId, operation.row, operation.column)
+          // Simulate a real edit lifetime, not a selection jump. No draft data
+          // is written during the hold. Poll cancellation without per-user
+          // AbortSignal listeners, and never commit after a failed/paused run.
+          const commitAt = performance.now() + config.editHoldMs
+          while (performance.now() < commitAt && !getFault() && !signal?.aborted) {
+            await sleep(Math.min(25, commitAt - performance.now()))
+          }
+          if (getFault() || signal?.aborted || !actor.client.connected) break
+          if (actor.client.occupied(actor.plan.sheetId, operation.row, operation.column)) { counts.skippedOccupied++; continue }
+          const item = { actor, operation, value, sentAt: performance.now(), timer: null }
+          actor.pending = true
+          pending.set(key, item)
+          item.timer = setTimeout(() => pendingFinish(key, 'timeout'), config.ackTimeoutMs)
+          operations.push(operation)
+          expected.set(key, value)
           writeNumber(actor.client.document, actor.plan.cells, key, value)
           counts.sent++
         } catch (error) {
           pendingFinish(key, 'write-error')
           fail(error)
           break
-        }
+        } finally { actor.client.endEdit(claimId) }
       }
     }))
     while (performance.now() < end && !getFault() && !signal?.aborted) await sleep(Math.min(50, end - performance.now()))
@@ -102,7 +112,7 @@ async function phase({ config, actors, observerPlan, durationSeconds, expected, 
     observerPlan.cells.unobserve(handler)
     generator ||= stopMonitor()
   }
-  counts.unattempted = Math.max(0, counts.planned - counts.sent - counts.skippedPending - counts.skippedScheduler - counts.skippedBackpressure)
+  counts.unattempted = Math.max(0, counts.planned - counts.sent - counts.skippedPending - counts.skippedScheduler - counts.skippedBackpressure - counts.skippedOccupied)
   return {
     startedAt: startedWall, configuredDurationSeconds: durationSeconds,
     elapsedIncludingDrainSeconds: Math.max(0, (performance.now() - started) / 1000), counts,
@@ -146,6 +156,8 @@ async function runStage(config, identities, count, directory, { signal, log }) {
     const common = { config, actors, observerPlan, expected, nonce, fail, getFault: () => fault, signal }
     log(`${count} 人已连接（另有 1 个只读观察连接），预热 ${config.warmupSeconds} 秒。`)
     const warmup = await phase({ ...common, durationSeconds: config.warmupSeconds })
+    stage.editingPresence = { enabled: true, editHoldMs: config.editHoldMs,
+      meaning: 'Awareness 开始编辑→停留→提交数据→释放；传播延迟从数据提交起算，不含模拟输入停留。不是完整浏览器渲染压测。' }
     stage.warmup = { sent: warmup.counts.sent, observed: warmup.counts.observed }
     if (fault || warmup.counts.sent !== warmup.counts.observed) throw fault || new Error('预热修改未全部送达，拒绝开始正式采样。')
     sampler = startHealthSampler(config, path.join(directory, 'health.jsonl'), log)

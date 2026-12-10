@@ -17,7 +17,9 @@ test('strict configuration: target confirmation, bounded load, no URL credential
   for (const range of ['A0:B2', 'B2:A1', 'A1:XFD1000000', 'A1']) assert.throws(() => parseRange(range))
   for (const extra of [ { documentUrl: `${valid.documentUrl}?token=secret` }, { documentUrl: 'http://a:b@localhost/collaborative-sheet/test' },
     { websocketUrl: 'ws://another-host/collaboration' }, { stages: [10, 5] }, { stages: [501] }, { durationSeconds: 3600, intervalMs: 100 },
-    { setupConcurrency: 99 }, { typo: true }, { range: 'A1:A2' } ]) assert.throws(() => normalizeConfig({ ...valid, ...extra }, '/tmp'))
+    { setupConcurrency: 99 }, { typo: true }, { range: 'A1:A2' }, { editHoldMs: 2000 }, { editHoldMs: -1 } ]) assert.throws(() => normalizeConfig({ ...valid, ...extra }, '/tmp'))
+  assert.equal(normalizeConfig(valid, '/tmp').editHoldMs, 800)
+  assert.equal(normalizeConfig({ ...valid, intervalMs: 100, durationSeconds: 1 }, '/tmp').editHoldMs, 50)
 })
 
 test('v13 fractional order, sparse numeric edits preserve styles, no structure creation', () => {
@@ -60,6 +62,7 @@ test('check-only authenticates, passes WS Cookie and room routing but never edit
     assert.equal(report.preflight.authorizedUsers, 4)
     assert.equal(report.preflight.probeWrites, 0)
     assert.equal(server.metrics.cellUpdates, 0)
+    assert.equal(server.metrics.editStarts, 0)
     assert.equal(server.metrics.websocketHeadersValidated, 1)
     assert.equal(server.sessions.size, 0)
   } finally { await server.close() }
@@ -69,12 +72,17 @@ test('multiple stages: real protocol broadcast, planned counts, CSV, checkpoints
   const server = await fixtureServer()
   try {
     server.config.stages = [2, 4]
+    // This is a protocol/cleanup test, not a 100ms scheduler benchmark. Leave
+    // ample room for local GC/OS scheduling between the hold and the next slot.
+    server.config.intervalMs = 500
+    server.config.editHoldMs = 100
+    server.config.durationSeconds = 2
     const report = await execute(server.config, { ...silent, run: true, confirmDocument: server.key })
     assert.equal(report.status, 'completed', JSON.stringify(report))
     assert.equal(report.stages.length, 2)
     for (const stage of report.stages) {
       assert.equal(stage.status, 'completed')
-      assert.equal(stage.measurement.counts.planned, stage.clients * 10)
+      assert.equal(stage.measurement.counts.planned, stage.clients * 4)
       assert.equal(stage.measurement.counts.sent, stage.measurement.counts.observed)
       assert.ok(stage.payloadTraffic.sentPayloadBytes > 0)
       assert.equal(stage.allClientsConsistent, true)
@@ -86,6 +94,9 @@ test('multiple stages: real protocol broadcast, planned counts, CSV, checkpoints
       assert.ok(!health.includes('secret-field'))
     }
     assert.equal(server.metrics.checkpointRequests, 2)
+    assert.ok(server.metrics.editStarts > 0)
+    assert.equal(server.metrics.editStarts, server.metrics.editReleases)
+    assert.equal(server.metrics.updatesWithoutClaim, 0)
     assert.ok(!JSON.stringify(report).includes('secret'))
     assert.equal(server.sessions.size, 0)
     assert.equal(report.logoutFailures, 0)
@@ -145,6 +156,40 @@ test('duplicate user file fails before issuing any HTTP request', async () => {
     await assert.rejects(loadUsers(server.config.usersFile, 2), /重复/u)
     await assert.rejects(execute(server.config, silent), /重复/u)
     assert.equal(server.metrics.httpCalls.length, 0)
+  } finally { await server.close() }
+})
+
+test('cancelling during editing hold releases claims without committing a draft', async () => {
+  const server = await fixtureServer({ users: 2 })
+  const controller = new AbortController()
+  try {
+    server.config.intervalMs = 1000
+    server.config.editHoldMs = 800
+    const running = execute(server.config, { ...silent, run: true, confirmDocument: server.key, signal: controller.signal })
+    const deadline = Date.now() + 5000
+    while (!server.metrics.editStarts && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.ok(server.metrics.editStarts > 0)
+    controller.abort()
+    const report = await running
+    assert.equal(report.status, 'failed')
+    assert.equal(server.metrics.cellUpdates, 0)
+    assert.equal(server.metrics.editStarts, server.metrics.editReleases)
+    assert.equal(server.sessions.size, 0)
+  } finally { controller.abort(); await server.close() }
+})
+
+test('foreign editing claims skip occupied targets without bypassing the advisory lock', async () => {
+  const server = await fixtureServer({ users: 1 })
+  try {
+    server.config.range = 'A2:A2'
+    server.config.target = parseRange('A2:A2')
+    server.awareness.setLocalState({ user: { id: 'human', name: 'Human', color: '#DC2626' },
+      editingCell: { claimId: 'human-edit', sheetId: 'sheet-1', range: { startRow: 1, endRow: 1, startColumn: 0, endColumn: 0 } } })
+    const report = await execute(server.config, { ...silent, run: true, confirmDocument: server.key })
+    assert.equal(report.status, 'criteria-not-met')
+    assert.equal(report.stages[0].measurement.counts.sent, 0)
+    assert.equal(report.stages[0].measurement.counts.skippedOccupied, 10)
+    assert.equal(server.metrics.cellUpdates, 0)
   } finally { await server.close() }
 })
 

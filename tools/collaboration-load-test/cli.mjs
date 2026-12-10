@@ -8,7 +8,7 @@ function value(argument, name) { return argument.slice(name.length + 3) }
 try {
   for (const argument of args) {
     if (argument === '--help') {
-      console.log('独立协同压测工具（Node >=20.9.0）\n默认/--check：只检查登录、权限、文档及区域，不写单元格。\n--config=config.json\n--clients=10 或 --stages=10,20,50,100\n--duration=300 --warmup=10 --interval=2000\n写入必须同时提供：--run --confirm-document=协作标识\n详见 README.txt。')
+      console.log('独立协同压测工具（Node >=20.9.0）\n默认/--check：只检查登录、权限、文档及区域，不写单元格。\n--config=config.json\n--clients=10 或 --stages=10,20,50,100\n--duration=300 --warmup=10 --interval=2000 --edit-hold=800\n写入必须同时提供：--run --confirm-document=协作标识\n详见 README.txt。')
       process.exit(0)
     } else if (argument === '--check') options.check = true
     else if (argument === '--run') run = true
@@ -19,6 +19,7 @@ try {
     else if (argument.startsWith('--duration=')) overrides.durationSeconds = Number(value(argument, 'duration'))
     else if (argument.startsWith('--warmup=')) overrides.warmupSeconds = Number(value(argument, 'warmup'))
     else if (argument.startsWith('--interval=')) overrides.intervalMs = Number(value(argument, 'interval'))
+    else if (argument.startsWith('--edit-hold=')) overrides.editHoldMs = Number(value(argument, 'edit-hold'))
     else throw new Error(`未知参数：${argument}`)
   }
   if (run && options.check) throw new Error('--run 与 --check 不能同时使用。')

@@ -9,6 +9,7 @@ import {
   IAuthzIoService,
   ICommandService,
   IContextService,
+  IPermissionService,
   DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
   IUniverInstanceService,
   IUndoRedoService,
@@ -45,7 +46,6 @@ import {
   MoveRangeCommand,
   AUTO_FILL_APPLY_TYPE,
   SELECTIONS_ENABLED,
-  SheetsSelectionsService,
   SheetInterceptorService,
   SheetPermissionInitController,
   UniverSheetsPlugin,
@@ -99,8 +99,6 @@ import { UniverSheetsSortMobileUIPlugin, UniverSheetsSortUIPlugin } from '@unive
 import {
   AddRangeProtectionFromToolbarCommand,
   ISheetSelectionRenderService,
-  IMarkSelectionService,
-  HoverManagerService,
   ISheetClipboardService,
   COPY_TYPE,
   SheetPermissionOpenPanelOperation,
@@ -147,7 +145,6 @@ import '@univerjs/sheets-ui/facade'
 import '@univerjs/ui/facade'
 
 import {
-  createUniverAwarenessAdapter,
   createUniverYjsAdapter,
   createUniverYjsConditionalFormattingAdapter,
   createUniverYjsDataValidationAdapter,
@@ -164,7 +161,6 @@ import {
   createUniverYjsUndoRedoAdapter,
   createUniverYjsVisibilityAdapter,
   createUniverYjsWorksheetAdapter,
-  type UniverAwarenessAdapter,
   type UniverYjsAdapter,
   type UniverYjsConditionalFormattingAdapter,
   type UniverYjsDataValidationAdapter,
@@ -183,6 +179,7 @@ import {
   type UniverYjsWorksheetAdapter,
 } from '../adapters'
 import { UniverCellEditLockAdapter } from '../adapters/univer-cell-edit-lock-adapter'
+import { UniverEditingPresenceAdapter } from '../adapters/univer-editing-presence-adapter'
 import type {
   CollaborationAwareness,
   CollaborationUserIdentity,
@@ -588,7 +585,7 @@ export async function createStandaloneSpreadsheet(
   let structureAdapter: UniverYjsStructureAdapter | null = null
   let visibilityAdapter: UniverYjsVisibilityAdapter | null = null
   let worksheetAdapter: UniverYjsWorksheetAdapter | null = null
-  let awarenessAdapter: UniverAwarenessAdapter | null = null
+  let editingPresenceAdapter: UniverEditingPresenceAdapter | null = null
   let cellEditLockAdapter: UniverCellEditLockAdapter | null = null
   let collaborativeUndoManager: CollaborativeUndoManager | null = null
   let undoRedoAdapter: UniverYjsUndoRedoAdapter | null = null
@@ -988,14 +985,11 @@ export async function createStandaloneSpreadsheet(
         sheetInterceptor: univer.__getInjector().get(SheetInterceptorService),
         notify: content => { univer.__getInjector().get(IMessageService).show({ type: MessageType.Warning, content }) },
       })
-      awarenessAdapter = createUniverAwarenessAdapter({
+      editingPresenceAdapter = new UniverEditingPresenceAdapter({
         awareness: options.collaborationAwareness,
-        univerAPI,
-        workbookId: workbookData.id,
-        container,
-        selectionsService: univer.__getInjector().get(SheetsSelectionsService),
-        markSelectionService: univer.__getInjector().get(IMarkSelectionService),
-        hoverManager: univer.__getInjector().get(HoverManagerService),
+        univerAPI, workbookId: workbookData.id,
+        renderManager: univer.__getInjector().get(IRenderManagerService),
+        permissionService: univer.__getInjector().get(IPermissionService),
       })
     }
 
@@ -1008,7 +1002,7 @@ export async function createStandaloneSpreadsheet(
     pendingEdit?.dispose()
     clearReadonlySelectionSubscription()
     cellEditLockAdapter?.dispose()
-    awarenessAdapter?.dispose()
+    editingPresenceAdapter?.dispose()
     undoRedoAdapter?.dispose()
     collaborativeUndoManager?.dispose()
     filterAdapter?.dispose()
@@ -1794,8 +1788,8 @@ export async function createStandaloneSpreadsheet(
         clearReadonlySelectionSubscription()
         cellEditLockAdapter?.dispose()
         cellEditLockAdapter = null
-        awarenessAdapter?.dispose()
-        awarenessAdapter = null
+        editingPresenceAdapter?.dispose()
+        editingPresenceAdapter = null
         undoRedoAdapter?.dispose()
         undoRedoAdapter = null
         collaborativeUndoManager?.dispose()

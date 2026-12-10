@@ -21,7 +21,7 @@ export function normalizeConfig(input, directory, overrides = {}) {
     ackTimeoutMs: 10000, connectTimeoutMs: 30000, requestTimeoutMs: 15000, setupConcurrency: 3,
     connectionSpacingMs: 100, healthUrls: [], healthIntervalMs: 2000, maxBufferedBytes: 1048576,
     maxPlannedOperations: 200000, randomSeed: 20261208, usersFile: 'users.txt', resultsDirectory: 'results' }
-  const allowed = new Set([...Object.keys(defaults), 'documentUrl', 'sheetName', 'range', 'websocketUrl'])
+  const allowed = new Set([...Object.keys(defaults), 'documentUrl', 'sheetName', 'range', 'websocketUrl', 'editHoldMs'])
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('配置必须为 JSON 对象。')
   for (const key of Object.keys(input)) if (!allowed.has(key)) throw new Error(`未知配置字段：${key}`)
   const config = { ...defaults, ...input, ...overrides }
@@ -47,6 +47,8 @@ export function normalizeConfig(input, directory, overrides = {}) {
     ['setupConcurrency', 1, 10], ['connectionSpacingMs', 0, 5000], ['healthIntervalMs', 1000, 60000],
     ['maxBufferedBytes', 1024, 16777216], ['maxPlannedOperations', 1, 200000], ['randomSeed', 1, 2147483647],
   ]) integer(config[name], name, min, max)
+  config.editHoldMs ??= Math.min(800, Math.floor(config.intervalMs / 2))
+  integer(config.editHoldMs, 'editHoldMs', 0, Math.min(10000, config.intervalMs - 1))
   const planned = config.stages.reduce((sum, n) => sum + n * Math.ceil((config.durationSeconds + config.warmupSeconds) * 1000 / config.intervalMs), 0)
   if (planned > config.maxPlannedOperations) throw new Error(`本次最多 ${planned} 次编辑，超过 maxPlannedOperations，拒绝启动。`)
   if (!Array.isArray(config.healthUrls) || config.healthUrls.length > 8) throw new Error('healthUrls 最多 8 个地址。')

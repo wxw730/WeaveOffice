@@ -23,6 +23,13 @@ function byteLength(value) {
   return value?.byteLength ?? 0
 }
 
+function userColor(id) {
+  const colors = ['#2563EB', '#DC2626', '#059669', '#7C3AED', '#D97706', '#0891B2', '#DB2777', '#4F46E5']
+  let hash = 0
+  for (const character of id) hash = (hash * 31 + character.charCodeAt(0)) >>> 0
+  return colors[hash % colors.length]
+}
+
 export function createClient(config, identity, { onFailure = () => {}, signal, observer = false } = {}) {
   const document = new Y.Doc()
   const traffic = { sentPayloadBytes: 0, receivedPayloadBytes: 0, sentMessages: 0, receivedMessages: 0 }
@@ -34,6 +41,8 @@ export function createClient(config, identity, { onFailure = () => {}, signal, o
     // Also stop reconnects initiated by the provider's local watchdog, whose
     // null close event does not consult shouldReconnect().
     provider.shouldConnect = false
+    const state = provider.awareness.getLocalState()
+    if (state?.editingCell) provider.awareness.setLocalState({ ...state, editingCell: null })
     for (const pending of pendingCheckpoints.values()) pending.finish(false)
     pendingCheckpoints.clear()
     onFailure(fault)
@@ -70,7 +79,7 @@ export function createClient(config, identity, { onFailure = () => {}, signal, o
     fail(`WebSocket 已断开（${code}）；不自动重连或补发离线编辑。`)
   })
   provider.awareness.setLocalState(observer ? null : {
-    user: { id: identity.userId, name: identity.userName.slice(0, 40), color: '#2563EB' }, selectedSheetId: null, selections: [],
+    user: { id: identity.userId, name: identity.userName.slice(0, 40), color: userColor(identity.userId) }, selectedSheetId: null, selections: [],
   })
   const abort = () => fail('用户已停止测试。')
   signal?.addEventListener('abort', abort, { once: true })
@@ -86,9 +95,25 @@ export function createClient(config, identity, { onFailure = () => {}, signal, o
       await until(() => { if (fault) throw fault; return provider.synced && persistenceStatus === 'healthy' }, config.connectTimeoutMs, signal, 'WebSocket 初始同步')
       return performance.now() - started
     },
-    presence(sheetId, row, column) {
+    occupied(sheetId, row, column) {
+      for (const [id, state] of provider.awareness.getStates()) {
+        const edit = state?.editingCell, range = edit?.range
+        if (id !== document.clientID && edit?.sheetId === sheetId && range &&
+            row >= range.startRow && row <= range.endRow && column >= range.startColumn && column <= range.endColumn) return true
+      }
+      return false
+    },
+    beginEdit(sheetId, row, column) {
+      if (observer || !this.connected || this.occupied(sheetId, row, column)) return null
+      const claimId = randomUUID()
       provider.awareness.setLocalState({ ...provider.awareness.getLocalState(), selectedSheetId: sheetId,
-        selections: [{ startRow: row, endRow: row, startColumn: column, endColumn: column }] })
+        selections: [], editingCell: { claimId, sheetId,
+          range: { startRow: row, endRow: row, startColumn: column, endColumn: column } } })
+      return claimId
+    },
+    endEdit(claimId) {
+      const state = provider.awareness.getLocalState()
+      if (state?.editingCell?.claimId === claimId) provider.awareness.setLocalState({ ...state, editingCell: null })
     },
     async checkpoint() {
       if (!this.connected) throw new Error('连接已不可用，不能请求保存确认。')
@@ -106,6 +131,8 @@ export function createClient(config, identity, { onFailure = () => {}, signal, o
     },
     close() {
       if (destroyed) return
+      const claimId = provider.awareness.getLocalState()?.editingCell?.claimId
+      if (claimId) this.endEdit(claimId)
       destroyed = true
       signal?.removeEventListener('abort', abort)
       for (const pending of pendingCheckpoints.values()) pending.finish(false)
