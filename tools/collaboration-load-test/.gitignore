@@ -1,5 +1,9 @@
 node_modules/
 config.json
+config-*.json
+full-flow.json
+full-flow-*.json
 users.txt
 results/
+results-*/
 *.zip

@@ -1,6 +1,6 @@
 {
   "name": "weaveoffice-collaboration-load-test",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "Standalone offline-capable Yjs collaboration load generator; no production source imports",
@@ -8,6 +8,7 @@
   "scripts": {
     "start": "node cli.mjs",
     "check": "node cli.mjs --check",
+    "full-flow": "node full-flow.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {

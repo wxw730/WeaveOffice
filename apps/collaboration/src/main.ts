@@ -282,6 +282,7 @@ export function createCollaborationServer(
         compactionMaxConcurrency: options.compactionMaxConcurrency,
         limits: options.persistenceLimits,
         compactOnClose: !ring,
+        diagnosticInstanceId: fixedShard?.instanceId,
         onStatusChange(roomName, document, status) {
           if (docs.get(roomName) !== document) return
           for (const websocket of document.conns.keys()) sendPersistenceStatus(document, websocket, status)

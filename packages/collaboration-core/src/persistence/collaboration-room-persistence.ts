@@ -1,15 +1,20 @@
 import type { WSSharedDoc } from '@y/websocket-server/utils'
+import { randomUUID } from 'node:crypto'
 import * as Y from 'yjs'
 import { parseCollaborationRoomName, type CollaborationPersistenceStatus } from '@weaveoffice/shared'
 import type { CollaborationPersistence } from './collaboration-persistence.js'
 import { resolveCollaborationPersistenceLimits, type CollaborationPersistenceLimits } from './persistence-limits.js'
 import { DEFAULT_COLLABORATION_COMPACTION_MAX_CONCURRENCY, type CompactionDiagnostics } from './compaction-maintenance.js'
+import { logPersistenceDiagnostic, PERSISTENCE_PROGRESS_INTERVAL_MS, type CompactionTriggerDiagnostic, type PersistenceOperationDiagnostic } from './persistence-diagnostics.js'
+import { createPersistenceRuntimeDiagnostic, createPersistenceThroughputCounter } from './persistence-throughput-diagnostics.js'
 
 interface PendingUpdate { update: Uint8Array; receivedAt: number }
 
 interface PersistedRoomState {
   received: number
   saved: number
+  roomInstanceId: string
+  throughput: ReturnType<typeof createPersistenceThroughputCounter>
   waiters: Set<{ target: number; resolve(): void; reject(error: Error): void }>
   document: WSSharedDoc
   documentId: string
@@ -20,12 +25,17 @@ interface PersistedRoomState {
   pendingIndex: number
   pendingBytes: number
   draining: boolean
+  activeOperation: {
+    operationId: string; operation: 'save' | 'compact'; started: number
+    phase: 'mergeUpdates' | 'save' | 'compact'; batchUpdates: number; batchBytes: number
+  } | null
   backlogPaused: boolean
   pendingTimer: ReturnType<typeof setTimeout> | null
   status: CollaborationPersistenceStatus
   discarded: boolean
   updatesSinceCompaction: number
   bytesSinceCompaction: number
+  batchesSinceCompaction: number
   uncompactedSince: number | null
   compactionFailed: boolean
   nextCompactionAt: number
@@ -40,6 +50,8 @@ export interface CollaborationRoomPersistenceOptions {
   /** Default true for single-instance compatibility. Fixed shards drain SQL on
    * shutdown without starting an extra final S3 compaction for every room. */
   compactOnClose?: boolean
+  /** Fixed shard id when configured; otherwise the runtime uses the hostname. */
+  diagnosticInstanceId?: string
   limits?: Partial<CollaborationPersistenceLimits>
   onStatusChange?(roomName: string, document: WSSharedDoc, status: CollaborationPersistenceStatus): void
 }
@@ -99,6 +111,49 @@ export function createCollaborationRoomPersistence(
   let failureCount = 0
   let lastFailureAt: string | null = null
   let lastFailedOperation: CollaborationPersistenceOperation | null = null
+  const runtimeDiagnostic = createPersistenceRuntimeDiagnostic(options.diagnosticInstanceId)
+  const identity = (state: PersistedRoomState) => ({ ...runtimeDiagnostic.identity, roomInstanceId: state.roomInstanceId })
+  const storageDiagnostic = (state: PersistedRoomState): PersistenceOperationDiagnostic | null => {
+    try { return state.activeOperation ? persistence.getOperationDiagnostic?.(state.activeOperation.operationId) ?? null : null }
+    catch { return null } // Optional observation must never interrupt persistence.
+  }
+  const sampleRoom = (state: PersistedRoomState, now: number, reason: 'interval' | 'backlog' | 'detach', sampleId: number | null): boolean => {
+    const pendingUpdates = state.pendingUpdates.length - state.pendingIndex
+    const window = state.throughput.sample(now, pendingUpdates > 0 || state.activeOperation !== null)
+    if (!window) return false
+    const first = state.pendingUpdates[state.pendingIndex], active = state.activeOperation
+    logPersistenceDiagnostic('collaboration_persistence_throughput', {
+      ...identity(state), documentId: state.documentId, sampleId, sampleReason: reason, ...window,
+      status: state.status, connections: state.document.conns.size,
+      acknowledgedRawUpdates: state.saved,
+      pendingUpdates, pendingBytes: state.pendingBytes, oldestPendingMs: first ? Math.max(0, Date.now() - first.receivedAt) : 0,
+      trackedRawUpdatesSinceCompaction: state.updatesSinceCompaction,
+      trackedSaveBatchesSinceCompaction: state.batchesSinceCompaction,
+      activeOperation: active ? {
+        operationId: active.operationId, operation: active.operation, phase: active.phase,
+        elapsedMs: now - active.started, batchRawUpdates: active.batchUpdates, batchRawBytes: active.batchBytes,
+      } : null,
+      storageOperation: storageDiagnostic(state),
+    })
+    return true
+  }
+  const sampleDiagnostics = (reason: 'interval' | 'backlog'): number | null => {
+    const runtime = runtimeDiagnostic.sample(reason, PERSISTENCE_PROGRESS_INTERVAL_MS)
+    if (!runtime) return null
+    const now = performance.now()
+    let reportingRooms = 0
+    for (const state of roomStates.values()) if (sampleRoom(state, now, reason, runtime.sampleId)) reportingRooms++
+    if (reportingRooms) logPersistenceDiagnostic('collaboration_persistence_runtime', {
+      ...runtime, reportingRooms, activeRooms: roomStates.size, activeCompactions, deferredCompactions: deferredCompactions.size,
+    })
+    return runtime.sampleId
+  }
+  // A single timer/monitor for this server instance. Delayed ticks use actual
+  // elapsed time rather than assuming that a five-second window was on time.
+  const diagnosticTimer = setInterval(() => {
+    try { sampleDiagnostics('interval') } catch { /* observation only */ }
+  }, PERSISTENCE_PROGRESS_INTERVAL_MS)
+  diagnosticTimer.unref?.()
   const recordFailure = (operation: CollaborationPersistenceOperation, error: unknown, documentId?: string): void => {
     failureCount += 1
     lastFailureAt = new Date().toISOString()
@@ -118,13 +173,30 @@ export function createCollaborationRoomPersistence(
     if (state.pendingTimer) clearTimeout(state.pendingTimer)
     state.pendingTimer = null
   }
-  const pauseForBacklog = (roomName: string, state: PersistedRoomState): void => {
+  const pauseForBacklog = (roomName: string, state: PersistedRoomState, trigger: 'pendingMaxUpdates' | 'pendingMaxBytes' | 'pendingMaxAgeMs'): void => {
     if (state.discarded || state.status !== 'healthy') return
     state.backlogPaused = true
     clearPendingTimer(state)
     const error = new Error('Collaboration persistence backlog exceeded its budget.')
     error.name = 'PersistenceBacklogError'
     recordFailure('save', error, state.documentId)
+    const active = state.activeOperation
+    let runtimeSampleId: number | null = null
+    try { runtimeSampleId = sampleDiagnostics('backlog') } catch { /* observation only */ }
+    logPersistenceDiagnostic('collaboration_persistence_backlog', {
+      ...identity(state), runtimeSampleId,
+      documentId: state.documentId, trigger, limits,
+      pendingUpdates: state.pendingUpdates.length - state.pendingIndex,
+      pendingBytes: state.pendingBytes,
+      oldestPendingMs: state.pendingUpdates[state.pendingIndex] ? Date.now() - state.pendingUpdates[state.pendingIndex]!.receivedAt : 0,
+      receivedUpdates: state.received, savedUpdates: state.saved,
+      connections: state.document.conns.size, runnerActive: state.draining,
+      activeOperation: active ? {
+        operationId: active.operationId, operation: active.operation, phase: active.phase,
+        elapsedMs: performance.now() - active.started, batchUpdates: active.batchUpdates, batchBytes: active.batchBytes,
+      } : null,
+      storageOperation: storageDiagnostic(state), activeCompactions, deferredCompactions: deferredCompactions.size,
+    })
     // Retain all accepted updates. Continue saving them without retrying failed
     // SQL; users remain connected and explicitly request recovery/reload.
     setStatus(roomName, state, 'paused')
@@ -133,7 +205,7 @@ export function createCollaborationRoomPersistence(
     clearPendingTimer(state)
     const first = state.pendingUpdates[state.pendingIndex]
     if (!first || state.discarded || state.status !== 'healthy') return
-    state.pendingTimer = setTimeout(() => pauseForBacklog(roomName, state), Math.max(1, limits.pendingMaxAgeMs - (Date.now() - first.receivedAt)))
+    state.pendingTimer = setTimeout(() => pauseForBacklog(roomName, state, 'pendingMaxAgeMs'), Math.max(1, limits.pendingMaxAgeMs - (Date.now() - first.receivedAt)))
     state.pendingTimer.unref?.()
   }
   const resumeDeferredCompactions = (): void => {
@@ -150,7 +222,7 @@ export function createCollaborationRoomPersistence(
       void startDrain(roomName, state)
     }
   }
-  const compactRoom = async (roomName: string, state: PersistedRoomState): Promise<void> => {
+  const compactRoom = async (roomName: string, state: PersistedRoomState, trigger: CompactionTriggerDiagnostic['trigger']): Promise<void> => {
     if (Date.now() < state.nextCompactionAt || state.discarded || state.status !== 'healthy') return
     if (activeCompactions >= compactionMaxConcurrency) {
       if (!closed) deferredCompactions.set(state, roomName)
@@ -158,10 +230,21 @@ export function createCollaborationRoomPersistence(
     }
     deferredCompactions.delete(state)
     activeCompactions++
+    const operationId = randomUUID()
+    const started = performance.now()
+    state.activeOperation = { operationId, operation: 'compact', phase: 'compact', started, batchUpdates: 0, batchBytes: 0 }
+    state.throughput.compactionStarted()
+    let failed = true
     try {
-      await persistence.compact(state.documentId)
+      await persistence.compact(state.documentId, { operationId, identity: identity(state), compaction: {
+        trigger, thresholdRawUpdates: compactionThreshold,
+        trackedRawUpdates: state.updatesSinceCompaction, trackedRawBytes: state.bytesSinceCompaction,
+        trackedSaveBatches: state.batchesSinceCompaction,
+      } })
+      failed = false
       state.updatesSinceCompaction = 0
       state.bytesSinceCompaction = 0
+      state.batchesSinceCompaction = 0
       state.uncompactedSince = null
       state.compactionFailed = false
       state.nextCompactionAt = 0
@@ -173,6 +256,8 @@ export function createCollaborationRoomPersistence(
       state.nextCompactionAt = Date.now() + COMPACTION_FAILURE_COOLDOWN_MS
       recordFailure('compact', error, state.documentId)
     } finally {
+      state.throughput.compactionFinished(performance.now() - started, failed)
+      state.activeOperation = null
       activeCompactions--
       resumeDeferredCompactions()
     }
@@ -189,15 +274,28 @@ export function createCollaborationRoomPersistence(
         // An accepted update larger than the batch budget is saved alone.
         if (bytes >= limits.batchMaxBytes) break
       }
+      const operationId = randomUUID()
+      state.activeOperation = { operationId, operation: 'save', phase: 'mergeUpdates', started: performance.now(), batchUpdates: batch.length, batchBytes: bytes }
       try {
+        const mergeStarted = performance.now()
         const update = batch.length === 1 ? batch[0]!.update : Y.mergeUpdates(batch.map(entry => entry.update))
-        await persistence.save(state.documentId, update)
+        const mergeMs = performance.now() - mergeStarted
+        state.activeOperation.phase = 'save'
+        const saveStarted = performance.now()
+        await persistence.save(state.documentId, update, { operationId, updateCount: batch.length, identity: identity(state) })
+        // Count adapter-confirmed commits even if room disposal started while
+        // awaiting SQL. Acknowledgement/queue disposal rules stay unchanged.
+        state.throughput.committed({ rawUpdates: batch.length, rawBytes: bytes, mergedBytes: update.byteLength,
+          mergeMs, saveMs: performance.now() - saveStarted })
       } catch (error) {
+        state.throughput.failed()
         recordFailure('save', error, state.documentId)
         state.backlogPaused = false
         clearPendingTimer(state)
         setStatus(roomName, state, 'paused')
         return // Retain the failed increment and all later increments, in order.
+      } finally {
+        state.activeOperation = null
       }
       if (state.discarded) return
       // Release committed buffers immediately, even under continuous load.
@@ -208,6 +306,7 @@ export function createCollaborationRoomPersistence(
       for (const waiter of [...state.waiters]) if (waiter.target <= state.saved) waiter.resolve()
       state.updatesSinceCompaction += batch.length
       state.bytesSinceCompaction += bytes
+      state.batchesSinceCompaction++
       state.uncompactedSince ??= batch[0]!.receivedAt
       batch.length = 0 // Do not retain committed buffers while awaiting S3 compaction.
       if (state.pendingIndex >= 1024) {
@@ -225,7 +324,7 @@ export function createCollaborationRoomPersistence(
     }
     armPendingTimer(roomName, state)
     if (!closed && !state.discarded && state.pendingUpdates.length === 0 && compactionThreshold > 0 && state.updatesSinceCompaction >= compactionThreshold) {
-      await compactRoom(roomName, state)
+      await compactRoom(roomName, state, 'threshold')
     }
   }
   const startDrain = (roomName: string, state: PersistedRoomState): Promise<void> => {
@@ -244,6 +343,7 @@ export function createCollaborationRoomPersistence(
     do { queue = state.persistenceQueue; await queue } while (queue !== state.persistenceQueue)
   }
   const detach = (roomName: string, state: PersistedRoomState): void => {
+    sampleRoom(state, performance.now(), 'detach', null)
     for (const waiter of [...state.waiters]) waiter.reject(new Error('Document room was released or replaced.'))
     state.discarded = true
     deferredCompactions.delete(state)
@@ -271,19 +371,22 @@ export function createCollaborationRoomPersistence(
       const documentId = parseCollaborationRoomName(roomName)
       if (!documentId) throw new TypeError(`Invalid collaboration room name: ${roomName}`)
       const state: PersistedRoomState = {
-        received: 0, saved: 0, waiters: new Set(),
+        received: 0, saved: 0, roomInstanceId: randomUUID(), throughput: createPersistenceThroughputCounter(), waiters: new Set(),
         document, documentId,
         initialization: Promise.resolve(), persistenceQueue: Promise.resolve(), recovery: null,
-        pendingUpdates: [], pendingIndex: 0, pendingBytes: 0, draining: false,
+        pendingUpdates: [], pendingIndex: 0, pendingBytes: 0, draining: false, activeOperation: null,
         backlogPaused: false, pendingTimer: null, status: 'healthy', discarded: false,
-        updatesSinceCompaction: 0, bytesSinceCompaction: 0, uncompactedSince: null, compactionFailed: false, nextCompactionAt: 0,
+        updatesSinceCompaction: 0, bytesSinceCompaction: 0, batchesSinceCompaction: 0, uncompactedSince: null, compactionFailed: false, nextCompactionAt: 0,
         updateListener(update) {
           if (state.discarded) return
           state.pendingUpdates.push({ update, receivedAt: Date.now() })
           state.pendingBytes += update.byteLength
           state.received++
+          state.throughput.received(update.byteLength)
           if (state.status === 'healthy') {
-            if (state.pendingUpdates.length - state.pendingIndex >= limits.pendingMaxUpdates || state.pendingBytes >= limits.pendingMaxBytes) pauseForBacklog(roomName, state)
+            if (state.pendingUpdates.length - state.pendingIndex >= limits.pendingMaxUpdates || state.pendingBytes >= limits.pendingMaxBytes) {
+              pauseForBacklog(roomName, state, state.pendingUpdates.length - state.pendingIndex >= limits.pendingMaxUpdates ? 'pendingMaxUpdates' : 'pendingMaxBytes')
+            }
             if (state.pendingUpdates.length - state.pendingIndex === 1) armPendingTimer(roomName, state)
             void startDrain(roomName, state)
           }
@@ -345,7 +448,7 @@ export function createCollaborationRoomPersistence(
       if (state.status !== 'healthy') state.discarded = true
       await waitForQueue(state)
       if (document.conns.size > 0) return false
-      if (state.status === 'healthy') await compactRoom(roomName, state)
+      if (state.status === 'healthy') await compactRoom(roomName, state, 'room_release')
       detach(roomName, state)
       return true
     },
@@ -399,6 +502,8 @@ export function createCollaborationRoomPersistence(
     async close() {
       if (closed) return
       closed = true
+      clearInterval(diagnosticTimer)
+      runtimeDiagnostic.close()
       deferredCompactions.clear()
       let closeError: unknown = null
       for (const [roomName, state] of roomStates) {
@@ -406,7 +511,7 @@ export function createCollaborationRoomPersistence(
           await state.initialization
           if (state.status !== 'healthy') state.discarded = true
           await waitForQueue(state)
-          if (state.status === 'healthy' && options.compactOnClose !== false) await compactRoom(roomName, state)
+          if (state.status === 'healthy' && options.compactOnClose !== false) await compactRoom(roomName, state, 'shutdown')
         } catch (error) {
           closeError ??= error
         } finally { detach(roomName, state) }

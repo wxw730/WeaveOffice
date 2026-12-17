@@ -1,5 +1,64 @@
-WeaveOffice 独立协同压测工具 v1.1.0
+WeaveOffice 独立协同压测工具 v1.2.0
 适用：Node.js 20.9.0 及以上。只使用自带模块及随包携带的 6 个纯 JavaScript npm 组件。
+
+零、一条命令完整测试（新增，推荐多文档测试使用）
+入口 full-flow.mjs：本地生成空 XLSX → 通过现有导入 API 创建完整空文档 → 批量授予编辑权限
+→ 每份文档启动一个独立 Node 压测进程 → 汇总报告。无需先打开浏览器、手工创建文档或授权。
+不修改四个业务服务或镜像，不直接连接数据库，不复制生产 Yjs 初始化代码，不新增依赖。
+
+1. 编辑 users.txt，每行一个真实、正常启用的工号，至少有与 clients 一样多的不同工号。
+   不需要事先给文档授权；默认取前 clients 人，第一人为所有文档的所有者，也计入压测人数。
+   如需另指定创建者，可增加 --owner=真实工号；此人可以不在压测列表内。
+   所有人必须已存在于 sys_user；工具不创建账号、不修改用户表。
+2. 可直接使用 full-flow.example.json（默认配置），或者复制为任意 JSON 文件并传 --config=文件名。
+   默认 15.65.1.109:8080、6 份新空表、相同 100 人、每人每文档每 3 秒提交一次、持续 180 秒。
+   工作表为 工作表1，范围 A2:Z501，默认编辑高亮停留 800ms；创建的工作表足够容纳该范围。
+3. 先本地检查（不调用任何远端接口，不创建结果目录）：
+   node full-flow.mjs --check
+   注意：此模式只验证文件和参数，不证明用户有效、服务可达或有权限。
+4. 建议先跑一份文档、少量用户验证链路（会真实创建和写入）：
+   node full-flow.mjs --run --documents=1 --clients=10 --duration=30 --confirm-origin=http://15.65.1.109:8080
+5. 六文档同时测试，每份 100 人、每 3 秒修改、持续 3 分钟：
+   node full-flow.mjs --run --documents=6 --clients=100 --duration=180 --interval=3000 --confirm-origin=http://15.65.1.109:8080
+   总计 600 个编辑连接，不是 600 个不同工号；每文档另有观察连接，末尾核对短暂再多一个。
+   同一用户在不同文档使用独立 Session/连接；各进程只退出自己创建的会话，不互相踢下线。
+6. 地址变更时同时传 --base-url 和 --confirm-origin；确认项必须与规范 origin 完全一致：
+   node full-flow.mjs --base-url=http://其他地址:端口 --run --documents=2 --clients=20 --confirm-origin=http://其他地址:端口
+   也可传 --config=config-a.json --users=users.txt --results=results-full-flow。
+   相对 usersFile/resultsDirectory 路径以配置文件所在目录为基准，--config 本身以当前工作目录为基准。
+   自定义名称 --title-prefix=协同压测；更多参数见 node full-flow.mjs --help。
+
+重要边界：
+- 必须在 host/hybrid 模式，HTTP/WS 代理均转发 Cookie；API 必须支持现有 XLSX 导入和新版
+  POST /api/v1/documents/members/batch，正文 documentId 与 members 同层。Conversion、数据库、
+  持久化对象存储须正常；完整流程包含准备阶段的转换/存储开销，但不将其算成编辑传播延迟。
+- 每次运行新建独立文档，不复用旧压测房间，不需要 --confirm-document；父进程只把本次创建
+  返回的协作标识明确传给子进程，旧 cli.mjs 的原有防误写确认规则不变。
+- 所有测试工号先登录校验，再依次创建并授权；全部准备成功才并发启动各文档。各进程仍各自
+  登录、检查权限、同步和预热，因此不是严格同步起跑；评估同时负载时看各报告正式窗口的重叠。
+- 最多 12 文档、每文档 500 人，总编辑连接最多 2000；合计计划编辑不超过 maxPlannedOperations。
+  空表范围最多到第 10000 行、第 256 列，候选区域和编辑预算仍受旧工具规则约束。
+- Ctrl+C 通知所有本次子进程停止新编辑、释放占用并退出会话，最多等待约 40 秒再强制结束。
+  强制结束、断电或接口不可用可能留下临时 Session，按服务端固定有效期到期。
+- 文档及本次权限在结束、取消、失败时都保留，不自动删除、不恢复旧值，也不改旧业务文档。
+  可在页面查看结果；所有者后续按正常产品流程清理测试文档，不直接删除 SQL/对象存储数据。
+- 创建/授权不自动重试。若响应丢失、超时或 503，可能已发生创建或授权；报告保存创建前的
+  唯一标题、已知文档 ID/地址、当前阶段。按标题在列表核对，勿盲目重复请求。
+- 报告和子进程参数不包含真实工号列表、Cookie、Session 或导出票据；工号文件由用户留在本地。
+  生成的配置只引用原工号文件，不复制工号。--owner 是用户显式传入的工号，如不希望出现在
+  终端历史，可改在本地配置填写 ownerUserId。所有者可从终端列出的新文档地址进入观察。
+- 六个独立进程可以利用压测机多核，但仍各自保存每用户一份完整 Y.Doc；请监控压测机 CPU、
+  RSS 和事件循环，不能只看 K8s。房间按现有哈希分片，不保证六个文档恰好均分到两个 Pod。
+
+结果目录：results-full-flow/时间-随机标识/report.json 是全流程汇总。
+每文档 document-01/config.json 是可复用的单文档配置，worker-report.json 是其完整执行报告；
+其内部时间目录/clients-N/ 仍含 report.json、operations.csv 和可选 health.jsonl。
+每条子进程日志带 [文档 N]，RSS 是该文档压测进程的内存，不是六进程总和或协作 Pod 内存。
+汇总字段分开表示：allDocumentsCompleted（流程完成）、allFinalStatesConsistent（最终值一致）、
+allSentUpdatesObservedWithinTimeout（发出的修改均在观察超时前被确认）、allSaveCheckpointsOk，
+以及 clientCriteriaPassed（原性能标准通过，且本轮无超时/未确认写入）。
+有 26 笔 timedOut，即使最终值一致也不会报告全部及时送达；最终值检查不证明每笔中间值均曾
+被观察，不证明进程重启后的冷恢复；保存确认仅在服务端启用持久化时代表此前增量已保存。
 
 一、离线使用（不需要项目源码、不需要重新打镜像）
 1. 将整个 collaboration-load-test 目录（含 node_modules、lib 和配置文件）拷入内网。
@@ -123,7 +182,7 @@ npm ci --workspaces=false --ignore-scripts --omit=optional --no-audit --no-fund
 本工具不 import 主项目源码，可直接删掉独立目录弃用，不影响四个业务服务。
 
 七、自测
-node --test test/tool.test.mjs
+node --test test/*.test.mjs
 仅启动临时 127.0.0.1 测试服务，不连接 config.json 中的内网目标。
 测试夹具验证协议、故障处理和 120 个连接，但不是内网硬件性能结果。
 本地实测记录和真实 MySQL/S3 小规模验证说明见随包 VERIFICATION.txt。

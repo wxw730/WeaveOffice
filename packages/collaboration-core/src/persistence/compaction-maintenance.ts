@@ -8,6 +8,7 @@ export interface CompactionReport {
   durationMs: number
   failedStage: string | null
   stageMs: Record<string, number>
+  /** SQL update rows read by compaction, not original Yjs events or cells. */
   updateCount: number
   updateBytes: number
   snapshotBytes: number

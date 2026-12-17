@@ -1,0 +1,20 @@
+{
+  "baseUrl": "http://15.65.1.109:8080",
+  "documents": 6,
+  "clients": 100,
+  "titlePrefix": "协同压测",
+  "sheetName": "工作表1",
+  "range": "A2:Z501",
+  "usersFile": "users.txt",
+  "durationSeconds": 180,
+  "warmupSeconds": 10,
+  "intervalMs": 3000,
+  "editHoldMs": 800,
+  "ackTimeoutMs": 10000,
+  "connectTimeoutMs": 30000,
+  "requestTimeoutMs": 30000,
+  "setupConcurrency": 3,
+  "connectionSpacingMs": 100,
+  "healthUrls": [],
+  "resultsDirectory": "results-full-flow"
+}

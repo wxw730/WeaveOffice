@@ -74,6 +74,194 @@
 - 持续编辑可能推迟合并，增加已落库增量与冷加载回放成本；没有新增后台定时强制合并或数据库全表扫描。
 - 并发限制作用于同一协作服务实例，不构成多实例房间归属/分布式锁方案，也不保证 CPU 计算无卡顿。
 
+## 2026-12-14：保存积压诊断日志
+
+本轮仅增加观察信息，不改变 SQL、事务边界、批处理大小、积压阈值、快照预算、暂停/手动恢复、
+异常空房间清理规则。不增加查询、重试、外部日志服务、第三方依赖或数据库字段。
+
+### 输出时机
+
+- `collaboration_persistence_backlog`：每次健康房间触发积压暂停时输出一条 JSON 日志。
+- `collaboration_persistence_operation`：MySQL 单次保存失败，或保存完成耗时达到 **1000ms**
+  时输出；保存/快照操作仍在执行时，每 **5000ms** 输出一条 `outcome=in_progress`。
+  正常快速保存不输出。进度定时器不延长进程存活，操作结束即清理，不取消或重试 SQL。
+- 原 `Collaboration snapshot compaction slow or failed.`：继续在快照失败或总耗时达到 5 秒时
+  输出，新增 `operationId`、`failedSubstage`、`detailStageMs` 和有界错误分类。
+
+`documentId` 沿用持久化接口的协作标识，即 `collaborationKey`，不保证等于业务表主键。
+`operationId` 为每个保存批次/合并操作的临时 UUID，可关联进度、最终结果和积压时的在途操作；
+重试是新的操作 ID，不是每个单元格操作的 ID。时间戳为 UTC，内网北京时间需加 8 小时。
+
+### 积压日志重点字段
+
+| 字段 | 含义 |
+| --- | --- |
+| `trigger` | `pendingMaxUpdates` / `pendingMaxBytes` / `pendingMaxAgeMs`，实际进入暂停的触发入口 |
+| `limits` | 此房间实际生效的批次及积压限制，不需要猜测 ConfigMap 是否覆盖默认值 |
+| `pendingUpdates` / `pendingBytes` / `oldestPendingMs` | 本房间待确认队列，包含正在提交且尚未确认的批次 |
+| `receivedUpdates` / `savedUpdates` | 本次房间生命周期收到/确认保存的原始 Yjs 更新数，不是单元格数或 SQL 行数 |
+| `connections` / `runnerActive` | 当前房间连接数及顺序保存 runner 是否运行 |
+| `activeOperation` | 本房间当前保存或快照操作的 ID、耗时、阶段和原始批次大小；尚未开始时为 null |
+| `storageOperation` | 同一个操作 ID 在 MySQL 适配器中的实时阶段和耗时；非 MySQL/无在途操作时为 null |
+| `activeCompactions` / `deferredCompactions` | 当前实例合并执行/延期数，不是此文档或整个集群的数量 |
+
+### 阶段与判断
+
+保存阶段为 `connection`、`beginTransaction`、`lockDocument`、`updateDocument`、`insertUpdate`、
+`commit`，失败后还有 `rollback`。获取连接慢可能涉及连接池等待/建连；`lockDocument` 是
+`SELECT ... FOR UPDATE`，其耗时包含 SQL 执行/网络/锁等待，**仅凭日志不能证明就是锁竞争**。
+
+快照保留原 `readDatabase` 汇总，同时在 `detailStageMs` 细分 `beginTransaction`、`lockDocument`、
+`readSnapshotMetadata`、`readUpdates`；发布阶段细分 `publishSnapshot`、`deleteUpdates`、
+`deleteSnapshotMetadata`。下载、合并编码、上传、提交及回滚仍单独记录。
+`readDatabase` 与其子阶段重叠，不能全部累加为总耗时。
+
+进度日志中 `stage` 是此刻未完成的阶段，`stageElapsedMs` 为已等待时长，`stageMs` 是已结束阶段。
+操作失败后看 `failedStage`（快照原日志另有 `failedSubstage`）和各阶段耗时；完成时 `stage=null`
+属正常。SQL 未返回也能输出进度和积压快照，但同步 JS 阻塞时定时器同样会延迟，不能当作独立 CPU 监控。
+
+错误仅允许类别、标准错误码、数字 errno 和五位 SQLSTATE，不输出错误正文、SQL/参数、文档正文、
+图片、对象键、Cookie、Token 或数据库凭据。诊断仅保留在途操作的少量数字，不缓存历史或内容。
+日志输出故障不会把成功提交改为失败；依然有少量计时/定时器开销，不宣称零性能成本。
+
+### 内网部署与取日志
+
+仅重新构建并更新 **Collaboration 镜像的两个副本**，无需修改 Web/API/Conversion、ConfigMap
+或数据库。按既有固定分片维护发布流程操作，不在未备份的异常房间仍有未保存内容时直接重启。
+
+在监控平台查看两个协作实例相同时间段的完整日志，搜索以上两个 `collaboration_persistence_*`
+事件和原快照/丢弃日志；优先按压测报告的文档标识筛选，再用 `operationId` 串联。
+不要把其他文档的慢快照直接当作当前文档积压原因。也可分别导出两个 Pod 的日志：
+
+```bash
+kubectl logs -n <命名空间> <协作Pod名称> --since=15m --timestamps > collaboration.log
+```
+
+发生后提供：积压 JSON 整行、同文档同 operationId 的进度/完成日志，以及同时间段快照与
+`Discarding unsaved increments...` 记录。保留完整导出，避免仅截错误标题而丢失字段。
+这些信息用于定位池等待、SQL、提交或存储阶段；数据库锁归因仍需结合 GreatDB 慢 SQL/锁等待。
+
+**这不是数据安全修复**：暂停后无人房间仍可能按原策略丢弃待保存队列，日志不能保证保存成功。
+排障时建议保留真实浏览器连接并备份，避免把压测脚本退出后自动清理误认为数据均已落库。
+
+验证入口：`npm run verify:persistence-diagnostics`。覆盖快速保存静默、每个 SQL 子阶段、
+慢保存、进行中进度/定时器清理、快照细分、数量/字节/年龄触发、同批次关联和诊断故障隔离；
+另需执行现有 `verify:persistence`、`verify:compaction`、预算/导出确认回归及类型检查/构建。
+
+本轮结果：25 项诊断专项、既有协同/持久化/预算/快照超时/导出确认回归及生产构建通过，
+构建保留既有第三方 PURE / use client / 大分包警告。真实本机 MySQL/S3 回归通过，另在本次
+临时文档上主动持有行锁，准确捕获相同 operationId 的 `lockDocument` 等待，释放后排空、
+手动恢复和重新读取通过；测试使用专用 150ms 积压期限，不改变生产默认 45000ms。
+30 客户端慢上传/300 增量故障回归通过，但不代表内网 GreatDB 原因已确认或 100 人容量已验收。
+仅创建并清理测试专属账号、文档和对象，没有连接内网环境或重启原服务。
+
+## 2026-12-15：连续吞吐、快照计数与事件循环采样
+
+继续只增加诊断，不改变任何保存/快照 SQL、执行顺序、阈值、超时、恢复或清理规则。
+不增加依赖、DDL、ConfigMap 或压测脚本参数。新日志仍为一行 JSON，不记录正文或认证信息。
+
+### 新日志及输出频率
+
+| event | 时机与用途 |
+| --- | --- |
+| `collaboration_persistence_throughput` | 每 5 秒汇总有活动、待保存或在途操作的文档；暂停触发时补采，释放前补最后窗口。完全空闲房间不输出 |
+| `collaboration_persistence_compaction` | MySQL 快照实际开始和结束各一条，分别为 `phase=start/end`；快速成功也记录，仍保留原慢/失败日志 |
+| `collaboration_persistence_runtime` | 与吞吐共用采样周期，每实例一条；本窗口无文档活动则不输出。积压暂停时补采 |
+
+保留原 `collaboration_persistence_operation` 慢操作进度/失败日志和
+`collaboration_persistence_backlog` 暂停现场。正常快速保存仍不逐次打印。
+实例只增加一个汇总定时器和一个 Node 原生事件循环监测器；房间只保存数字累计值，不保留历史。
+关闭时停止采样并释放监测器，日志输出失败不改变已提交或暂停的结果。
+
+### 关联与吞吐字段
+
+`instanceId` 为固定分片 ID，未配置分片时为主机名；`processInstanceId` 区分本次服务诊断实例，
+`pid` 为进程 ID；`roomInstanceId` 区分同一文档的重新建房。
+相同 `processInstanceId + sampleId` 关联一次周期/暂停采样的吞吐和实例指标。
+释放末段为 `sampleReason=detach, sampleId=null`，不额外采实例指标。
+`operationId` 关联具体保存/快照与原有分阶段进度。
+
+| 吞吐字段 | 含义 |
+| --- | --- |
+| `windowMs` | 此文档实际采样窗口毫秒；定时器延迟时窗口增长，速率仍除以实际时长 |
+| `receivedRawUpdates / receivedRawBytes` | 本窗口收到的原始 Yjs 更新事件数/字节；初始加载的历史不计入 |
+| `committedRawUpdates / committedBatches` | 本窗口适配器确认成功的原始更新数/保存批次数；MySQL 每批插入一条增量记录 |
+| `committedRawBytes / committedMergedBytes` | 成功批次的合并前/合并后字节，不是网络压缩后流量 |
+| `receivedRawUpdatesPerSecond / committedRawUpdatesPerSecond / committedBatchesPerSecond` | 对应数量除以实际窗口秒数，可比较输入与保存速度 |
+| `batchRawUpdatesMean/Max / batchMergedBytesMean/Max` | 成功保存批次的平均/最大原始更新数及合并后字节；无成功批次时均值为 null |
+| `mergeMsTotal/Max / saveMsMean/Max` | 成功批次合并耗时，以及调用保存适配器至确认返回的平均/最大耗时 |
+| `failedBatches` | 本窗口合并或保存失败的次数，不计作成功提交 |
+| `totals` | 本房间生命周期累计收到原始更新、确认提交原始更新和成功批次；重建房间后归零 |
+| `acknowledgedRawUpdates` | 原有房间队列确认序号；房间开始销毁后迟到的成功提交可计入 committed，但原逻辑不再推进此序号 |
+| `pendingUpdates / pendingBytes / oldestPendingMs` | 队列现状，包含等待提交确认的批次；并非 SQL 表剩余行数 |
+| `activeOperation / storageOperation` | 此刻 runner 的保存/合并状态，以及同一操作在适配器中的具体在途阶段 |
+
+`saveMsMean/Max` 仅包含**已结束且成功**的保存；卡住未返回时重点看 `storageOperation.stage`
+和 `stageElapsedMs`，不能把空均值或低成功均值理解成当前 SQL 正常。
+快照的开始/完成/失败次数及完成耗时另以 `compactionsStarted/Completed/Failed`、
+`compactionMsTotal` 汇总；跨窗口的操作按开始和完成分别归入对应窗口。
+
+### 快照触发原因与计数口径
+
+`trigger` 为 `threshold`（原始更新累计达到阈值且队列已排空）、`room_release`（空房间释放）
+或 `shutdown`（原策略允许关闭时合并）；直接调用适配器而无房间上下文时为 `direct`。
+延期后重新获得名额的阈值合并仍为 `threshold`，没有实际执行则不输出开始日志。
+
+`compaction.thresholdRawUpdates` 明确阈值的单位；`trackedRawUpdates / trackedRawBytes /
+trackedSaveBatches` 是本次建房以来、上次成功快照之后观察到的成功保存增量数/字节/批次，
+不包含加载前的历史。失败不重置，成功才重置。无需把 500 条原始更新误认为 500 条 SQL 记录。
+
+`sqlUpdateRows / sqlUpdateBytes` 是本次快照**实际从数据库读出**的增量行数/字节，
+`snapshotBytes` 为本次编码生成的快照字节；尚未完成对应阶段时为 null，实际没有增量行为 0。
+读取后即同步到在途诊断，下载/上传卡住时也能看到。
+原慢快照日志的 `updateCount` 沿用旧含义（SQL 行数），新增明确命名的别名。
+原保存日志 `updateCount` 则是原始更新数；新日志优先使用明确的 raw/batch/sql 字段。
+
+例如 501 条原始更新合并为 6 个成功保存批次，只新增 6 条 SQL 记录；随后快照可能删除
+已覆盖的增量行。**不能只看表里剩余的行数判断吞吐或数据是否丢失。**
+
+### 实例指标与排查方法
+
+`eventLoopDelayP99Ms / eventLoopDelayMaxMs` 单位均为毫秒，由 Node 原生 20ms 分辨率监测器采样；
+无样本为 null。正常值也可能接近 20ms，不能见到非零就认定阻塞。
+`eventLoopUtilization` 为本采样窗口事件循环活跃比例（0～1），不是 Kubernetes 多核 CPU 百分比。
+`timerDelayMs` 为周期采样的额外延迟，暂停补采时为 null；同步 JS 阻塞时日志本身也会晚到。
+这些是**实例**指标，不能单独归因到某个文档。
+
+排查顺序：
+
+1. 对比同一文档的接收/提交速率与 `oldestPendingMs`，确认真实输入量及积压是否持续增长。
+2. 若 `activeOperation.operation=compact`，按同一 operationId 查看快照开始/进度/结束，
+   区分 `readDatabase` 子阶段、`download`、`mergeEncode`、`upload` 和提交；同房间新保存会等待合并完成。
+3. 若 `storageOperation.stage` 长时间为 `connection`、`lockDocument`、`insertUpdate`、`commit` 等，
+   且同窗口实例事件循环延迟较低，优先核查连接池、数据库/网络及事务等待。
+4. 若事件循环延迟、利用率或采样延迟明显升高，同时多个阶段/房间变慢，优先检查 JS 计算、广播、
+   GC 和 Pod CPU 调度。应用测得的 SQL 耗时也包含回调等待，此时不能直接归因数据库。
+
+三类瓶颈可以重叠；日志帮助定位等待环节，数据库锁的最终归因仍需 GreatDB 锁等待/慢 SQL 证据。
+这次没有改变导致暂停的阈值，也不代表内网 100 人问题已修复或复现。
+
+### 部署和收集
+
+只重新构建并更新 **Collaboration 镜像的两个副本**，压测工具和其他三个镜像无需更新。
+沿用前述固定分片维护发布方式。开始压测前收集两个副本日志，覆盖开始至暂停后至少 30 秒，
+保留原有错误和新 JSON 行，可在已导出的日志文件中筛选：
+
+```bash
+rg 'collaboration_persistence_|Collaboration persistence|Collaboration snapshot|Discarding unsaved' collaboration.log
+```
+
+需保留对应 runtime 行；只筛选 documentId 会丢失实例指标。
+
+如果事件循环已明显延迟，下一步用 [CPU Profile 采集](./collaboration-cpu-profile.md)
+定位现有服务进程的耗时函数；单文件采集工具可复制到当前 Pod，无需重新构建镜像。
+
+本轮验证：`verify:persistence-diagnostics` **33/33** 通过，覆盖实际采样时长、空闲静默、
+延迟窗口、事件循环阻塞、快照起止/SQL 计数、501 条增量与 6 批保存、房间重建计数重置、
+失败不计成功、销毁期间迟到提交及诊断故障隔离。现有持久化、协作连接、预算/恢复、
+快照超时和导出确认回归通过；本机真实 MySQL/S3（含主动行锁积压）及生产构建通过，
+只保留原有第三方打包提示。未连接内网、未更新镜像，也未调整性能限制。
+
 ## 验收
 
 | 验证 | 结果 |

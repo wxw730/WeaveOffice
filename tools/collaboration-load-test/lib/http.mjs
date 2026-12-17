@@ -3,13 +3,14 @@ import https from 'node:https'
 
 // No redirects: a proxy must not silently send the session to a different host.
 // Use core HTTP so Node 20.9.0 does not need experimental Fetch cookie APIs.
-export function requestJson(url, { method = 'GET', body, cookie, timeoutMs = 15000, signal } = {}) {
+export function requestJson(url, { method = 'GET', body, binaryBody, contentType, cookie, timeoutMs = 15000, signal } = {}) {
   const target = new URL(url)
   if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) throw new Error('不支持的 HTTP 地址。')
   return new Promise((resolve, reject) => {
-    const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
+    if (body !== undefined && binaryBody !== undefined) throw new Error('不能同时发送 JSON 和二进制正文。')
+    const bytes = binaryBody === undefined ? (body === undefined ? undefined : Buffer.from(JSON.stringify(body))) : Buffer.from(binaryBody)
     const headers = { accept: 'application/json', 'cache-control': 'no-cache' }
-    if (bytes) { headers['content-type'] = 'application/json'; headers['content-length'] = bytes.length }
+    if (bytes) { headers['content-type'] = contentType || 'application/json'; headers['content-length'] = bytes.length }
     if (cookie) headers.cookie = cookie
     const req = (target.protocol === 'https:' ? https : http).request(target, { method, headers, signal }, res => {
       const chunks = []

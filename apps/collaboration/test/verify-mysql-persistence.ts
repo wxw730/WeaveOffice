@@ -6,9 +6,11 @@ import WebSocket from 'ws'
 import { WebsocketProvider } from 'y-websocket'
 import * as Y from 'yjs'
 import * as decoding from 'lib0/decoding'
+import { WSSharedDoc } from '@y/websocket-server/utils'
 
 import {
   CollaborationDocumentNotFoundError,
+  createCollaborationRoomPersistence,
   createMySqlCollaborationPersistence,
   createObjectStorageCollaborationSnapshotStore,
   type CollaborationSnapshotStore,
@@ -203,6 +205,61 @@ async function verifySlowCompactionWithThirtyClients(database: AppDatabase, snap
   console.log('Real MySQL/S3 slow compaction: 30 WebSocket clients, 300 concurrent updates, timeout rollback, no pause/disconnect, continued edits and fresh snapshot reload passed (not a capacity/latency benchmark).')
 }
 
+async function verifyRealLockBacklogDiagnostics(database: AppDatabase, snapshots: CollaborationSnapshotStore, documentKey: string): Promise<void> {
+  const persistence = createMySqlCollaborationPersistence(database, { snapshots })
+  const document = new WSSharedDoc(createCollaborationRoomName(documentKey))
+  const rooms = createCollaborationRoomPersistence(persistence, {
+    compactAfterUpdates: 0, compactOnClose: false, limits: { pendingMaxAgeMs: 150 },
+  })
+  const blocker = await database.getConnection()
+  const warn = console.warn
+  const logs: Array<Record<string, unknown>> = []
+  console.warn = (...args: unknown[]) => {
+    if (typeof args[0] === 'string' && args[0].startsWith('{')) logs.push(JSON.parse(args[0]) as Record<string, unknown>)
+    warn(...args)
+  }
+  let unlocked = false
+  const until = async (check: () => boolean) => {
+    const deadline = Date.now() + 5000
+    while (!check()) { assert.ok(Date.now() < deadline, 'Real lock diagnostic timed out'); await new Promise(resolve => setTimeout(resolve, 5)) }
+  }
+  try {
+    // Load first; only lock the temporary document created by this test suite.
+    await rooms.prepare(document.name, document)
+    await blocker.beginTransaction()
+    await blocker.queryRows('select id from documents where collaboration_key = ? for update', [documentKey])
+    document.getMap('lock-diagnostic').set('saved-after-lock-release', true)
+    await until(() => rooms.getStatus(document.name) === 'paused')
+    const backlog = logs.find(log => log.event === 'collaboration_persistence_backlog')!
+    assert.ok(backlog)
+    assert.equal(backlog.documentId, documentKey)
+    assert.equal(backlog.trigger, 'pendingMaxAgeMs')
+    assert.equal((backlog.limits as Record<string, unknown>).pendingMaxAgeMs, 150)
+    const operation = backlog.storageOperation as Record<string, unknown>
+    assert.equal(operation.stage, 'lockDocument', 'Must identify the real SELECT FOR UPDATE wait, not just readDatabase')
+    assert.equal(operation.operationId, (backlog.activeOperation as Record<string, unknown>).operationId)
+    await blocker.commit(); unlocked = true
+    await until(() => rooms.getHealth().savingRooms === 0)
+    assert.equal(rooms.getHealth().pendingUpdates, 0)
+    assert.equal(rooms.getStatus(document.name), 'paused', 'Diagnostics must not auto-resume')
+    await rooms.recover(document.name, document)
+    assert.equal(rooms.getStatus(document.name), 'healthy')
+    const reloaded = new Y.Doc()
+    try {
+      Y.applyUpdate(reloaded, (await persistence.load(documentKey))!)
+      assert.equal(reloaded.getMap('lock-diagnostic').get('saved-after-lock-release'), true)
+    } finally { reloaded.destroy() }
+    console.log('Real MySQL diagnostic passed: temporary row lock, age backlog, matching operationId and lockDocument stage, drain, manual recovery and durable reload.')
+  } finally {
+    try { if (!unlocked) await blocker.rollback() }
+    finally {
+      blocker.release()
+      try { await rooms.close() }
+      finally { document.destroy(); console.warn = warn }
+    }
+  }
+}
+
 async function verify(): Promise<void> {
   const database = createMySqlDatabase(readDatabaseConfig())
   const storageConfig = readOptionalObjectStorageConfig()
@@ -318,6 +375,7 @@ async function verify(): Promise<void> {
     await assert.rejects(unreadableBase.load(documentKey), /Injected missing base snapshot/)
     await unreadableBase.close()
     await verifySlowCompactionWithThirtyClients(database, snapshots, documentKey)
+    await verifyRealLockBacklogDiagnostics(database, snapshots, documentKey)
     await firstPersistence.close()
     await concurrentPersistence.close()
 
