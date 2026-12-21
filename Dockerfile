@@ -48,14 +48,11 @@ RUN npm run build --workspace=@weaveoffice/web
 
 FROM ${NGINX_IMAGE} AS web
 
-COPY deploy/container/nginx.conf /etc/nginx/nginx.conf
-COPY deploy/container/collaboration-upstreams.conf /etc/nginx/collaboration-upstreams.conf
-COPY --from=web-build /app/dist/web /usr/share/nginx/html
+RUN chown -R nginx:nginx /etc/nginx /usr/share/nginx/html /var/cache/nginx
 
-RUN chown -R nginx:nginx \
-      /etc/nginx \
-      /usr/share/nginx/html \
-      /var/cache/nginx
+COPY --chown=nginx:nginx deploy/container/nginx.conf /etc/nginx/nginx.conf
+COPY --chown=nginx:nginx deploy/container/collaboration-upstreams.conf /etc/nginx/collaboration-upstreams.conf
+COPY --from=web-build --chown=nginx:nginx /app/dist/web /usr/share/nginx/html
 
 USER nginx
 
@@ -68,7 +65,21 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 ENTRYPOINT []
 CMD ["nginx", "-g", "daemon off;"]
 
-FROM verified AS api
+FROM ${NODE_IMAGE} AS node-runtime
+
+WORKDIR /app
+
+# Share verified dependencies (including tsx and workspace links) across services
+# without inheriting the npm cache or the rest of the build workspace.
+COPY --from=verified /app/package.json /app/tsconfig.json ./
+COPY --from=verified /app/node_modules ./node_modules
+COPY --from=verified /app/packages ./packages
+
+FROM node-runtime AS api
+
+COPY --from=verified /app/apps/api ./apps/api
+# The Kubernetes migration Job uses the API image.
+COPY --from=verified /app/scripts/migrate-database.ts ./scripts/migrate-database.ts
 
 ENV NODE_ENV=production \
     API_HOST=0.0.0.0 \
@@ -83,7 +94,9 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 
 CMD ["node", "--env-file-if-exists=/etc/weaveoffice/server.env", "--import", "tsx", "apps/api/src/main.ts"]
 
-FROM verified AS collaboration
+FROM node-runtime AS collaboration
+
+COPY --from=verified /app/apps/collaboration ./apps/collaboration
 
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
@@ -98,7 +111,9 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 
 CMD ["node", "--env-file-if-exists=/etc/weaveoffice/server.env", "--import", "tsx", "apps/collaboration/src/main.ts"]
 
-FROM verified AS conversion
+FROM node-runtime AS conversion
+
+COPY --from=verified /app/apps/conversion ./apps/conversion
 
 ENV NODE_ENV=production CONVERSION_HOST=0.0.0.0 CONVERSION_PORT=3001
 USER node

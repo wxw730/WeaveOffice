@@ -20,3 +20,8 @@ test-results
 *.tar
 *.tar.gz
 *.tgz
+excel-demo/
+word-demo/
+tools/collaboration-load-test/
+tools/collaboration-load-test*.zip
+collaboration-load-test*.zip
