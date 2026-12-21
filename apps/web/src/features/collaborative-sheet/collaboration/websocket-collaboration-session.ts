@@ -1,5 +1,6 @@
 import type { IWorkbookData } from '@univerjs/core'
 import { WebsocketProvider } from 'y-websocket'
+import { publishOnlyLocalAwareness } from '../../../lib/local-awareness'
 import * as Y from 'yjs'
 import type { CollaborationPersistenceStatus } from '@weaveoffice/shared'
 import { createCollaborationPersistenceController } from '../../../lib/collaboration-persistence-controller'
@@ -183,6 +184,7 @@ export async function createWebsocketCollaborationSession(
       ? { params: providerParams, disableBc: true }
       : undefined,
   )
+  publishOnlyLocalAwareness(provider)
   const awareness = createCollaborationAwareness(provider, options.user)
   const persistenceController = createCollaborationPersistenceController(provider, options.onPersistenceStatus)
   const accessChange = createCollaborationAccessChangeHandler(provider, options.onAccessChanged)

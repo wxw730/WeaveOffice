@@ -103,6 +103,40 @@ test('multiple stages: real protocol broadcast, planned counts, CSV, checkpoints
   } finally { await server.close() }
 })
 
+test('heartbeat trace correlates 4008 to an editor, echoes once and omits opaque control payloads', async () => {
+  const connectionId = '12345678-1234-4000-8000-123456789abc'
+  const tagged = `wo1:${connectionId}:19:${Date.now()}`
+  const pongs = []
+  const server = await fixtureServer({ users: 1, onSocket(socket, order) {
+    if (order !== 3) return // preflight, observer, first editor
+    socket.on('pong', data => {
+      pongs.push(data.toString())
+      if (data.toString() === tagged) socket.close(4008, 'secret-reason')
+    })
+    socket.ping('secret-frame')
+    socket.ping(tagged)
+  } })
+  try {
+    const report = await execute(server.config, { ...silent, run: true, confirmDocument: server.key })
+    const stage = report.stages[0]
+    assert.match(stage.error, /4008/u)
+    assert.deepEqual(pongs, ['secret-frame', tagged])
+    assert.equal(stage.heartbeat.pingsReceived, 2)
+    assert.equal(stage.heartbeat.pongsWritten, 2)
+    assert.equal(stage.heartbeat.untaggedPings, 1)
+    assert.equal(stage.heartbeat.logError, false)
+    const trace = await readFile(path.join(report.resultsDirectory, 'clients-1', 'heartbeat.jsonl'), 'utf8')
+    assert.ok(!trace.includes('secret'))
+    const events = trace.trim().split('\n').map(line => JSON.parse(line)).filter(item => item.connectionId === connectionId)
+    assert.deepEqual(events.map(item => item.event), ['ping_received', 'pong_written', 'unexpected_close'])
+    assert.ok(events.every(item => item.clientIndex === 1 && item.role === 'editor'))
+    assert.equal(events[0].sequence, 19)
+    assert.ok(events[1].pongWriteMs >= 0)
+    assert.equal(stage.heartbeat.firstUnexpectedClose.connectionId, connectionId)
+    assert.equal(stage.heartbeat.firstUnexpectedClose.code, 4008)
+  } finally { await server.close() }
+})
+
 test('lost broadcasts reduce attainment and fail consistency rather than reporting ws.send success', async () => {
   const server = await fixtureServer({ users: 2, dropUpdates: true })
   try {

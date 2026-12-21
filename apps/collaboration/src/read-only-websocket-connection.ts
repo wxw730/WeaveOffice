@@ -6,11 +6,14 @@ import * as encoding from 'lib0/encoding'
 import { WebSocket as WebSocketClass, type RawData, type WebSocket } from 'ws'
 import * as awarenessProtocol from 'y-protocols/awareness'
 import * as syncProtocol from 'y-protocols/sync'
+import { BroadcastRoom } from './broadcast-room.js'
+import { recordServerClose, SocketDiagnostics } from './socket-diagnostics.js'
 import { COLLABORATION_PERSISTENCE_MESSAGE_TYPE, COLLABORATION_EXPORT_MESSAGE_TYPE, type CollaborationPersistenceStatus } from '@weaveoffice/shared'
 
 const MESSAGE_SYNC = 0
 const MESSAGE_AWARENESS = 1
-const PING_TIMEOUT_MS = 30_000
+const PING_INTERVAL_MS = 30_000
+const HEARTBEAT_TIMEOUT_CODE = 4008
 
 function toUint8Array(message: RawData): Uint8Array {
   if (Array.isArray(message)) {
@@ -28,9 +31,14 @@ function send(document: WSSharedDoc, websocket: WebSocket, message: Uint8Array):
     return
   }
 
+  if (document instanceof BroadcastRoom && document.conns.has(websocket)) {
+    document.sendOrdered(websocket, message)
+    return
+  }
   websocket.send(message, (error) => {
     if (error) {
-      closeGuardedConnection(document, websocket)
+      if (websocket.readyState === WebSocketClass.OPEN) recordServerClose(websocket, 'send_error', 1011)
+      closeGuardedConnection(document, websocket, 1011, 'Collaboration send failed')
     }
   })
 }
@@ -42,6 +50,7 @@ export function closeGuardedConnection(document: WSSharedDoc, websocket: WebSock
   const controlledClientIds = document.conns.get(websocket)
 
   if (controlledClientIds) {
+    if (document instanceof BroadcastRoom) document.leave(websocket)
     document.conns.delete(websocket)
     awarenessProtocol.removeAwarenessStates(
       document.awareness,
@@ -88,6 +97,7 @@ function handleMessage(
     }
 
     if (messageType === MESSAGE_AWARENESS) {
+      if (document instanceof BroadcastRoom) document.receivedPresence()
       awarenessProtocol.applyAwarenessUpdate(
         document.awareness,
         decoding.readVarUint8Array(decoder),
@@ -100,6 +110,7 @@ function handleMessage(
 }
 
 interface GuardedConnectionOptions {
+  instanceId?: string
   onExport?(requestId: string): void
   canWrite(): boolean
   onRecover?(): void
@@ -123,37 +134,48 @@ export function sendPersistenceStatus(document: WSSharedDoc, websocket: WebSocke
 
 export function setupGuardedWebSocketConnection(
   websocket: WebSocket,
-  _request: IncomingMessage,
+  request: IncomingMessage,
   document: WSSharedDoc,
   options: GuardedConnectionOptions,
 ): void {
   websocket.binaryType = 'arraybuffer'
+  const diagnostics = new SocketDiagnostics(websocket, request.socket, document.name,
+    options.instanceId, document instanceof BroadcastRoom ? document.broadcastRoomId : null)
+  if (document instanceof BroadcastRoom) document.join(websocket, request.socket, diagnostics)
   document.conns.set(websocket, new Set())
   websocket.on('message', (message) => {
+    if (websocket.readyState !== WebSocketClass.OPEN || !document.conns.has(websocket)) return
+    diagnostics.message()
     handleMessage(document, websocket, message, options)
   })
 
-  let pongReceived = true
+  const pingFailed = () => {
+    if (websocket.readyState !== WebSocketClass.OPEN) return
+    recordServerClose(websocket, 'ping_error', 1011)
+    closeGuardedConnection(document, websocket, 1011, 'Collaboration ping failed')
+  }
   const pingInterval = setInterval(() => {
-    if (!pongReceived) {
-      closeGuardedConnection(document, websocket)
+    if (websocket.readyState !== WebSocketClass.OPEN || !document.conns.has(websocket)) {
       clearInterval(pingInterval)
       return
     }
-
-    if (document.conns.has(websocket)) {
-      pongReceived = false
-      websocket.ping()
+    try {
+      if (diagnostics.heartbeatTick(pingFailed)) return
+    } catch {
+      pingFailed()
+      clearInterval(pingInterval)
+      return
     }
-  }, PING_TIMEOUT_MS)
+    recordServerClose(websocket, 'heartbeat_timeout', HEARTBEAT_TIMEOUT_CODE)
+    closeGuardedConnection(document, websocket, HEARTBEAT_TIMEOUT_CODE, 'Collaboration heartbeat timeout')
+    clearInterval(pingInterval)
+  }, PING_INTERVAL_MS)
 
   websocket.once('close', () => {
     closeGuardedConnection(document, websocket)
     clearInterval(pingInterval)
   })
-  websocket.on('pong', () => {
-    pongReceived = true
-  })
+  websocket.on('pong', data => diagnostics.pong(data))
 
   const encoder = encoding.createEncoder()
   encoding.writeVarUint(encoder, MESSAGE_SYNC)

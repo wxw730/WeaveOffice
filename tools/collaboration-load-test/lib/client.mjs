@@ -30,7 +30,8 @@ function userColor(id) {
   return colors[hash % colors.length]
 }
 
-export function createClient(config, identity, { onFailure = () => {}, signal, observer = false } = {}) {
+export function createClient(config, identity, { onFailure = () => {}, signal, observer = false,
+  heartbeat, clientIndex = null, role = observer ? 'observer' : 'editor' } = {}) {
   const document = new Y.Doc()
   const traffic = { sentPayloadBytes: 0, receivedPayloadBytes: 0, sentMessages: 0, receivedMessages: 0 }
   const pendingCheckpoints = new Map()
@@ -50,7 +51,8 @@ export function createClient(config, identity, { onFailure = () => {}, signal, o
   class CookieWebSocket extends WebSocket {
     constructor(address, protocols) {
       super(address, protocols, { headers: { cookie: identity.cookie, origin: config.origin }, perMessageDeflate: true,
-        maxPayload: 128 * 1024 * 1024, followRedirects: false, handshakeTimeout: config.connectTimeoutMs })
+        autoPong: !heartbeat, maxPayload: 128 * 1024 * 1024, followRedirects: false, handshakeTimeout: config.connectTimeoutMs })
+      heartbeat?.attach(this, role, clientIndex, () => destroyed)
       this.on('message', data => { traffic.receivedPayloadBytes += byteLength(data); traffic.receivedMessages++ })
     }
     send(data, ...args) {
@@ -63,6 +65,17 @@ export function createClient(config, identity, { onFailure = () => {}, signal, o
     connect: false, disableBc: true, WebSocketPolyfill: CookieWebSocket, shouldReconnect: () => false,
     params: { roomKey: config.collaborationKey.toLowerCase(), generation: String(identity.generation), role: identity.role },
   })
+  // Match the Web client without importing workspace code into the offline tool.
+  const { awareness, _awarenessUpdateHandler: publish } = provider
+  awareness.off('update', publish)
+  provider._awarenessUpdateHandler = ({ added, updated, removed }, origin) => {
+    const id = awareness.clientID
+    if (added.includes(id) || updated.includes(id) || removed.includes(id)) {
+      publish({ added: added.includes(id) ? [id] : [], updated: updated.includes(id) ? [id] : [],
+        removed: removed.includes(id) ? [id] : [] }, origin)
+    }
+  }
+  awareness.on('update', provider._awarenessUpdateHandler)
   provider.messageHandlers[4] = (_encoder, decoder) => {
     persistenceStatus = decoding.readVarString(decoder)
     if (persistenceStatus !== 'healthy') fail('服务端报告持久化暂停，停止测试；不自动重试恢复。')

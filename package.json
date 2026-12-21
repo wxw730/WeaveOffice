@@ -42,6 +42,7 @@
     "verify:univer-patches": "node scripts/verify-univer-patches.mjs",
     "verify:icon-ref": "node scripts/verify-univer-icon-ref.mjs",
     "verify:collaboration": "tsx apps/collaboration/test/verify-collaboration.ts",
+    "verify:broadcast": "node --import tsx apps/collaboration/test/verify-broadcast.ts",
     "verify:fixed-shards": "node --env-file=.env --import tsx apps/collaboration/test/verify-fixed-shards.ts",
     "verify:collaboration-metrics": "tsx packages/collaboration-core/test/verify-collaboration-document-metrics.ts",
     "verify:snapshot-migration": "node --import tsx packages/collaboration-core/test/verify-collaboration-snapshot-migration.ts",

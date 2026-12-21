@@ -1,4 +1,18 @@
-WeaveOffice 独立协同压测工具 v1.2.0
+WeaveOffice 独立协同压测工具 v1.4.0
+沿用原命令和配置。建议解压至新目录，再从旧目录复制 users.txt 和自定义配置文件。
+每档在 operations.csv 同目录生成 heartbeat.jsonl，记录编辑端、观察端和复核新连接的心跳。
+在全流程 report.json 的 jobs[].result.heartbeat 或 worker-report.json 的 stages[].heartbeat
+查看 firstUnexpectedClose、pingsReceived、pongsWritten、pongErrors、maxPongWriteMs。
+firstUnexpectedClose 记录首个非主动清理的关闭。clientIndex 对应 operations.csv 的编辑端序号。
+在明细中按 connectionId 和 sequence 对照服务端 probes 同序号记录。ping_received 表示收到探测，
+pong_written 表示本地写回调成功，pong_error 表示本地写回调失败，unexpected_close 表示意外关闭。
+serverPingAt 和 timestamp 均为 UTC，跨机器比较需校时。pongWriteMs 为客户端本地耗时。
+旧服务的无标识 Ping 仍原样回复，计入 untaggedPings。未收到带标识的 Ping 时 connectionId 为空。
+logError 为 true 或 droppedRecords 大于零表示明细不完整。明细不记录工号、Cookie、业务内容或原始控制帧。
+首次超时后的重试由新版协作服务控制。连接一旦断开仍停止压测，不自动重连和补发。
+
+本版只上传本连接的 Awareness 状态。观察端仍接收所有状态，开始编辑、释放及在线心跳保持有效。
+与旧版对比时请记录工具版本，避免把减少的重复上行消息全部计为服务端优化收益。
 适用：Node.js 20.9.0 及以上。只使用自带模块及随包携带的 6 个纯 JavaScript npm 组件。
 
 零、一条命令完整测试（新增，推荐多文档测试使用）

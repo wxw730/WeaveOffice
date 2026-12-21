@@ -55,6 +55,7 @@ export function summarizeDocument(detail) {
     saveCheckpointOk: stage?.saveCheckpoint?.ok === true,
     performancePassed: stage?.clientCriteriaPassed === true && allSentObserved,
     counts: counts ?? null, propagationMs: measured?.propagationMs ?? null,
+    heartbeat: stage?.heartbeat ?? null,
     generator: measured?.generator ?? null, logoutFailures: detail?.logoutFailures ?? null,
     error: stage?.error ?? detail?.error ?? null,
   }

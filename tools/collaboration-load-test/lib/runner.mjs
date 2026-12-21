@@ -6,6 +6,7 @@ import { getMaxListeners, setMaxListeners } from 'node:events'
 import { loadUsers, mapLimit } from './config.mjs'
 import { authorize, login, logout } from './http.mjs'
 import { createClient, sleep, until } from './client.mjs'
+import { heartbeatLog } from './heartbeat.mjs'
 import { assertSamePlan, guardStructure, inspectDocument, listSheets, matchesExpected, writeNumber } from './model.mjs'
 import { distribution, operationsCsv, startGeneratorMonitor, startHealthSampler } from './statistics.mjs'
 
@@ -127,12 +128,13 @@ async function phase({ config, actors, observerPlan, durationSeconds, expected, 
 async function runStage(config, identities, count, directory, { signal, log }) {
   const stage = { clients: count, observerConnections: 1, status: 'failed', initialSyncMs: null }
   const clients = [], disposers = [], expected = new Map(), actors = []
-  let fault = null, observer, sampler
+  let fault = null, observer, sampler, heartbeat
   const fail = error => { fault ||= error }
   const nonce = randomInt(1, 1000000)
   try {
     await mkdir(directory, { recursive: true })
-    observer = createClient(config, identities[0], { observer: true, signal, onFailure: fail })
+    heartbeat = heartbeatLog(path.join(directory, 'heartbeat.jsonl'))
+    observer = createClient(config, identities[0], { observer: true, signal, onFailure: fail, heartbeat })
     clients.push(observer)
     await observer.ready()
     const observerPlan = inspectDocument(observer.document, config, count)
@@ -143,7 +145,7 @@ async function runStage(config, identities, count, directory, { signal, log }) {
     await mapLimit(identities.slice(0, count), config.setupConcurrency, async (identity, index) => {
       if (fault || signal?.aborted) throw fault || new Error('用户已停止测试。')
       await sleep(config.connectionSpacingMs)
-      const client = createClient(config, identity, { signal, onFailure: fail })
+      const client = createClient(config, identity, { signal, onFailure: fail, heartbeat, clientIndex: index + 1 })
       clients.push(client)
       syncTimes.push(await client.ready())
       const plan = inspectDocument(client.document, config, count)
@@ -184,7 +186,7 @@ async function runStage(config, identities, count, directory, { signal, log }) {
     if (!stage.saveCheckpoint.ok) throw new Error('阶段末保存确认失败；不把已广播当成已保存。')
     const freshIdentity = await authorize(config, identities[0], signal)
     if (freshIdentity.generation !== identities[0].generation || freshIdentity.documentId !== identities[0].documentId) throw new Error('文档代际或身份发生变化。')
-    const fresh = createClient(config, freshIdentity, { observer: true, signal, onFailure: fail })
+    const fresh = createClient(config, freshIdentity, { observer: true, signal, onFailure: fail, heartbeat, role: 'fresh' })
     clients.push(fresh)
     await fresh.ready()
     const freshPlan = inspectDocument(fresh.document, config, count)
@@ -205,6 +207,12 @@ async function runStage(config, identities, count, directory, { signal, log }) {
     stage.serverHealth ||= { assessment: '未采集服务端指标。', samples: 0 }
     for (const dispose of disposers.reverse()) dispose()
     for (const client of clients.reverse()) client.close()
+    if (heartbeat) {
+      stage.heartbeat = await heartbeat.finish()
+      const { firstUnexpectedClose: close, logError, droppedRecords } = stage.heartbeat
+      if (close) log(`连接异常关闭 code=${close.code} role=${close.role} clientIndex=${close.clientIndex ?? '-'} connectionId=${close.connectionId ?? '-'} lastSequence=${close.lastSequence ?? '-'}`)
+      if (logError || droppedRecords) log('心跳明细未完整写入，请查看报告 heartbeat 字段。')
+    }
     await writeFile(path.join(directory, 'report.json'), JSON.stringify(stage, null, 2))
   }
   return stage

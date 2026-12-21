@@ -31,7 +31,7 @@ export function fixtureDocument(rows = 510, columns = 26) {
   return { document, root, cells: root.get('cells') }
 }
 
-export async function fixtureServer({ users = 4, dropUpdates = false, checkpointOk = true, denyIndex = -1, pauseAfterUpdate = false } = {}) {
+export async function fixtureServer({ users = 4, dropUpdates = false, checkpointOk = true, denyIndex = -1, pauseAfterUpdate = false, onSocket } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'weaveoffice-load-unit-'))
   const fixture = fixtureDocument(), key = randomUUID(), sessions = new Map()
   const awareness = new Awareness(fixture.document)
@@ -101,6 +101,7 @@ export async function fixtureServer({ users = 4, dropUpdates = false, checkpoint
     if (pauseAfterUpdate) for (const socket of sockets.clients) status(socket, 'paused')
   })
   sockets.on('connection', socket => {
+    onSocket?.(socket, metrics.websocketHeadersValidated)
     socket.awarenessIds = new Set()
     socket.on('close', () => removeAwarenessStates(awareness, [...socket.awarenessIds], socket))
     status(socket, 'healthy')

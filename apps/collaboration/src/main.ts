@@ -3,10 +3,9 @@ import type { AddressInfo, Socket } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 
-import {
-  docs,
-  getYDoc,
-} from '@y/websocket-server/utils'
+import { docs } from '@y/websocket-server/utils'
+import { createBroadcastRooms } from './broadcast-room.js'
+import { recordServerClose } from './socket-diagnostics.js'
 import { WebSocketServer, type WebSocket } from 'ws'
 import * as Y from 'yjs'
 
@@ -224,6 +223,7 @@ export function createCollaborationServer(
   options: CollaborationServerOptions = {},
 ): CollaborationServer {
   const fixedShard = options.fixedShard
+  const getRoom = createBroadcastRooms(fixedShard?.instanceId)
   const ring = fixedShard ? createCollaborationShardRing(fixedShard.shards) : null
   if (ring && !ring.shards.some(shard => shard.id === fixedShard?.instanceId)) {
     throw new TypeError('Collaboration instance id is not in the fixed shard list.')
@@ -310,6 +310,7 @@ export function createCollaborationServer(
   const exportTimer = setInterval(pruneExportTickets, 5_000)
   exportTimer.unref()
   const connectionAccess = createConnectionAccessController(options.authorize, (websocket, code, reason) => {
+    recordServerClose(websocket, 'access_changed', code)
     const roomName = websocketRooms.get(websocket)
     const document = roomName ? docs.get(roomName) : undefined
     if (document) closeGuardedConnection(document, websocket, code, reason)
@@ -527,6 +528,7 @@ export function createCollaborationServer(
           const document = docs.get(roomName)
           if (document) {
             for (const websocket of document.conns.keys()) {
+              recordServerClose(websocket, 'version_restored', DOCUMENT_VERSION_RESTORED_CLOSE_CODE)
               websocket.close(
                 DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
                 DOCUMENT_VERSION_RESTORED_CLOSE_REASON,
@@ -639,7 +641,7 @@ export function createCollaborationServer(
   ): void => {
     const { request, roomName } = context
     clearIdleRoomTimer(roomName)
-    const document = getYDoc(roomName, true)
+    const document = getRoom(roomName)
     websocketRooms.set(websocket, roomName)
     const access = connectionAccess.add(websocket, context, authorization)
     if (!access.isActive()) {
@@ -651,6 +653,7 @@ export function createCollaborationServer(
     let exportPending = false
     sendPersistenceStatus(document, websocket, roomPersistence?.getStatus(roomName) ?? 'healthy')
     setupGuardedWebSocketConnection(websocket, request, document, {
+      instanceId: fixedShard?.instanceId,
       canWrite: () => !closing && access.canWrite() && !restoringRooms.has(roomName) &&
         (roomPersistence?.getStatus(roomName) ?? 'healthy') === 'healthy',
       onExport(requestId) {
@@ -735,7 +738,7 @@ export function createCollaborationServer(
       return
     }
 
-    const document = getYDoc(roomName, true)
+    const document = getRoom(roomName)
 
     try {
       await roomPersistence.prepare(roomName, document)
@@ -872,6 +875,7 @@ export function createCollaborationServer(
         }
         idleRoomTimers.clear()
         for (const websocket of websocketServer.clients) {
+          recordServerClose(websocket, 'shutdown', null)
           websocket.terminate()
         }
         await Promise.all(releasingRooms.values())
