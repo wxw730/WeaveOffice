@@ -4,7 +4,6 @@ import {
   AuthUserIdAlreadyRegisteredError,
   createExpiredSessionCookie,
   createSessionCookie,
-  decryptGdtUserId,
   GdtTokenDecryptionError,
   MAX_GDT_TOKEN_LENGTH,
   readSessionToken,
@@ -159,6 +158,7 @@ async function authenticateRequest(
 export interface RegisterAuthRoutesOptions {
   authenticationMode?: AuthenticationMode
   hostLogin?: HostLoginService
+  decryptGdtUserId?: (token: string) => string
   accessRefresher?: CollaborationAccessRefresher
   authentication: AuthenticationService
   secureCookies: boolean
@@ -300,9 +300,14 @@ export function registerAuthRoutes(
       } },
       async (request, reply) => {
         reply.header('cache-control', 'no-store')
+        if (!options.decryptGdtUserId) {
+          return reply.code(503).send({ error: {
+            code: 'GDT_LOGIN_NOT_CONFIGURED', message: '当前环境未配置 GDT 登录。',
+          } })
+        }
         let userId: string
         try {
-          userId = decryptGdtUserId(request.body.token)
+          userId = options.decryptGdtUserId(request.body.token)
         } catch (error) {
           if (error instanceof GdtTokenDecryptionError) {
             return reply.code(401).send({ error: {

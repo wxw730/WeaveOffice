@@ -36,6 +36,9 @@
 
 ### GDT 密文登录
 
+API 需配置与当前宿主匹配的 `GDT_SECRET_KEY_BASE64`。未配置时有效格式的登录请求返回
+HTTP 503 `GDT_LOGIN_NOT_CONFIGURED`。密钥只由服务端保管，见 [部署说明](./gdt-token-decryption.md)。
+
 - **方法／地址**：`POST /api/v1/auth/gdt-login`
 - **请求头**：`Content-Type: application/json`
 - **请求参数**：JSON Body 的 `token`，必填 string，1～4096字符；支持标准 Base64 或一次 URL 编码。

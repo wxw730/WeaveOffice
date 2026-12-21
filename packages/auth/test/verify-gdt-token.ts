@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
-import { createCipheriv, createDecipheriv } from 'node:crypto'
+import { createCipheriv } from 'node:crypto'
 
-import { decryptGdtToken, decryptGdtUserId, GdtTokenDecryptionError, MAX_GDT_TOKEN_LENGTH } from '../src/gdt-token.js'
+import { decryptGdtToken as decryptToken, decryptGdtUserId as decryptUserId, GdtTokenDecryptionError, MAX_GDT_TOKEN_LENGTH } from '../src/gdt-token.js'
 
-const sample = 'ylohFARcnYPRqDUeOKAS44OvskR2KE0msCuurmzX3KU%3D'
-const expected = 'w14645,20261029133928'
-const key = Buffer.from('MEQyQjE1N0E5RTE1Njk0Ng==', 'base64')
+// Synthetic SM4-CBC compatibility vector with key bytes 0..15.
+const sample = 'O2P4Tx6cbsuKqulAjdIm4oXXG4g%2FE68L1d6JVoNKX4U%3D'
+const expected = 'test001,20261029133928'
+const key = Buffer.from(Array.from({ length: 16 }, (_, i) => i))
+const decryptGdtToken = (token: string) => decryptToken(token, key)
+const decryptGdtUserId = (token: string) => decryptUserId(token, key)
 let checks = 0
 
 function encrypt(value: string | Uint8Array, padding = true): string {
@@ -24,23 +27,15 @@ function expectInvalid(token: string): void {
   checks++
 }
 
-assert.equal(decryptGdtToken(sample), expected, 'Decrypt the user-supplied screenshot token, not a generated substitute')
+assert.equal(decryptGdtToken(sample), expected, 'Check the fixed test vector')
 checks++
 assert.equal(decryptGdtToken(decodeURIComponent(sample)), expected)
 checks++
-assert.equal(encrypt(expected), decodeURIComponent(sample), 'The exact plaintext re-encrypts to the supplied ciphertext')
-checks++
-
-// The usual ECB candidate does not match this sample. Production must not try
-// multiple algorithms and silently accept whichever happens to have padding.
-assert.throws(() => {
-  const decipher = createDecipheriv('sm4-ecb', key, null)
-  Buffer.concat([decipher.update(Buffer.from(decodeURIComponent(sample), 'base64')), decipher.final()])
-})
+assert.equal(encrypt(expected), decodeURIComponent(sample), 'The exact plaintext re-encrypts to the test ciphertext')
 checks++
 
 for (const plaintext of [
-  '', 'A10001', 'w14645,20261029133928', '用户甲,20261029133928',
+  '', 'A10001', 'test001,20261029133928', '用户甲,20261029133928',
   '{"userId":"A10001","time":"20261029133928"}',
   'a'.repeat(16), 'a'.repeat(17), 'a'.repeat(255),
 ]) {
@@ -71,7 +66,7 @@ for (const token of [
   encrypt(new Uint8Array([0xff, 0xfe])), // Padding is valid, UTF-8 is not.
 ]) expectInvalid(token)
 
-assert.equal(decryptGdtUserId(sample), 'w14645')
+assert.equal(decryptGdtUserId(sample), 'test001')
 checks++
 for (const userId of ['A10001', '00123', 'a.B_-9', 'A'.repeat(36)]) {
   assert.equal(decryptGdtUserId(encrypt(`${userId},20261029133928`)), userId)
@@ -90,4 +85,4 @@ for (const plaintext of [
   checks++
 }
 
-console.log(`GDT token decryption passed: ${checks} checks; supplied sample, exact re-encryption, UTF-8 strings, URL/Base64 encoding, size limits, padding and invalid inputs. No database or login calls.`)
+console.log(`GDT token decryption passed: ${checks} checks; synthetic test vector, exact re-encryption, UTF-8 strings, URL/Base64 encoding, size limits, padding and invalid inputs. No database or login calls.`)

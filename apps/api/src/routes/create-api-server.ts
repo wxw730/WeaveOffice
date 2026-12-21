@@ -71,6 +71,7 @@ const apiStatusResponseSchema = {
 export interface CreateApiServerOptions {
   authenticationMode?: AuthenticationMode
   hostLogin?: HostLoginService
+  decryptGdtUserId?: (token: string) => string
   sessionCleanup?: { intervalMs: number; runBatch(): Promise<number> }
   conversion?: OfficeConversionClient
   maximumImportBytes?: number
@@ -190,6 +191,7 @@ export function createApiServer(
     registerAuthRoutes(server, {
       authenticationMode,
       hostLogin: options.hostLogin,
+      decryptGdtUserId: options.decryptGdtUserId,
       authentication: options.authentication,
       secureCookies: options.secureCookies ?? false,
       accessRefresher: options.accessRefresher,

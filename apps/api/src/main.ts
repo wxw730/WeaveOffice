@@ -59,6 +59,7 @@ async function startFromCommandLine(): Promise<void> {
   })
   const server = createApiServer({
     authenticationMode: config.authenticationMode,
+    decryptGdtUserId: config.decryptGdtUserId,
     hostLogin: config.authenticationMode === 'local' ? undefined : createMySqlHostLoginService(database, { sessionTtlMs: config.hostSessionTtlMs }),
     sessionCleanup: config.authenticationMode === 'local' ? undefined : {
       intervalMs: config.sessionCleanupIntervalMs,

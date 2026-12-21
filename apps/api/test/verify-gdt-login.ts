@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
-import { createCipheriv } from 'node:crypto'
+import { randomBytes, createCipheriv } from 'node:crypto'
 
 import {
   hashSessionToken, MAX_GDT_TOKEN_LENGTH, readSessionToken,
   type AuthenticationMode, type AuthenticationService, type HostLoginService,
 } from '@weaveoffice/auth'
 
+import { readApiServerRuntimeConfig } from '../src/config.js'
 import { createApiServer } from '../src/routes/index.js'
 
-const sample = 'ylohFARcnYPRqDUeOKAS44OvskR2KE0msCuurmzX3KU%3D'
-const key = Buffer.from('MEQyQjE1N0E5RTE1Njk0Ng==', 'base64')
+const key = randomBytes(16)
 let checks = 0
 
 function encrypt(plaintext: string): string {
@@ -17,7 +17,10 @@ function encrypt(plaintext: string): string {
   return Buffer.concat([cipher.update(plaintext), cipher.final()]).toString('base64')
 }
 
+const sample = encodeURIComponent(encrypt('test001,20261029133928'))
+
 interface FixtureOptions {
+  keyBase64?: string | null
   unavailable?: boolean
   revoked?: boolean
   refreshFailure?: boolean
@@ -58,8 +61,13 @@ function makeFixture(mode: AuthenticationMode, options: FixtureOptions) {
     async register() { throw new Error('Not used') },
     async logout(token) { discardedTokens.push(token) },
   }
+  const config = readApiServerRuntimeConfig({
+    AUTH_MODE: mode,
+    GDT_SECRET_KEY_BASE64: options.keyBase64 === null ? undefined : options.keyBase64 ?? key.toString('base64'),
+  })
   const api = createApiServer({
-    authentication, authenticationMode: mode, hostLogin, secureCookies: true,
+    authentication, authenticationMode: config.authenticationMode, hostLogin, secureCookies: true,
+    decryptGdtUserId: config.decryptGdtUserId,
     accessRefresher: {
       async refresh(event) {
         assert.ok('sessionTokenHash' in event)
@@ -78,14 +86,42 @@ function makeFixture(mode: AuthenticationMode, options: FixtureOptions) {
   return { api, post, calls, refreshedHashes, discardedTokens, errors }
 }
 
+for (const invalid of [
+  'invalid-base64', Buffer.alloc(15).toString('base64'), Buffer.alloc(17).toString('base64'),
+  'AAAAAAAAAAAAAAAAAAAAAB==', key.toString('base64').slice(0, -2),
+]) {
+  assert.throws(() => readApiServerRuntimeConfig({ AUTH_MODE: 'host', GDT_SECRET_KEY_BASE64: invalid }),
+    { name: 'TypeError', message: 'GDT_SECRET_KEY_BASE64 must be standard Base64 encoding exactly 16 bytes.' })
+}
+assert.equal(readApiServerRuntimeConfig({ AUTH_MODE: 'local', GDT_SECRET_KEY_BASE64: 'ignored' }).decryptGdtUserId, undefined)
+
+for (const keyBase64 of [null, '', '  ']) {
+  await withFixture('hybrid', { keyBase64 }, async ({ post, calls }) => {
+    const response = await post({ token: sample }, 'weaveoffice_session=existing-session')
+    assert.equal(response.statusCode, 503)
+    assert.equal(response.json().error.code, 'GDT_LOGIN_NOT_CONFIGURED')
+    assert.equal(response.headers['cache-control'], 'no-store')
+    assert.equal(response.headers['set-cookie'], undefined)
+    assert.equal(calls.length, 0)
+    assert.equal((await post({ userId: 'test001' }, undefined, '/api/v1/auth/host-login')).statusCode, 200)
+  })
+}
+
+await withFixture('host', { keyBase64: randomBytes(16).toString('base64') }, async ({ post, calls }) => {
+  const response = await post({ token: sample })
+  assert.equal(response.statusCode, 401)
+  assert.equal(response.json().error.code, 'GDT_TOKEN_INVALID')
+  assert.equal(calls.length, 0)
+})
+
 for (const mode of ['local', 'host', 'hybrid'] as const) {
   await withFixture(mode, {}, async ({ post, calls }) => {
     const response = await post({ token: sample })
     assert.equal(response.statusCode, mode === 'local' ? 404 : 200)
     if (mode === 'local') { assert.equal(calls.length, 0); return }
-    assert.deepEqual(calls, [{ userId: 'w14645', currentToken: null }])
+    assert.deepEqual(calls, [{ userId: 'test001', currentToken: null }])
     assert.deepEqual(response.json(), {
-      user: { userId: 'w14645', userName: '数据库姓名' }, sessionToken: 'server-issued-session',
+      user: { userId: 'test001', userName: '数据库姓名' }, sessionToken: 'server-issued-session',
     })
     assert.equal(readSessionToken(response.headers['set-cookie']), 'server-issued-session')
     assert.match(response.headers['set-cookie']!, /HttpOnly; SameSite=Lax;.*Secure/u)
@@ -100,13 +136,13 @@ await withFixture('host', { reuseSession: true }, async ({ post, calls }) => {
   assert.equal(response.json<{ sessionToken: string }>().sessionToken, 'existing-session')
   assert.equal(readSessionToken(response.headers['set-cookie']), 'existing-session')
   assert.equal(response.headers['cache-control'], 'no-store')
-  assert.deepEqual(calls, [{ userId: 'w14645', currentToken: 'existing-session' }])
+  assert.deepEqual(calls, [{ userId: 'test001', currentToken: 'existing-session' }])
 })
 
 for (const token of [sample, decodeURIComponent(sample)]) {
   await withFixture('hybrid', {}, async ({ post, calls, refreshedHashes }) => {
     assert.equal((await post({ token }, 'weaveoffice_session=old-session')).statusCode, 200)
-    assert.deepEqual(calls, [{ userId: 'w14645', currentToken: 'old-session' }])
+    assert.deepEqual(calls, [{ userId: 'test001', currentToken: 'old-session' }])
     assert.deepEqual(refreshedHashes, [])
   })
 }
@@ -119,7 +155,7 @@ for (const plaintext of ['A10001,', '00123,old-timestamp', 'Case.ID_-9,more,fiel
 }
 
 for (const payload of [
-  {}, { userId: 'w14645' }, { token: null }, { token: 123 }, { token: '' },
+  {}, { userId: 'test001' }, { token: null }, { token: 123 }, { token: '' },
   { token: 'a'.repeat(MAX_GDT_TOKEN_LENGTH + 1) },
   { token: sample, userId: 'other-user' }, { token: sample, real_name: 'spoof' },
   sample, [sample], null,
@@ -134,8 +170,8 @@ for (const payload of [
 }
 
 for (const token of [
-  'w14645', '%', 'AAAA', 'not-an-encrypted-token', encodeURIComponent(sample),
-  ...['w14645', ',20261029133928', ' user,tail', 'user ,tail', '用户,tail', '_user,tail', `${'a'.repeat(37)},tail`]
+  'test001', '%', 'AAAA', 'not-an-encrypted-token', encodeURIComponent(sample),
+  ...['test001', ',20261029133928', ' user,tail', 'user ,tail', '用户,tail', '_user,tail', `${'a'.repeat(37)},tail`]
     .map(encrypt),
 ]) {
   await withFixture('host', {}, async ({ post, calls, errors, refreshedHashes }) => {
@@ -195,4 +231,4 @@ await withFixture('hybrid', {}, async ({ post, calls }) => {
   assert.deepEqual(calls, [{ userId: 'A10001', currentToken: null }])
 })
 
-console.log(`GDT login HTTP verification passed: ${checks} scenarios; supplied sample, JSON/token validation, mode gating, identity prefix, matching JSON/cookie session tokens, session reuse, unchanged host-login response and shared session-switch failures.`)
+console.log(`GDT login HTTP verification passed: ${checks} scenarios; environment-specific keys, JSON/token validation, mode gating, identity prefix, matching JSON/cookie session tokens, session reuse, unchanged host-login response and shared session-switch failures.`)

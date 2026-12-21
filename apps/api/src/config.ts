@@ -1,11 +1,12 @@
 import { readCollaborationShards, type CollaborationShard } from '@weaveoffice/collaboration-core'
-import type { AuthenticationMode } from '@weaveoffice/auth'
+import { createGdtUserIdDecryptor, type AuthenticationMode } from '@weaveoffice/auth'
 
 export const DEFAULT_API_HOST = '0.0.0.0'
 export const DEFAULT_API_PORT = 3000
 
 export interface ApiServerRuntimeConfig {
   authenticationMode: AuthenticationMode
+  decryptGdtUserId?: (token: string) => string
   hostSessionTtlMs: number
   sessionCleanupIntervalMs: number
   sessionCleanupBatchSize: number
@@ -80,8 +81,10 @@ export function readApiServerRuntimeConfig(
     )
   }
 
+  const authenticationMode = readAuthenticationMode(environment.AUTH_MODE)
   return {
-    authenticationMode: readAuthenticationMode(environment.AUTH_MODE),
+    authenticationMode,
+    decryptGdtUserId: authenticationMode === 'local' ? undefined : createGdtUserIdDecryptor(environment.GDT_SECRET_KEY_BASE64),
     hostSessionTtlMs: readInteger(environment.HOST_SESSION_TTL_MS, 2_592_000_000, 'HOST_SESSION_TTL_MS', 2_592_000_000),
     sessionCleanupIntervalMs: readInteger(environment.SESSION_CLEANUP_INTERVAL_MS, 600_000, 'SESSION_CLEANUP_INTERVAL_MS', 2_147_483_647),
     sessionCleanupBatchSize: readInteger(environment.SESSION_CLEANUP_BATCH_SIZE, 500, 'SESSION_CLEANUP_BATCH_SIZE', 5000),

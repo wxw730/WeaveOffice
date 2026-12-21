@@ -105,6 +105,14 @@ spec:
         - name: api
           image: weaveoffice/api:0.1.0
           imagePullPolicy: IfNotPresent
+          # Only the API consumes this optional per-environment GDT login key.
+          env:
+            - name: GDT_SECRET_KEY_BASE64
+              valueFrom:
+                secretKeyRef:
+                  name: weaveoffice-gdt
+                  key: GDT_SECRET_KEY_BASE64
+                  optional: true
           ports:
             - name: http
               containerPort: 3000

@@ -31,6 +31,7 @@ async function verify(): Promise<void> {
 
   assert.deepEqual(readApiServerRuntimeConfig({}), {
     authenticationMode: 'local',
+    decryptGdtUserId: undefined,
     hostSessionTtlMs: 2_592_000_000,
     sessionCleanupIntervalMs: 600_000,
     sessionCleanupBatchSize: 500,
@@ -51,6 +52,7 @@ async function verify(): Promise<void> {
     }),
     {
       authenticationMode: 'local',
+      decryptGdtUserId: undefined,
       hostSessionTtlMs: 2_592_000_000,
       sessionCleanupIntervalMs: 600_000,
       sessionCleanupBatchSize: 500,

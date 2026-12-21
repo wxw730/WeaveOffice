@@ -1,11 +1,18 @@
 import { createDecipheriv } from 'node:crypto'
 
-// Temporary server-side integration key, explicitly supplied by the caller.
-// Never import this module from browser code or return the key in an API response.
-const GDT_SECRET_KEY_BASE64 = 'MEQyQjE1N0E5RTE1Njk0Ng=='
-const GDT_SM4_KEY = Buffer.from(GDT_SECRET_KEY_BASE64, 'base64')
 const SM4_BLOCK_BYTES = 16
 export const MAX_GDT_TOKEN_LENGTH = 4096
+
+// Capture the key once per API instance. Keep raw key material out of config dumps.
+export function createGdtUserIdDecryptor(value: string | undefined): ((token: string) => string) | undefined {
+  const encoded = value?.trim()
+  if (!encoded) return undefined
+  const key = encoded.length === 24 ? Buffer.from(encoded, 'base64') : undefined
+  if (key?.length !== SM4_BLOCK_BYTES || key.toString('base64') !== encoded) {
+    throw new TypeError('GDT_SECRET_KEY_BASE64 must be standard Base64 encoding exactly 16 bytes.')
+  }
+  return token => decryptGdtUserId(token, key)
+}
 
 export class GdtTokenDecryptionError extends Error {
   constructor() {
@@ -21,7 +28,7 @@ export class GdtTokenDecryptionError extends Error {
  * Returns the entire UTF-8 plaintext. No identity/time validation or login.
  * CBC alone does not authenticate a token or prevent replay/tampering.
  */
-export function decryptGdtToken(token: string): string {
+export function decryptGdtToken(token: string, key: Buffer): string {
   if (typeof token !== 'string' || token.length === 0 || token.length > MAX_GDT_TOKEN_LENGTH) {
     throw new GdtTokenDecryptionError()
   }
@@ -40,7 +47,7 @@ export function decryptGdtToken(token: string): string {
       throw new GdtTokenDecryptionError()
     }
 
-    const decipher = createDecipheriv('sm4-cbc', GDT_SM4_KEY, GDT_SM4_KEY)
+    const decipher = createDecipheriv('sm4-cbc', key, key)
     decipher.setAutoPadding(true)
     const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()])
     return new TextDecoder('utf-8', { fatal: true }).decode(plaintext)
@@ -51,8 +58,8 @@ export function decryptGdtToken(token: string): string {
 }
 
 /** Read the confirmed identity prefix only; the suffix has no expiry semantics yet. */
-export function decryptGdtUserId(token: string): string {
-  const plaintext = decryptGdtToken(token)
+export function decryptGdtUserId(token: string, key: Buffer): string {
+  const plaintext = decryptGdtToken(token, key)
   const separator = plaintext.indexOf(',')
   const userId = separator > 0 ? plaintext.slice(0, separator) : ''
   // Match host-login's textual, case-preserving identifier rules. Never trim,

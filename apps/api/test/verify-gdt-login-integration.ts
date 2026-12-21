@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createCipheriv, randomUUID } from 'node:crypto'
+import { randomBytes, createCipheriv, randomUUID } from 'node:crypto'
 
 import {
   createMySqlAuthenticationService, createMySqlHostLoginService,
@@ -8,9 +8,10 @@ import {
 import { createMySqlDatabase, readDatabaseConfig } from '@weaveoffice/database'
 
 import { createTransactionalTestDatabase } from '../../../scripts/test-database-fixtures.js'
+import { readApiServerRuntimeConfig } from '../src/config.js'
 import { createApiServer, type InjectResponse } from '../src/routes/index.js'
 
-const key = Buffer.from('MEQyQjE1N0E5RTE1Njk0Ng==', 'base64')
+const key = randomBytes(16)
 const database = createMySqlDatabase(readDatabaseConfig())
 const connection = await database.getConnection()
 const fixtureDatabase = createTransactionalTestDatabase(database, connection)
@@ -24,6 +25,9 @@ let failRefresh = false
 let checks = 0
 const api = createApiServer({
   authenticationMode: 'hybrid', authentication, hostLogin,
+  decryptGdtUserId: readApiServerRuntimeConfig({
+    AUTH_MODE: 'hybrid', GDT_SECRET_KEY_BASE64: key.toString('base64'),
+  }).decryptGdtUserId,
   accessRefresher: {
     async refresh(event) {
       assert.ok('sessionTokenHash' in event)

@@ -3,6 +3,13 @@
 `server.env.example`、`conversion.env.example` 和 `../../container/nginx.conf` 已逐项添加中文注释。
 保持原配置项名称，只替换值；env/Nginx 注释使用独立的 `#` 行，不要把说明文字混入配置值。
 
+## GDT 登录密钥
+
+使用 GDT 登录时，在每个环境的命名空间创建 Secret `weaveoffice-gdt`，键名为
+`GDT_SECRET_KEY_BASE64`。平台的明文输入框填写宿主提供的 Base64 字符串，解码后应为 16 字节。
+`weaveoffice-api.yaml` 已给 API 容器添加可选的 Secret 引用。已有工作负载需同步添加环境变量引用。
+更换密钥后滚动重启 API，具体步骤见 [GDT 登录说明](../../../docs/gdt-token-decryption.md)。
+
 ## 文件与挂载
 
 | 来源 | ConfigMap Key | 绑定服务 | 容器内挂载路径 |

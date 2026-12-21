@@ -6,6 +6,7 @@
 .env
 .env.*
 !.env.example
+deploy/container/.env
 deploy/container/weaveoffice.env
 deploy/container/conversion.env
 deploy/kubernetes/config/conversion.env

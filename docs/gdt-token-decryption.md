@@ -1,13 +1,40 @@
 # GDT token 解密与登录接口
 
-日期：2026-10-29。先完成解密，经用户确认逗号前为工号后，已接入登录；不处理逗号后内容的有效期。
+更新于 2026-12-21。
+
+## 按环境配置
+
+部署新 API 镜像前，请先确认各环境的宿主加密密钥。环境变量 `GDT_SECRET_KEY_BASE64`
+填写对应 16 字节 SM4 密钥的标准 Base64 字符串，共 24 个字符，末尾为 `==`。
+没有内置默认值。API 启动时读取一次，每个环境可以使用相同镜像。
+
+- 本地开发在根目录的 `.env` 中设置该变量。
+- Docker Compose 在 `deploy/container/.env` 或启动 Compose 的环境中设置，重建 API 容器。
+  避免将密钥写入与 Collaboration 共用的 `weaveoffice.env`。
+- K8s 在各环境的命名空间分别创建 Opaque Secret `weaveoffice-gdt`，键名为
+  `GDT_SECRET_KEY_BASE64`。控制台明文值或 YAML 的 `stringData` 中直接填写上述字符串。
+  使用 YAML 的 `data` 时，需要对上述字符串再做一层 Kubernetes 要求的 Base64 编码。
+  API 容器最终收到的值应为原始的 24 字符串。详见 [Kubernetes Secret](https://kubernetes.io/docs/concepts/configuration/secret/)。
+- [API Deployment 模板](../deploy/kubernetes/weaveoffice-api.yaml) 已添加可选的 `secretKeyRef`。
+  已有部署请在控制台给 API 容器的同名环境变量关联此 Secret 的键。无需为迁移 Job、其他服务
+  或共享 ConfigMap 配置密钥。轮换时与宿主协调切换，更新 Secret 后滚动重启所有 API 副本。
+  同一时刻每个进程只接受一个密钥，滚动期间新旧副本可能出现登录结果差异。
+- 不要将实际密钥写入仓库、浏览器配置或日志。旧版本的固定密钥在历史提交和旧镜像中仍可能存在，
+  若已用于实际环境，请与宿主方协调轮换。
+
+| 模式和配置 | 行为 |
+| --- | --- |
+| `local` | 忽略 GDT 密钥，不注册 GDT 接口，返回 404 |
+| `host` 或 `hybrid`，未设置或空白 | 其他登录照常工作，合法请求体的 GDT 登录返回 503 `GDT_LOGIN_NOT_CONFIGURED`，不修改会话 |
+| `host` 或 `hybrid`，非空但格式错误 | API 拒绝启动，错误标明变量名和格式要求 |
+| `host` 或 `hybrid`，格式正确 | 用本环境密钥解密，解密或工号格式校验失败返回 401 `GDT_TOKEN_INVALID` |
 
 ## 已实现
 
-服务端函数：`packages/auth/src/gdt-token.ts` 的 `decryptGdtToken(token)`。
+服务端函数：`packages/auth/src/gdt-token.ts` 的 `decryptGdtToken(token, key)`。
 
 - 使用 Node.js 原生 `crypto.createDecipheriv`，不新增 SM4 第三方依赖。
-- 密钥按用户要求暂时固定在服务端源码，Base64 解码后是 16 字节；不写入前端或普通日志。
+- API 在启动时解码密钥并创建解密函数，配置对象不保存明文密钥。
 - 用户提供的样例匹配 **SM4-CBC、PKCS#7 填充、IV 等于解码后的密钥**。
   ECB 尝试填充校验失败；CBC 解密结果重新加密后与原密文完全一致。
   这是样例验证出的兼容参数，不表示 SM4 具有统一默认模式。
@@ -16,18 +43,12 @@
 - 输入长度最多 4096 个字符，验证 Base64 规范编码、非空且为 16 字节整数倍的密文、
   PKCS#7 填充和 UTF-8。失败统一抛出 `GdtTokenDecryptionError`，错误不包含密钥、密文或明文。
 - 返回完整明文，不 JSON 解析、不按逗号拆分、不截取工号、不推断时间含义或有效期。
-  新增的 `decryptGdtUserId(token)` 在此基础上取第一个英文逗号前的工号，保留大小写和前导零，
+  新增的 `decryptGdtUserId(token, key)` 在此基础上取第一个英文逗号前的工号，保留大小写和前导零，
   要求 1～36 个字符，以字母或数字开头，其余允许字母、数字、`.`、`_`、`-`；不 trim 或转数字。
   缺少逗号、空工号、工号不合法一律拒绝，不将整段明文当作工号。
 
-用户样例的解密结果：
-
-```text
-w14645,20261029133928
-```
-
-确认工号为 `w14645`。尾部看起来是时间字符串，但其含义、时区、过期与防重放规则尚未确认，
-本次不据此拒绝请求；后半段为空、不是时间或包含其他逗号也不作解释。
+明文只解释首个英文逗号前的工号。后缀的含义、时区、过期与防重放规则尚未确认，
+当前不会校验后缀。
 
 ## 接口与会话
 
@@ -58,7 +79,7 @@ Content-Type: application/json
 
 ```json
 {
-  "user": {"userId":"w14645","userName":"数据库中的姓名"},
+  "user": {"userId":"test001","userName":"数据库中的姓名"},
   "sessionToken": "与weaveoffice_session相同的值"
 }
 ```
@@ -86,14 +107,10 @@ const { user, sessionToken } = await response.json()
 // 成功后再查询文档权限、初始化编辑器和建立 WebSocket。
 ```
 
-本次仅更新 API 镜像；原来已配置 host/hybrid 的环境不改 ConfigMap，不修改数据库结构，不升级
-第三方依赖，不需要更新 Web、Collaboration 或 Conversion。本地修改不等于已经部署到内网。
-
 ## 安全边界
 
 CBC 本身不提供身份来源／完整性保证或防重放能力；填充和 UTF-8 通过不能证明 token 未被修改。
-固定 IV、IV 与密钥相同只为匹配此样例，不应作为新协议的安全设计。当前硬编码密钥按用户要求
-暂用于接入；正式投产需评估密钥管理、轮换和 token 防重放，不应把密钥下发前端。
+固定 IV、IV 与密钥相同只为匹配此样例，不应作为新协议的安全设计。各环境独立配置密钥，仍需单独评估 token 防重放。
 后缀不校验意味着旧 token 仍可用于登录，不能将 Session 的 30 天默认有效期视为 GDT token 的
 有效期。原明文 host-login 入口仍然存在，两者同时开放并不消除其已有的身份冒用边界。
 响应体中的 `sessionToken` 可被调用方 JavaScript 读取，Cookie 的 HttpOnly 不会保护该副本。
@@ -113,7 +130,7 @@ npm run build
 ```
 
 解密专项不连接数据库，覆盖样例、重新加密比对、UTF-8、块边界、URL/Base64、超限、非法
-填充及工号规则。HTTP 专项使用模拟登录服务，验证真实样例的工号、JSON 参数、模式、Cookie、
+填充及工号规则。HTTP 专项使用模拟登录服务，使用独立测试密钥验证跨环境隔离、未配置密钥、工号、JSON 参数、模式、Cookie、
 Session 响应一致性、数据库姓名和异常分支。MySQL 专项使用唯一用户与独立回滚事务，
 验证返回的 Session 可认证、固定有效期／并发复用、
 两入口互通、多设备隔离、停用／未知用户、无隐式文档授权、切换通知失败重试、过期与退出；

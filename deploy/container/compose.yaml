@@ -43,6 +43,7 @@ services:
     environment:
       API_HOST: 0.0.0.0
       API_PORT: 3000
+      GDT_SECRET_KEY_BASE64: "${GDT_SECRET_KEY_BASE64:-}"
       COLLABORATION_INTERNAL_URL: http://collaboration:1234
       CONVERSION_INTERNAL_URL: http://conversion:3001
     expose:
