@@ -4,6 +4,9 @@ import { timingSafeEqual } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { OfficeConversionError, type OfficeConversionOperation } from '@weaveoffice/shared'
 import { CONVERSION_CONTENT_TYPE, readBoundedBody, type ConversionConfig } from '@weaveoffice/office-conversion'
+import { createConversionTrace, errorDetails, type ChildMessage } from './diagnostics.js'
+
+const operations: readonly OfficeConversionOperation[] = ['import-xls', 'import-xlsx', 'import-docx', 'export-xlsx', 'export-docx']
 
 export function createConversionServer(config: ConversionConfig) {
   let accepting = true, active = 0, queued = 0
@@ -16,17 +19,26 @@ export function createConversionServer(config: ConversionConfig) {
   }
   const server = createServer((req, res) => {
     if (req.method === 'GET' && ['/health', '/ready'].includes(req.url ?? '')) { json(res, accepting ? 200 : 503, { status: accepting ? 'ready' : 'stopping', service: 'weaveoffice-conversion', active, queued }); return }
+    const operation = operations.find(name => req.url === '/internal/convert/' + name) ?? null
+    const trace = createConversionTrace(req, operation, config, { active, queued })
+    res.setHeader('X-Request-Id', trace.requestId)
+    let cancelReason: 'client_disconnected' | 'deadline' | 'shutdown' | undefined
     void (async () => {
       if (!authorized(req.headers.authorization)) throw new OfficeConversionError('CONVERSION_ACCESS_DENIED', '转换服务访问被拒绝。', 401)
-      const operation = req.url?.replace('/internal/convert/', '') as OfficeConversionOperation
-      if (req.method !== 'POST' || !req.url?.startsWith('/internal/convert/') || !['import-xls', 'import-xlsx', 'import-docx', 'export-xlsx', 'export-docx'].includes(operation)) throw new OfficeConversionError('CONVERSION_ROUTE_NOT_FOUND', '转换接口不存在。', 404)
+      trace.stage('route')
+      if (req.method !== 'POST' || !operation) throw new OfficeConversionError('CONVERSION_ROUTE_NOT_FOUND', '转换接口不存在。', 404)
+      trace.stage('admission')
       if (!accepting || active >= config.maxConcurrentTasks && queued >= config.maxQueuedTasks) throw new OfficeConversionError('CONVERSION_BUSY', '转换服务繁忙，请稍后重试。', 503)
+      trace.stage('protocol')
       if (req.headers['content-type'] !== CONVERSION_CONTENT_TYPE) throw new OfficeConversionError('CONVERSION_PROTOCOL_INVALID', '转换协议不匹配。', 400)
-      const started = Date.now()
       const abort = new AbortController()
-      const disconnected = () => { if (!res.writableEnded) abort.abort() }
+      const disconnected = () => {
+        if (res.writableEnded) return
+        cancelReason ??= accepting ? 'client_disconnected' : 'shutdown'
+        abort.abort()
+      }
       res.once('close', disconnected)
-      const deadline = setTimeout(() => { abort.abort() }, config.taskTimeoutMs)
+      const deadline = setTimeout(() => { cancelReason ??= 'deadline'; abort.abort() }, config.taskTimeoutMs)
       let admitted = false
       let child: ChildProcess | undefined
       const reapChild = async () => {
@@ -39,6 +51,7 @@ export function createConversionServer(config: ConversionConfig) {
       }
       try {
         if (active >= config.maxConcurrentTasks) {
+          trace.stage('queue')
           queued++
           try {
             await new Promise<void>((resolve, reject) => {
@@ -52,6 +65,7 @@ export function createConversionServer(config: ConversionConfig) {
         admitted = true
         if (!accepting) throw new OfficeConversionError('CONVERSION_BUSY', '转换服务正在停止，请稍后重试。', 503)
         abort.signal.throwIfAborted()
+        trace.stage('receive')
         const input = await new Promise<Buffer>((resolve, reject) => {
           const cancel = () => reject(new OfficeConversionError('CONVERSION_TIMEOUT', '文件接收超时或已取消。', 504))
           abort.signal.addEventListener('abort', cancel, { once: true })
@@ -61,10 +75,13 @@ export function createConversionServer(config: ConversionConfig) {
         })
         abort.signal.throwIfAborted()
         if (!accepting) throw new OfficeConversionError('CONVERSION_BUSY', '转换服务正在停止，请稍后重试。', 503)
+        trace.requestBody.frameBytes = input.byteLength
+        trace.stage('startChild')
         const process = fork(fileURLToPath(new URL('./child.ts', import.meta.url)), [], {
           execArgv: ['--import', 'tsx', `--max-old-space-size=${config.childHeapMb}`], serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
           env: { PATH: globalThis.process.env.PATH, NODE_ENV: 'production' },
         })
+        trace.child.pid = process.pid
         child = process
         children.add(process)
         const result = await new Promise<Uint8Array>((resolve, reject) => {
@@ -72,11 +89,25 @@ export function createConversionServer(config: ConversionConfig) {
           const finish = (error?: unknown, data?: Uint8Array) => { if (settled) return; settled = true; abort.signal.removeEventListener('abort', cancel); error ? reject(error) : resolve(data!); process.kill('SIGKILL') }
           const cancel = () => finish(new OfficeConversionError('CONVERSION_TIMEOUT', '文件转换超时或已取消，请稍后重试。', 504))
           abort.signal.addEventListener('abort', cancel, { once: true })
-          process.once('error', () => finish(new OfficeConversionError('CONVERSION_FAILED', '转换进程启动失败。')))
-          process.once('exit', () => finish(new OfficeConversionError('CONVERSION_FAILED', '转换进程异常退出，请检查资源配置。')))
-          process.once('message', (message: { data?: Uint8Array; error?: { code: string; message: string; statusCode: number } }) => {
-            if (message.error) finish(new OfficeConversionError(message.error.code, message.error.message, message.error.statusCode))
-            else if (message.data instanceof Uint8Array && message.data.byteLength <= config.maxOutputBytes) finish(undefined, message.data)
+          process.once('error', error => {
+            if (settled) return
+            trace.child.details = errorDetails(error)
+            finish(new OfficeConversionError('CONVERSION_FAILED', '转换进程启动失败。'))
+          })
+          process.once('exit', (code, signal) => {
+            // The normal cleanup SIGKILL must not be mistaken for a worker crash.
+            if (settled) return
+            trace.child.exitCode = code
+            trace.child.exitSignal = signal
+            finish(new OfficeConversionError('CONVERSION_FAILED', '转换进程异常退出，请检查资源配置。'))
+          })
+          process.on('message', (message: ChildMessage) => {
+            if (settled) return
+            if ('stage' in message) { trace.progress(message); return }
+            if ('error' in message) {
+              trace.child.details = message.details
+              finish(new OfficeConversionError(message.error.code, message.error.message, message.error.statusCode))
+            } else if (message.data instanceof Uint8Array && message.data.byteLength <= config.maxOutputBytes) finish(undefined, message.data)
             else finish(new OfficeConversionError('CONVERSION_PROTOCOL_INVALID', '转换进程返回数据无效。', 502))
           })
           process.send({ input, operation, config }, error => { if (error) finish(error) })
@@ -86,7 +117,7 @@ export function createConversionServer(config: ConversionConfig) {
         // Publish success only after capacity is actually available again.
         res.writeHead(200, { 'content-type': CONVERSION_CONTENT_TYPE, 'cache-control': 'no-store' })
         res.end(result)
-        console.log('Office conversion completed.', { operation, elapsedMs: Date.now() - started, inputBytes: input.byteLength, outputBytes: result.byteLength })
+        trace.completed(result.byteLength)
       } finally {
         // Always reap the child before releasing capacity, including failed tasks.
         await reapChild()
@@ -100,8 +131,9 @@ export function createConversionServer(config: ConversionConfig) {
       }
     })().catch((error: unknown) => {
       const classified = error instanceof OfficeConversionError ? error : new OfficeConversionError('CONVERSION_FAILED', '文件转换失败，请稍后重试。')
-      console.warn('Office conversion rejected.', { code: classified.code, statusCode: classified.statusCode })
-      if (!res.headersSent && !res.destroyed) {
+      const canRespond = !res.headersSent && !res.destroyed
+      trace.failed(error, classified, canRespond, cancelReason)
+      if (canRespond) {
         if (!req.complete) res.once('finish', () => req.destroy())
         json(res, classified.statusCode, { error: { code: classified.code, message: classified.message } })
       }

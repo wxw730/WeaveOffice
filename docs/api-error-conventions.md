@@ -1,6 +1,6 @@
 # WeaveOffice 错误码与用户提示约定
 
-最后更新：2026-10-12
+最后更新：2026-12-24
 
 ## API 错误格式
 
@@ -17,6 +17,24 @@
 
 `code` 供客户端逻辑、日志和自动化测试判断，不随展示文案调整；`message` 必须是适合直接阅读的
 简体中文，不包含堆栈、SQL、内部路径或底层依赖错误。
+
+## 在 K8s 中排查 API 请求
+
+API 进程在响应结束后向标准输出写入单行 JSON。在 API 容器日志中搜索 `"event":"api_request"` 和
+`"statusCode":401`，也可以按客户端响应头 `X-Request-Id` 对应的 `requestId` 查找某一次请求。
+如果请求在网关或 Nginx 被拒绝，未到达 API，应查对应代理的访问日志。
+
+下面摘录了一次未携带会话 Cookie 的请求。
+
+```json
+{"event":"api_request","method":"GET","path":"/api/v1/auth/me","statusCode":401,"sessionCookiePresent":false,"sessionTokenReadable":false,"requestBody":null,"responseBody":{"error":{"code":"AUTHENTICATION_REQUIRED","message":"请先登录后再继续操作。"}}}
+```
+
+- 200 只输出摘要，包含路由模板、请求方法、状态码、时间、耗时和请求 ID。其余状态码（包括 201、204）还记录路径参数、查询参数、请求体和响应体预览。没有请求体或响应体时对应字段为 `null`。
+- `sessionCookiePresent` 表示 API 收到会话 Cookie，`sessionTokenReadable` 表示能从中解析出非空凭证。两项均为真也不能证明会话有效。
+- `bodyParseError` 的 `invalid_body` 和 `too_large` 分别表示请求体解析失败和超出大小限制。此时不记录原始请求体。`validationTarget` 标识参数校验失败的位置（`body`、`query` 或 `params`）。
+- 密码、令牌、用户名、文档标题等字段会脱敏，工号最多显示末四位。鉴权接口的请求体和查询参数只展示脱敏工号，其余值隐藏。二进制只记录类型标记和字节数。
+- 每个预览字段单独处理，最多展开 5 层、80 个条目，每个数组最多预览 12 项，字符串最多保留 512 个字符。序列化后超过 3 KiB 的预览只展示片段并标记 `truncated`。日志仍可能含业务参数，应限制访问范围。
 
 ## 前端展示规则
 

@@ -1,9 +1,15 @@
 # WeaveOffice 开发路线图与技术栈
 
-最后更新：2026-12-21
+最后更新：2026-12-24
 
 本文档记录当前已经确定的产品方向、技术选型、实施顺序和阶段验收标准。开始新的开发阶段前，
 应先阅读本文件和 `docs/collaborative-sheet-plan.md`，并在阶段完成后更新进度。
+
+2026-12-24 Conversion 增加转换失败阶段、子进程退出、超时取消和图片回调诊断。
+K8s 日志字段及部署范围见[转换服务说明](./office-conversion-service.md)。
+
+2026-12-23 Collaboration 1.5.8 增加单连接有限流水线、无写出进展分级背压、按类型统计及 Linux TCP 异常采样。
+沿用现有消息顺序、心跳和保存机制。更新、回退和验收见[协作广播说明](./collaboration-broadcast.md)。
 
 2026-12-21 API 启动时读取 GDT 登录环境密钥。各环境独立配置，无内置密钥。
 K8s 仅 API Deployment 引用对应 Secret，见 [GDT 登录说明](./gdt-token-decryption.md)。

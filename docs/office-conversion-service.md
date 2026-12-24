@@ -32,6 +32,27 @@ Redis、BullMQ 或数据库任务表。沿用 Univer OSS 1.0.3 和既有转换�
 鉴权，只在既有保存队列维护两个计数器。确认不等待对象存储快照合并；MySQL 增量已经保存即可。
 仍然执行 AUD-02 的暂停房间/用户手动恢复/空房间释放规则，不修改其正常流程。
 
+## 在 K8s 控制台排查转换失败
+
+2026-12-24 起，更新 Conversion 镜像即可启用单行 JSON 诊断，无需新增环境变量。在 Conversion
+容器日志中搜索 `"event":"conversion_failed"`，按时间和 `operation` 定位导入或导出。每次内部请求
+有独立的 `requestId`，对应 Conversion 返回给 API 的 `X-Request-Id`，与浏览器看到的 API 请求 ID 独立。
+任务成功时搜索 `conversion_completed`。服务配置、监听或停止失败时搜索 `conversion_service_failed`。
+
+| 排查方向 | 日志字段和含义 |
+| --- | --- |
+| 鉴权或协议 | `failedStage` 为 `authorization`、`route` 或 `protocol`，检查 `authorizationPresent` 和 `protocolMatched`。凭证存在也可能校验失败 |
+| 繁忙或排队 | `admission`、`queue`，对照 `capacityAtArrival` 的运行数和排队数、`maxConcurrentTasks`、`maxQueuedTasks` |
+| 文件处理 | `receive`、`startChild`、`unpack`、`validateInput`、`archiveCheck`、`import`、`encode`、`decode`、`modelCheck`、`export`、`pack`、`outputCheck`。413 时可结合错误消息和 `limits` 检查资源限制 |
+| 图片回调 | `fetchImage` 表示子进程报告了图片读取失败。查看 `imageElapsedMs` 和收到响应时的 `imageHttpStatus`，网络错误可查看 `systemCode`。若整项任务先超时，最后阶段可能仍为 `export` |
+| 超时或取消 | `cancelReason` 的 `deadline`、`client_disconnected`、`shutdown` 分别表示达到任务期限、调用方连接断开、服务正在停止。调用方通常是 API |
+| 子进程异常 | 查看 `childPid`、`childExitCode`、`childExitSignal`、`errorType` 和 `locations`。正常回收不会标记为异常退出。判断 OOM 还需结合容器内存和系统事件 |
+
+`elapsedMs` 为总耗时，`stageMs` 按主进程收到进度通知的时间估算，含进程通信和回收开销。
+`requestBody` 仅记录二进制标记、已接收完整帧的字节数和成功拆包后的文件或快照字节数。
+`responseBody` 为脱敏后的错误响应预览。连接已断开时，`canRespond=false`、`responseBody=null`，
+`statusCode` 仅表示服务端归类。健康探针不逐次写日志。日志不输出原文件、工作表名、令牌或图片签名链接。
+
 ## 隔离与资源限制（AUD-09）
 
 转换任务真正运行在独立 Node 子进程，不只把同步 CPU 工作包进 async。每个任务完成、失败、超时、

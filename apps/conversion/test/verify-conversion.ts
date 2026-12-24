@@ -70,6 +70,13 @@ const clientOptions = { baseUrl, token: config.token, imageSigningToken: 'api-on
 const client = createOfficeConversionClient(clientOptions)
 const callbackReplica = createOfficeConversionClient(clientOptions)
 const readAccess = { currentUserId: 'conversion-owner', isOwner: true }
+// Capture only this service's warning lines, leaving the regression output visible.
+const warnings: string[] = []
+const warn = console.warn
+console.warn = (...args: unknown[]) => {
+  if (typeof args[0] === 'string' && args[0].startsWith('{"event":"conversion_failed"')) warnings.push(args[0])
+  warn(...args)
+}
 let corpusCount = 0, roundtripCount = 0, utf16ImportCount = 0
 try {
   const legacy = await client.importOffice('xls', createXlsFixture(true), '旧版导入.xls')
@@ -180,8 +187,19 @@ try {
   }
   await assert.rejects(client.importOffice('xlsx', xlsx, 'busy.xlsx'), (error: unknown) => error instanceof OfficeConversionError && error.code === 'CONVERSION_BUSY')
   await first
-  assert.equal((await fetch(`${baseUrl}/internal/convert/import-xlsx`, { method: 'POST' })).status, 401)
-  await assert.rejects(client.importOffice('xlsx', new Uint8Array([1, 2, 3]), 'bad.xlsx'), (error: unknown) => error instanceof OfficeConversionError && error.statusCode === 400)
+  const denied = await fetch(`${baseUrl}/internal/convert/import-xlsx`, { method: 'POST' })
+  assert.equal(denied.status, 401)
+  const deniedLog = JSON.parse(warnings.at(-1)!)
+  assert.equal(deniedLog.requestId, denied.headers.get('x-request-id'))
+  assert.equal(deniedLog.failedStage, 'authorization')
+  assert.equal(deniedLog.authorizationPresent, false)
+  assert.deepEqual(deniedLog.responseBody, await denied.json())
+  const invalidRoute = await fetch(`${baseUrl}/internal/convert/PRIVATE?token=PRIVATE`, {
+    method: 'POST', headers: { authorization: `Bearer ${config.token}` },
+  })
+  assert.equal(invalidRoute.status, 404)
+  assert.equal(JSON.parse(warnings.at(-1)!).failedStage, 'route')
+  await assert.rejects(client.importOffice('xlsx', Buffer.from('PRIVATE'), 'PRIVATE.xlsx'), (error: unknown) => error instanceof OfficeConversionError && error.statusCode === 400)
   config.taskTimeoutMs = 100
   await assert.rejects(client.importOffice('xlsx', xlsx, 'timeout.xlsx'), (error: unknown) => error instanceof OfficeConversionError && error.code === 'CONVERSION_TIMEOUT')
   config.taskTimeoutMs = 60_000
@@ -251,6 +269,14 @@ try {
     assert.equal(callbackPeak, config.maxImageFetches, 'Image callback concurrency must be bounded')
   } finally { callbackDelay = 0; jobImages.delete(imageDocumentId) }
 
+  // A failing image callback should identify the HTTP status without disclosing the signed URL.
+  await assert.rejects(client.exportOffice('docx', encodeInitialDocumentUpdate(imageFixture.document),
+    { documentId: 'PRIVATE' }), OfficeConversionError)
+  const imageLog = JSON.parse(warnings.at(-1)!)
+  assert.equal(imageLog.failedStage, 'fetchImage')
+  assert.equal(imageLog.imageHttpStatus, 403)
+  assert.ok(imageLog.imageElapsedMs >= 0)
+
   // Actual byte guards, not trusted ZIP declarations; keep fixtures deliberately small.
   const archive = new JSZip().file('xl/worksheets/sheet1.xml', '<worksheet><c/><c/><c/></worksheet>')
   const archiveBytes = await archive.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
@@ -279,8 +305,25 @@ try {
   await assert.rejects(client.exportOffice('xlsx', encodeInitialWorkbookUpdate((await importXlsxWorkbook(new Uint8Array(await twoCells.xlsx.writeBuffer() as ArrayBuffer), { fileName: 'two.xlsx' })).workbook), { readAccess }), (error: unknown) => error instanceof OfficeConversionError && error.code === 'CONVERSION_RESOURCE_LIMIT')
   config.limits.maxStyledCells = originalStyledLimit
   assert.throws(() => readConversionConfig({ CONVERSION_MAX_CONCURRENT_TASKS: '-1' }), TypeError)
+  const records = warnings.map(line => {
+    assert.ok(!line.includes('\n') && !line.includes('PRIVATE') && !line.includes(config.token))
+    assert.ok(!line.includes('/internal/conversion/images/') && !line.includes('Bearer '))
+    const record = JSON.parse(line)
+    assert.equal(record.event, 'conversion_failed')
+    assert.equal(typeof record.stageMs[record.failedStage], 'number')
+    assert.ok(!record.childExitSignal, 'expected cleanup must not be logged as a crash')
+    return record
+  })
+  assert.equal(new Set(records.map(record => record.requestId)).size, records.length)
+  assert.ok(records.some(r => r.failedStage === 'archiveCheck' && r.requestBody.payloadBytes === 7 &&
+    r.responseBody.error.code === 'XLSX_FILE_INVALID' && r.childPid > 0))
+  assert.ok(records.some(r => r.failedStage === 'modelCheck' && r.limits.maxStyledCells === 1))
+  assert.ok(records.some(r => r.failedStage === 'admission' && r.capacityAtArrival.queued === 1))
+  assert.ok(records.some(r => r.cancelReason === 'deadline' && r.taskTimeoutMs === 100))
+  assert.ok(records.some(r => r.cancelReason === 'client_disconnected' && !r.canRespond && r.responseBody === null))
   console.log('Independent conversion regression passed.', { corpusCount, roundtripCount, utf16ImportCount, blankStyles: [500, 322], auth: true, overload: true, timeoutRecovery: true, cancellationRecovery: true, boundedQueue: true, imageConcurrency: callbackPeak, viewPermissions: true, budgets: true })
 } finally {
+  console.warn = warn
   await service.close()
   callback.closeAllConnections()
   await new Promise<void>(resolve => callback.close(() => resolve()))

@@ -9,7 +9,7 @@ import { writeUpdate } from 'y-protocols/sync'
 import type { WebSocket } from 'ws'
 import * as Y from 'yjs'
 import { parseCollaborationRoomName } from '@weaveoffice/shared'
-import { BroadcastScheduler, BroadcastWriter, emptyBroadcastWindow } from './broadcast-writer.js'
+import { BroadcastScheduler, BroadcastWriter, emptyBroadcastWindow, type FrameKind } from './broadcast-writer.js'
 import type { SocketDiagnostics } from './socket-diagnostics.js'
 
 const AWARENESS_WINDOW_MS = 20
@@ -63,7 +63,7 @@ export class BroadcastRoom extends Y.Doc implements WSSharedDoc {
       writeUpdate(encoder, update)
       this.window.contentBroadcasts++
       this.window.contentDeliveries += this.writers.size
-      this.broadcast(encoding.toUint8Array(encoder))
+      this.broadcast(encoding.toUint8Array(encoder), 'content')
     })
   }
 
@@ -92,11 +92,12 @@ export class BroadcastRoom extends Y.Doc implements WSSharedDoc {
 
   sendOrdered(ws: WebSocket, frame: Uint8Array): void {
     this.flushPresence()
-    this.writers.get(ws)?.enqueue(frame)
+    // The protocol uses one-byte tags for sync, awareness and application controls.
+    this.writers.get(ws)?.enqueue(frame, frame[0] === 0 ? 'sync' : frame[0] === 1 ? 'awareness' : 'control')
   }
 
-  private broadcast(frame: Uint8Array): void {
-    for (const writer of this.writers.values()) writer.enqueue(frame)
+  private broadcast(frame: Uint8Array, kind: FrameKind): void {
+    for (const writer of this.writers.values()) writer.enqueue(frame, kind)
   }
 
   private readonly onPresence = ({ added, updated, removed }: Changes, origin: WebSocket | null): void => {
@@ -140,7 +141,7 @@ export class BroadcastRoom extends Y.Doc implements WSSharedDoc {
     this.clearPresence()
     this.window.awarenessBroadcasts++
     this.window.awarenessDeliveries += this.writers.size
-    this.broadcast(encoding.toUint8Array(frame))
+    this.broadcast(encoding.toUint8Array(frame), 'awareness')
   }
 
   private clearPresence(): void {
@@ -155,12 +156,14 @@ export class BroadcastRoom extends Y.Doc implements WSSharedDoc {
     this.windowStart = now
     const counters = this.window
     this.window = emptyBroadcastWindow()
-    if (!Object.values(counters).some(Boolean) || windowMs <= 0) return
+    if (windowMs <= 0 || (!Object.values(counters).some(value => typeof value === 'number' && value > 0)
+      && !Object.values(counters.completedByType).some(Boolean))) return
     try {
       console.info(JSON.stringify({
         event: 'collaboration_broadcast_throughput', timestamp: new Date().toISOString(),
         instanceId: this.instanceId, pid: process.pid, broadcastRoomId: this.broadcastRoomId,
         documentId: parseCollaborationRoomName(this.name), connections: this.writers.size,
+        socketPipeline: process.env.COLLABORATION_SOCKET_PIPELINE !== 'false',
         windowMs, ...counters, framesPerSecond: counters.framesSubmitted * 1000 / windowMs,
         bytesPerSecond: counters.bytesSubmitted * 1000 / windowMs,
       }))

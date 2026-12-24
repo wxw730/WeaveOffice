@@ -1,14 +1,14 @@
 # 协作广播优化与验证
 
-更新于 2026-12-18。前期定位见 [CPU Profile 分析](./collaboration-cpu-profile-analysis-2026-12-16.md)。
+更新于 2026-12-23。前期定位见 [CPU Profile 分析](./collaboration-cpu-profile-analysis-2026-12-16.md)。
 
 ## 更新与回退
 
-1. 确认房间没有待保存增量，按原有固定分片运维流程更新所有 Collaboration 副本。
-   更新 Web 后刷新已有页面。旧页面仍可连接，但会继续回传收到的状态。
-2. 使用独立工具 v1.4.0，复制原有的 users.txt 和自定义配置。命令行参数不变。
-   已部署上一版广播优化时，本次心跳改动只需更新 Collaboration 和压测工具。浏览器自动回显 Ping 载荷。
-   单独更新服务端不会消除旧客户端的上行回传。无需更新 API、Conversion、DDL 或分片表。
+1. 从 1.5.7 升级只需更新 Collaboration 各固定分片，沿用已有 Web 和压测工具 v1.4.0。
+   等待待保存增量清空，按原有分片流程更新。无需 DDL 或其他服务的镜像改动。
+2. 1.5.8 默认开启有限流水线。检查吞吐日志中的 `socketPipeline`。
+   在 `server.env` 设置 `COLLABORATION_SOCKET_PIPELINE=false` 并重启，可切回上一批回调全部完成再写下一批的模式，
+   保留分级告警、消息统计和 TCP 采样。配置仅影响采用批处理的房间。
 3. 服务端批处理默认开启。需要隔离服务端改动时，在 server.env 设置
    `COLLABORATION_BROADCAST_BATCHING=false`，按原流程重启协作副本恢复依赖库的即时广播。
    这会关闭房间广播统计和批量写出背压控制。心跳和关闭日志保留。Web 和工具可保留本地状态过滤。环境启用了依赖库的旧
@@ -25,13 +25,14 @@
   初始持久化状态在注册连接前直接发送。Yjs 合并规则、保存确认条件和 45 秒保护阈值不变。
 - 各连接约 5ms 聚集写出，同一连接每轮最多 32 帧、256 KiB，大帧单独处理。
   多个连接轮转，约 2ms 后让出事件循环。时间均为调度目标，压缩、网络和主线程繁忙会进一步延迟。
-- 每条连接只允许一批广播帧在写出。当前批次的发送回调全部完成、底层 Socket 可写后，
-  再将这条连接放回调度队列。遇到 `writableNeedDrain` 时等待 `drain`，
-  两个条件到达的先后顺序不影响恢复。其间新帧按顺序排队，其他连接继续发送。
-  这可以减少交给 ws 库的未完成写入。长期无法恢复的连接仍会触发保护。
+- 1.5.8 按连接保持原顺序调用 ws.send，允许上一批还有未完成的写回调。
+  每条连接最多在途 64 帧、256 KiB 应用数据。超出软预算的大同步帧必须单独写出。
+  Socket 需要 drain 时停止提交，等待 drain 后按剩余在途预算调度，帧上限暂收紧到 8。
+  已提交的帧不会被取消。写出完成后逐步增加额度，完全排空后恢复默认上限。
+  各连接共享轮转调度器，单个连接等待期间不占用其他连接的发送额度。
 - 远端高亮、占用和解锁可能稍晚。并发抢占沿用较小连接 ID 获胜的软锁规则，
   若双方在收到占用前就提交，最终值由 Yjs 合并决定，无法保证保留同一格的两个输入。
-- 单连接待发及正在写出的帧超过 2048 条，或待发数据加 ws 缓冲量超过 128 MiB，
+- 单连接待发及正在写出的帧超过 2048 条，或待发字节加上在途应用字节和 ws 缓冲量两者中的较大值超过 128 MiB，
   将以 1013 关闭该连接，避免继续累积。重连需重新同步，压测工具按原策略停止。
   暂停、关闭或权限撤销可能中断未确认的输入，不能仅凭客户端一致判定数据已持久化。
   原有异常空房间释放可能丢弃未保存增量的策略仍在，关注 Discarding unsaved increments。
@@ -49,12 +50,20 @@
 | awarenessDeliveries / contentDeliveries | 广播目标连接次数，含发送方，未扣除随后断开的连接 |
 | framesSubmitted / bytesSubmitted | 调用 ws.send 提交的帧和应用层字节，含同步与控制帧，不代表对端已处理 |
 | framesPerSecond / bytesPerSecond | 上述提交数按实际窗口长度换算 |
+| submittedByType / submittedBytesByType / completedByType | 每类提交帧数、提交应用字节、成功写回调帧数。提交和回调可能跨窗口 |
+| inFlightFramesMax / inFlightBytesMax / writeCallbackMsMax | 本窗口新提交时单连接最大在途帧数、应用字节数，以及成功回调的最长等待毫秒数 |
+| slowEpisodes / slowRecoveries | 本窗口首次检测到停滞和重新出现写出进展的次数 |
 | writeBatches / multiFrameBatches | 写出轮数、其中包含多帧的轮数。受压缩影响，不能当作系统调用次数 |
-| queueFramesMax / queueBytesMax | 单连接待发及写出中帧峰值、排队和 ws 缓冲合计字节峰值 |
+| queueFramesMax / queueBytesMax | 单连接待发及写出中帧峰值、按 128 MiB 保护线口径计算的字节峰值 |
 | queuePeakConnectionId | 本窗口首次达到最高帧数的连接标识。不同窗口可能对应不同连接 |
 | drainWaits / pressureRecoveries | 等待底层 drain 次数、积压达到 128 帧后完全清空的次数 |
 | queueWaitMsMax / awarenessWaitMsMax | 最长写出排队时间、状态合并等待时间，单位为毫秒 |
 | schedulerYields / sendErrors / slowDisconnects | 主动让出次数、写出错误、超限断开次数 |
+
+分类包括 `awareness` 在线状态、`content` 文档增量广播、`sync` 协议初始同步与回复、
+`control` 保存状态等应用控制消息。只统计进入 BroadcastWriter 的帧。WebSocket Ping/Pong、
+连接注册前直接写出的消息不在其中。单连接日志的 `queuedByType` 和 `inFlightByType` 分别统计待发和在途帧，
+两者之和对应连接积压，不能把提交次数当成客户端确认。四类消息都保留原有顺序，不额外合并和丢弃状态帧。
 
 ## 单连接排查
 
@@ -65,6 +74,8 @@
 | 事件 | 触发与判断 |
 | --- | --- |
 | `collaboration_socket_backpressure` | 同一次积压首次到达 128、512、1024、1536、2048 帧时记录 `high`。排空后记录 `recovered` 并重新计数。拒绝下一帧时记录 `disconnect` 和触发项 `frames` 或 `bytes` |
+| `collaboration_socket_slow` | 有待发或在途帧时，每 500 ms 检查一次。3、5、10 秒无成功写回调分别收紧在途帧上限到 16、4、1，此后每 10 秒记录一次。恢复成功写出时记录 recovered。无新增断开定时器 |
+| `collaboration_socket_tcp` | 停滞、心跳延迟或积压超限时按需异步采样。按 connectionId 和 requestedAt 对齐，可能晚于关闭日志 |
 | `collaboration_socket_heartbeat_delayed` | 30 秒检查时首次缺少有效 Pong，保留连接并发出第二个 Ping |
 | `collaboration_socket_heartbeat_recovered` | 第二次检查前收到原探测或重试的匹配 Pong，清零连续超时。用 `recoveredSequence`、`recoveredRttMs` 定位回复，`recoveryElapsedMs` 从首次发起探测算起 |
 | `collaboration_socket_heartbeat_timeout` | 连续两次超时，按 4008 发起关闭。查看 `probes` 中两次探测的序号、已过时间、写回调耗时和 RTT |
@@ -78,6 +89,26 @@
 例如 `serverCloseCode=1013`、`closeCode=1006` 表示本端因队列超限请求关闭，最终未收到有效关闭帧。
 `closeCode` 是服务端本地观察值，对端报告的数字可能不同。没有本端关闭意图且异常断线时，
 `initiatedBy=unknown`，需要关联代理和客户端日志。排查时先看批量退出前的第一条异常。
+
+### 如何判断写出停在哪里
+
+1. 对照 `noProgressMs`、`lastWriteStartedAgoMs`、`oldestInFlightMs`、`inFlightBytes`、`waitingDrain`、
+   `socketWritableCorked` 和 `wsSenderBufferedBytes`。最后一项根据 ws 8 的 bufferedAmount 减去 Socket writableLength 估算。
+   `socketBytesWritten`、`socketBytesRead` 是本端累计计数，不能证明远端收到。慢连接 recovered 表示重新出现写回调，
+   backpressure 的 recovered 才表示达到过 128 帧的积压已经排空。
+2. Linux 按本地与远端地址及端口精确匹配 /proc/net/tcp 或 tcp6。进程内共享扫描，每种表最多每秒一次，
+   每次最多读取 4 MiB，读取超时 2 秒。不记录地址、端口和原始系统行。最新已完成采样保存在
+   `lastTcpSample`，注意 sampledAt 与当前事件的时间差。只有 tcpStatus=ok 才能解释数值。
+   unsupported 表示非 Linux，no_endpoint 表示地址不可用，not_found 表示连接已消失或没有匹配行，
+   unavailable 表示不可读取或读取超时，scan_limit 表示达到扫描预算，malformed 表示字段不匹配。
+3. `tcpState` 为内核十六进制状态，01 表示 ESTABLISHED。`tcpSendQueueBytes` 包括未确认数据，
+   `tcpReceiveQueueBytes` 表示接收队列。对照连续样本检查发送队列是否增长。
+   `tcpTimerActive=1` 表示重传计时器活动，4 表示零窗口探测计时器活动。
+   `tcpUnrecoveredRto` 是当前未恢复的重传超时计数，不代表累计丢包量。
+   `tcpZeroWindowProbes` 源自内核 probes_out，只在零窗口探测上下文解释，不能由单个样本判定故障。
+   详见 [Linux 内核字段说明](https://docs.kernel.org/networking/proc_net_tcp.html)。
+4. 这些数据只反映 Collaboration 到直接 TCP 对端的一段。代理转发时，对端接收窗口受限也可能由下游停读引起。
+   定位 Nginx 内部、代理到客户端一段仍需代理记录和压测心跳明细。采样失败不会中断发送。
 
 ### 双端心跳核对
 
@@ -97,6 +128,11 @@
    客户端从未收到带标识的 Ping 时没有连接 ID，不能靠日志缺行推断丢包。
 
 ## 验证范围
+
+1.5.8 本机回环验证使用 100 个编辑端、两个观察端，每人每 3 秒编辑一次，共 20 轮。
+对一个观察端的服务端 Socket 额外 cork 约 6.2 秒，另一观察端期间收到 207 次写入。
+慢连接峰值 421 帧，检测到 3 秒、5 秒停滞后恢复并清空。所有原连接和一个新加入端的 2000 个值一致。
+本次只验证内存文档和发送恢复，未经过 Nginx、外部数据库或 K8s。
 
 运行 `npm run verify:broadcast` 检查快速编辑、心跳、同一时钟移除、队列隔离、轮转、
 新加入和断线。运行 `npm test --prefix tools/collaboration-load-test` 检查独立工具。

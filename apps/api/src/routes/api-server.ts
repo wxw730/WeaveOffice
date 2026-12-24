@@ -6,6 +6,7 @@ import express, {
   type Request,
   type Response,
 } from 'express'
+import { logApiRequest, sendApiPayload } from './request-logging.js'
 
 interface RouteTypes {
   Body?: unknown
@@ -223,7 +224,7 @@ function createReply(response: Response): ApiReply {
       return reply
     },
     send(payload) {
-      response.send(payload)
+      sendApiPayload(response, payload)
       return reply
     },
     type(contentType) {
@@ -235,7 +236,7 @@ function createReply(response: Response): ApiReply {
 }
 
 function sendValidationError(response: Response): void {
-  response.status(400).json({
+  sendApiPayload(response.status(400), {
     error: {
       code: 'REQUEST_VALIDATION_FAILED',
       message: '请求参数格式不正确。',
@@ -259,20 +260,8 @@ class ExpressApiServer implements ApiServer {
   constructor(logger: boolean) {
     this.app = express()
     this.app.disable('x-powered-by')
+    if (logger) this.app.use(logApiRequest)
     this.app.use(express.json({ limit: '1mb' }))
-
-    if (logger) {
-      this.app.use((request, response, next) => {
-        const startedAt = performance.now()
-        response.once('finish', () => {
-          const elapsed = (performance.now() - startedAt).toFixed(1)
-          console.log(
-            `${request.method} ${request.originalUrl} ${response.statusCode} ${elapsed}ms`,
-          )
-        })
-        next()
-      })
-    }
   }
 
   addContentTypeParser(
@@ -325,7 +314,7 @@ class ExpressApiServer implements ApiServer {
     this.finalized = true
 
     this.app.use((_request, response) => {
-      response.status(404).json({
+      sendApiPayload(response.status(404), {
         error: { code: 'NOT_FOUND', message: '请求的接口不存在。' },
       })
     })
@@ -343,8 +332,17 @@ class ExpressApiServer implements ApiServer {
         const isBodyTooLarge = status === 413
         const isInvalidJson = status === 400
 
-        if (status >= 500) this.log.error(error, 'Unhandled API request error.')
-        response.status(status).json({
+        if (isBodyTooLarge || isInvalidJson) {
+          response.locals.bodyParseError = isBodyTooLarge ? 'too_large' : 'invalid_body'
+        }
+        if (status >= 500) {
+          // Raw exceptions can contain SQL, credentials or the rejected body.
+          this.log.error({
+            requestId: response.getHeader('X-Request-Id'),
+            errorType: error instanceof Error ? error.name : 'UnknownError',
+          }, 'Unhandled API request error.')
+        }
+        sendApiPayload(response.status(status), {
           error: {
             code: isBodyTooLarge
               ? 'REQUEST_BODY_TOO_LARGE'
@@ -469,7 +467,7 @@ class ExpressApiServer implements ApiServer {
       if (!options.admission) { next(); return }
       const release = options.admission()
       if (!release) {
-        response.status(503).json({ error: { code: 'CONVERSION_BUSY', message: '导入导出服务繁忙，请稍后重试。' } })
+        sendApiPayload(response.status(503), { error: { code: 'CONVERSION_BUSY', message: '导入导出服务繁忙，请稍后重试。' } })
         return
       }
       let released = false
@@ -485,12 +483,12 @@ class ExpressApiServer implements ApiServer {
     this.app[method](path, admission, ...rawParser, async (request, response, next) => {
       const schema = options.schema
 
-      if (
-        (schema?.body && !matchesSchema(request.body, schema.body)) ||
-        (schema?.params && !matchesSchema(request.params, schema.params)) ||
-        (schema?.querystring &&
-          !matchesSchema(request.query, schema.querystring))
-      ) {
+      const validationTarget = schema?.body && !matchesSchema(request.body, schema.body) ? 'body'
+        : schema?.params && !matchesSchema(request.params, schema.params) ? 'params'
+        : schema?.querystring && !matchesSchema(request.query, schema.querystring) ? 'query'
+        : undefined
+      if (validationTarget) {
+        response.locals.validationTarget = validationTarget
         sendValidationError(response)
         return
       }
@@ -514,7 +512,7 @@ class ExpressApiServer implements ApiServer {
       try {
         response.locals.conversionRunning = true
         const result = await handler(apiRequest, createReply(response))
-        if (!response.headersSent && result !== undefined) response.send(result)
+        if (!response.headersSent && result !== undefined) sendApiPayload(response, result)
       } catch (error) {
         next(error)
       } finally {

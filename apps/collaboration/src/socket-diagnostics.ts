@@ -3,6 +3,7 @@ import type { Socket } from 'node:net'
 import { hostname } from 'node:os'
 import type { WebSocket } from 'ws'
 import { parseCollaborationRoomName } from '@weaveoffice/shared'
+import { tcpSampler } from './tcp-diagnostics.js'
 
 type ServerReason = 'queue_full' | 'send_error' | 'heartbeat_timeout' | 'ping_error'
   | 'access_changed' | 'version_restored' | 'shutdown'
@@ -35,6 +36,8 @@ export class SocketDiagnostics {
   private pingSent = 0
   private pongReceived = 0
   private socketError = false
+  private lastTcpSample?: object
+  private sampling = false
   private intent?: { reason: ServerReason; code: number | null; at: number; snapshot: object }
   private readonly documentId: string | null
   queueSnapshot?: () => object
@@ -118,6 +121,12 @@ export class SocketDiagnostics {
       connectionDurationMs: age(this.started),
       ...this.queueSnapshot?.(),
       wsBufferedAmount: this.ws.bufferedAmount,
+      // ws 8.x includes socket.writableLength in bufferedAmount.
+      wsSenderBufferedBytes: Math.max(0, this.ws.bufferedAmount - this.socket.writableLength),
+      socketWritableCorked: this.socket.writableCorked,
+      socketBytesWritten: this.socket.bytesWritten,
+      socketBytesRead: this.socket.bytesRead,
+      lastTcpSample: this.lastTcpSample,
       socketWritableLength: this.socket.writableLength,
       socketWritableNeedDrain: this.socket.writableNeedDrain,
       lastSendCompletedAgoMs: age(this.lastSend),
@@ -134,14 +143,32 @@ export class SocketDiagnostics {
     }
   }
 
-  log(kind: 'backpressure' | 'heartbeat_delayed' | 'heartbeat_recovered' | 'heartbeat_timeout' | 'closed', detail: object = {}): void {
+  private emit(kind: string, detail: object): void {
     try {
       console.info(JSON.stringify({
         event: 'collaboration_socket_' + kind, timestamp: new Date().toISOString(),
         instanceId: this.instanceId, pid: process.pid, documentId: this.documentId,
         broadcastRoomId: this.broadcastRoomId, connectionId: this.connectionId,
-        ...this.snapshot(), ...detail,
+        ...detail,
       }))
     } catch { /* Diagnostic output must not interrupt socket cleanup. */ }
+  }
+
+  log(kind: 'backpressure' | 'slow' | 'heartbeat_delayed' | 'heartbeat_recovered' | 'heartbeat_timeout' | 'closed',
+    detail: { stage?: string; [key: string]: unknown } = {}): void {
+    try {
+      this.emit(kind, { ...this.snapshot(), ...detail })
+      const sample = (kind === 'slow' && detail.stage !== 'recovered') ||
+        kind === 'heartbeat_delayed' || detail.stage === 'disconnect'
+      if (!sample || this.sampling || !this.socket.localPort) return
+      this.sampling = true
+      const requestedAt = new Date().toISOString()
+      tcpSampler.request(this.socket, sample => {
+        this.sampling = false
+        const result = { requestedAt, sampledAt: new Date().toISOString(), trigger: detail.stage ?? kind, ...sample }
+        this.lastTcpSample = result
+        this.emit('tcp', result)
+      })
+    } catch { this.sampling = false }
   }
 }

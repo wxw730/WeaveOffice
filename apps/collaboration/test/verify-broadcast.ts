@@ -114,7 +114,7 @@ await test('busy connections yield fairly, overload isolates one peer and dispos
   } finally { writers.forEach(writer => writer.dispose()) }
 })
 
-function stalledPeer() {
+function stalledPeer(drainAt = 32, pipeline = true) {
   const callbacks: Array<(error?: Error) => void> = []
   const sent: number[] = []
   const socket = Object.assign(new EventEmitter(), {
@@ -125,7 +125,7 @@ function stalledPeer() {
     send(data: Uint8Array, done: (error?: Error) => void) {
       callbacks.push(done)
       sent.push(data[0])
-      if (sent.length === 32) socket.writableNeedDrain = true
+      if (sent.length === drainAt) socket.writableNeedDrain = true
     },
     close(code: number) { this.requestedCode = code; this.readyState = WebSocket.CLOSING },
     terminate() { this.readyState = WebSocket.CLOSED },
@@ -134,7 +134,7 @@ function stalledPeer() {
   const createWriter = (scheduler: BroadcastScheduler) => {
     const connection = ws as unknown as WebSocket, transport = socket as unknown as Socket
     const diagnostics = new SocketDiagnostics(connection, transport, 'sheet:pressure', 'test', 'room')
-    return new BroadcastWriter(scheduler, connection, transport, () => metrics, diagnostics)
+    return new BroadcastWriter(scheduler, connection, transport, () => metrics, diagnostics, pipeline)
   }
   return { callbacks, sent, ws, socket, metrics, createWriter }
 }
@@ -165,7 +165,7 @@ await test('blocked sockets wait for callbacks and drain independently, then res
       if (drainFirst) complete()
       else drain()
       await until(() => {
-        assert.ok(slow.callbacks.length <= 32)
+        assert.ok(slow.callbacks.length <= 64)
         complete()
         return slow.sent.length === 161
       }, 'writer did not resume')
@@ -309,4 +309,144 @@ await test('real clients observe claim, value, release and re-claim in order wit
     for (const p of providers) { p.destroy(); p.doc.destroy() }
     await server.close()
   }
+})
+
+await test('bounded FIFO pipeline refills without waiting for a whole batch, legacy switch waits', async () => {
+  for (const pipeline of [true, false]) {
+    const peer = stalledPeer(0, pipeline), writer = peer.createWriter(new BroadcastScheduler())
+    try {
+      for (let i = 0; i < 96; i++) writer.enqueue(Uint8Array.of(i), i % 2 ? 'content' : 'awareness')
+      const limit = pipeline ? 64 : 32
+      await until(() => peer.sent.length >= limit, 'first in-flight window')
+      await delay(15)
+      assert.equal(peer.sent.length, limit)
+      peer.callbacks.shift()!()
+      if (pipeline) await until(() => peer.sent.length === 65, 'one free slot should be reused')
+      else await delay(15)
+      assert.equal(peer.sent.length, pipeline ? 65 : 32)
+      await until(() => {
+        assert.ok(peer.callbacks.length <= limit)
+        peer.callbacks.splice(0).forEach(done => done())
+        return peer.sent.length === 96
+      }, 'all remaining writes')
+      assert.deepEqual(peer.sent, Array.from({ length: 96 }, (_, i) => i))
+      assert.equal(peer.metrics.inFlightFramesMax, limit)
+      assert.equal(peer.metrics.inFlightBytesMax, limit)
+      assert.deepEqual(peer.metrics.completedByType, { content: 48, awareness: 48, control: 0, sync: 0 })
+      assert.deepEqual(peer.metrics.submittedByType, peer.metrics.completedByType)
+    } finally { writer.dispose() }
+  }
+})
+
+await test('byte budget bounds partial batches, oversized initial sync runs alone, errors stop the FIFO', async () => {
+  const peer = stalledPeer(0), writer = peer.createWriter(new BroadcastScheduler())
+  try {
+    for (const kb of [150, 150, 512, 1]) writer.enqueue(new Uint8Array(kb * 1024), 'sync')
+    for (const expected of [1, 2, 3]) {
+      await until(() => peer.sent.length >= expected, 'sync frame blocked')
+      await delay(10)
+      assert.equal(peer.sent.length, expected)
+      assert.equal(peer.callbacks.length, 1)
+      peer.callbacks.shift()!(expected === 3 ? new Error('write failed') : undefined)
+    }
+    assert.equal(peer.ws.readyState, WebSocket.CLOSED)
+    assert.equal(peer.metrics.sendErrors, 1)
+    assert.equal(peer.metrics.completedByType.sync, 2)
+    assert.equal(peer.metrics.submittedBytesByType.sync, 812 * 1024)
+    assert.equal(peer.sent.length, 3)
+  } finally { writer.dispose() }
+})
+
+await test('stalled final callback is sampled without new frames, backs off and recovers once, idle stays quiet', async t => {
+  const records: Array<Record<string, unknown>> = []
+  t.mock.method(console, 'info', (line: string) => records.push(JSON.parse(line)))
+  const peer = stalledPeer(0), writer = peer.createWriter(new BroadcastScheduler())
+  try {
+    writer.enqueue(Uint8Array.of(1), 'awareness')
+    await until(() => peer.sent.length === 1, 'send')
+    const start = performance.now()
+    for (const elapsed of [3000, 3500, 5000, 10000, 11000, 21000]) writer.checkProgress(start + elapsed)
+    assert.deepEqual(records.map(r => r.flightLimit), [16, 4, 1, 1])
+    assert.equal(records[0].queuedFrames, 0)
+    assert.equal(records[0].inFlightBytes, 1)
+    assert.equal(peer.metrics.slowEpisodes, 1)
+    writer.enqueue(Uint8Array.of(2), 'content')
+    await delay(12)
+    assert.equal(peer.sent.length, 1)
+    peer.callbacks.shift()!()
+    assert.equal(records.at(-1)?.stage, 'recovered')
+    assert.equal(peer.metrics.slowRecoveries, 1)
+    await until(() => peer.sent.length === 2, 'resume')
+    peer.callbacks.shift()!()
+    writer.checkProgress(start + 99999)
+    assert.equal(records.length, 5)
+    assert.equal(peer.ws.readyState, WebSocket.OPEN)
+  } finally { writer.dispose() }
+})
+
+await test('ordered messages and broadcasts keep separate counters including the queued and in-flight snapshots', async t => {
+  const records: Array<Record<string, unknown>> = []
+  t.mock.method(console, 'info', (line: string) => records.push(JSON.parse(line)))
+  const room = new BroadcastRoom('sheet:stats', new BroadcastScheduler(), 'test')
+  const peer = stalledPeer(0)
+  const ws = peer.ws as unknown as WebSocket, socket = peer.socket as unknown as Socket
+  const diagnostics = new SocketDiagnostics(ws, socket, 'sheet:stats')
+  try {
+    room.join(ws, socket, diagnostics)
+    room.sendOrdered(ws, Uint8Array.of(0, 1))
+    room.sendOrdered(ws, Uint8Array.of(1, 2))
+    room.getMap('cells').set('key', 1)
+    room.sendOrdered(ws, Uint8Array.of(4, 1))
+    await until(() => peer.sent.length === 4, 'classified frames')
+    room.sendOrdered(ws, Uint8Array.of(5, 1))
+    diagnostics.log('backpressure', { stage: 'high' })
+    assert.deepEqual(records[0].inFlightByType, { content: 1, awareness: 1, control: 1, sync: 1 })
+    assert.deepEqual(records[0].queuedByType, { content: 0, awareness: 0, control: 1, sync: 0 })
+    peer.callbacks.splice(0).forEach(done => done())
+    await until(() => peer.sent.length === 5, 'control')
+    peer.callbacks.shift()!()
+    room.leave(ws)
+    assert.deepEqual(peer.sent, [0, 1, 0, 4, 5])
+    const metrics = records.at(-1)!
+    assert.deepEqual(metrics.submittedByType, { content: 1, awareness: 1, control: 2, sync: 1 })
+    assert.deepEqual(metrics.submittedByType, metrics.completedByType)
+  } finally { room.destroy() }
+})
+
+await test('byte ceiling counts queued and outstanding data even when ws reports no buffer', async t => {
+  const records: Array<Record<string, unknown>> = []
+  t.mock.method(console, 'info', (line: string) => records.push(JSON.parse(line)))
+  const peer = stalledPeer(0), writer = peer.createWriter(new BroadcastScheduler())
+  try {
+    const frame = new Uint8Array(1024 * 1024)
+    writer.enqueue(frame, 'sync')
+    await until(() => peer.sent.length === 1, 'large frame')
+    for (let i = 0; i < 127; i++) writer.enqueue(frame, 'content')
+    assert.equal(peer.ws.requestedCode, 0)
+    writer.enqueue(Uint8Array.of(4), 'control')
+    assert.equal(peer.ws.requestedCode, 1013)
+    assert.equal(records.at(-1)?.trigger, 'bytes')
+    assert.equal(records.at(-1)?.inFlightBytes, frame.length)
+    assert.equal(records.at(-1)?.queuedBytes, 127 * frame.length)
+    assert.equal(records.at(-1)?.rejectedKind, 'control')
+  } finally { writer.dispose() }
+})
+
+await test('synchronous write exceptions isolate the socket and leave an accurate pre-close snapshot', async t => {
+  const records: Array<Record<string, unknown>> = []
+  t.mock.method(console, 'info', (line: string) => records.push(JSON.parse(line)))
+  const peer = stalledPeer(0), writer = peer.createWriter(new BroadcastScheduler())
+  try {
+    peer.ws.send = () => { throw new Error('do not log payload') }
+    writer.enqueue(Uint8Array.of(1), 'content')
+    writer.enqueue(Uint8Array.of(2), 'control')
+    await until(() => peer.ws.readyState === WebSocket.CLOSED, 'socket terminated')
+    peer.ws.emit('close', 1006)
+    const snapshot = records.at(-1)?.atServerClose as { queuedFrames: number; queuedBytes: number }
+    assert.equal(snapshot.queuedFrames, 1)
+    assert.equal(snapshot.queuedBytes, 1)
+    assert.equal(peer.metrics.framesSubmitted, 0)
+    assert.equal(peer.metrics.sendErrors, 1)
+    assert.ok(!JSON.stringify(records).includes('do not log payload'))
+  } finally { writer.dispose() }
 })
