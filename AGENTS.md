@@ -16,9 +16,24 @@ Technology direction:
 
 Do not use Univer Pro or any commercial spreadsheet/collaboration SDK.
 
-## Start From Zero
+## Continuing development
 
-This repository is intentionally almost empty.
+The initial scaffold and local MVP are complete. Continue in the existing npm workspaces.
+The zero-start steps below and Step 0 of the original plan describe the initial bootstrap only.
+Do not reinitialize the repository.
+
+1. Read [project context](docs/project-context.md) and [current progress](docs/current-progress.md)
+   at the start of a development conversation. Compare their dated baseline with `git log -1`,
+   `git status --short` and relevant diffs, including untracked source files.
+2. Follow the design and roadmap reading requirements below. Use the topic links in project
+   context to look up decisions, known issues, tests and benchmarks for the requested work.
+   Check current code and tests when historical notes disagree. Distinguish user decisions,
+   proposals, local verification and deployment evidence.
+3. When a decision, milestone or open issue changes, update the affected note and the handoff
+   in `docs/current-progress.md`. Record evidence and remaining gaps. Keep credentials, private
+   attachments, raw chat transcripts and environment-specific identifiers out of the notes.
+
+## Start From Zero (historical)
 
 Before implementing business functionality:
 
@@ -50,6 +65,7 @@ This repository uses npm workspaces:
 - `apps/web`: Vue, Univer, and browser-side Yjs.
 - `apps/api`: Express HTTP API.
 - `apps/collaboration`: Yjs WebSocket collaboration service.
+- `apps/conversion`: internal Office conversion service and isolated conversion tasks.
 - `packages/auth`: shared server authentication and authorization.
 - `packages/database`: MySQL 8 connection, SQL migrations, and migration runner.
 - `packages/documents`: document and member domain service.
