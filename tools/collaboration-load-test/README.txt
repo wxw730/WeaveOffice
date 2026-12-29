@@ -1,9 +1,19 @@
-WeaveOffice 独立协同压测工具 v1.4.0
+WeaveOffice 独立协同压测工具 v1.5.0
 沿用原命令和配置。建议解压至新目录，再从旧目录复制 users.txt 和自定义配置文件。
+连接时自动声明支持 Collaboration 1.5.9 的 compact-v1，下行精简由服务端控制。
+旧服务仍可使用。初始状态、普通 Awareness 和精简帧均可读取。上行格式不变。
 每档在 operations.csv 同目录生成 heartbeat.jsonl，记录编辑端、观察端和复核新连接的心跳。
 在全流程 report.json 的 jobs[].result.heartbeat 或 worker-report.json 的 stages[].heartbeat
 查看 firstUnexpectedClose、pingsReceived、pongsWritten、pongErrors、maxPongWriteMs。
 firstUnexpectedClose 记录首个非主动清理的关闭。clientIndex 对应 operations.csv 的编辑端序号。
+source 为 websocket_close 表示收到原生关闭事件，仍需与服务端日志核对发起方。
+provider_watchdog 表示 y-websocket 3.1 在长时间没有收到应用消息后本地关闭，代码为 0。
+provider_local 为其他本地关闭。主动结束档位不会计为异常，先记录的本地超时不会被后续关闭覆盖。
+providerSilenceMs 表示本地关闭时距上次 Provider 收包或建连的毫秒数。
+socket 为异常时快照。heartbeat.jsonl 中 unexpected_close 的 history 保存每 5 秒一次的最近 12 个样本。
+对照 messages、lastMessageAgoMs、lastPingAgoMs、lastPongWrittenAgoMs、bytesRead 和 bytesWritten
+区分应用消息和 Socket 读写进度。localPort 可能经过 NAT 改写。readableLength、writableLength、
+paused 和 writableNeedDrain 反映 Node 流状态，不能单独证明 TCP 零窗口或定位代理故障。
 在明细中按 connectionId 和 sequence 对照服务端 probes 同序号记录。ping_received 表示收到探测，
 pong_written 表示本地写回调成功，pong_error 表示本地写回调失败，unexpected_close 表示意外关闭。
 serverPingAt 和 timestamp 均为 UTC，跨机器比较需校时。pongWriteMs 为客户端本地耗时。

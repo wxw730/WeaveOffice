@@ -1,3 +1,6 @@
+import { readVarUint8Array } from 'lib0/decoding'
+import { applyAwarenessUpdate, modifyAwarenessUpdate } from 'y-protocols/awareness'
+import { COMPACT_AWARENESS_MESSAGE, expandAwareness } from '@weaveoffice/shared'
 import type { WebsocketProvider } from 'y-websocket'
 
 // y-websocket 3.1 also forwards remote updates and timeout removals. These
@@ -17,4 +20,11 @@ export function publishOnlyLocalAwareness(provider: WebsocketProvider): void {
     }
   }
   awareness.on('update', provider._awarenessUpdateHandler)
+}
+
+export function receiveCompactAwareness(provider: WebsocketProvider): void {
+  provider.messageHandlers[COMPACT_AWARENESS_MESSAGE] = (_encoder, decoder) => {
+    const update = modifyAwarenessUpdate(readVarUint8Array(decoder), expandAwareness)
+    applyAwarenessUpdate(provider.awareness, update, provider)
+  }
 }

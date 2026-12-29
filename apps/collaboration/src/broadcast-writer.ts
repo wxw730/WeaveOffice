@@ -32,6 +32,9 @@ export function emptyBroadcastWindow() {
     framesSubmitted: 0, bytesSubmitted: 0, writeBatches: 0, multiFrameBatches: 0,
     queueFramesMax: 0, queueBytesMax: 0, queueWaitMsMax: 0, schedulerYields: 0,
     queuePeakConnectionId: null as string | null, drainWaits: 0, pressureRecoveries: 0,
+    awarenessFlushes: { timer: 0, content: 0, ordered: 0, join: 0, duplicate: 0, removal: 0, bytes: 0, clients: 0, format: 0 },
+    awarenessWaitMsTotal: 0, awarenessBatchClientsMax: 0, awarenessFlushedClients: 0,
+    awarenessCompactDeliveries: 0, awarenessBytesSaved: 0,
     awarenessWaitMsMax: 0, sendErrors: 0, slowDisconnects: 0,
   }
 }

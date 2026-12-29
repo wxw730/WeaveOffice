@@ -226,3 +226,11 @@ export async function prepareCollaborationDataDirectory(
 
   return directory
 }
+
+export function readAwarenessSettings(environment: NodeJS.ProcessEnv = process.env) {
+  const windowMs = positiveSetting(environment, 'COLLABORATION_AWARENESS_WINDOW_MS', 40)
+  if (windowMs > 100) throw new TypeError('COLLABORATION_AWARENESS_WINDOW_MS must be between 1 and 100.')
+  const compact = environment.COLLABORATION_AWARENESS_COMPACT?.trim().toLowerCase() ?? 'true'
+  if (compact !== 'true' && compact !== 'false') throw new TypeError('COLLABORATION_AWARENESS_COMPACT must be true or false.')
+  return { windowMs, compact: compact === 'true' }
+}

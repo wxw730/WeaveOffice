@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import * as Y from 'yjs'
+import * as encoding from 'lib0/encoding'
+import { createClient, until } from '../lib/client.mjs'
+import { heartbeatLog } from '../lib/heartbeat.mjs'
 import { normalizeConfig, parseRange, loadUsers } from '../lib/config.mjs'
 import { inspectDocument, readOrder, guardStructure, writeNumber } from '../lib/model.mjs'
 import { distribution, sanitizeHealth } from '../lib/statistics.mjs'
@@ -134,6 +137,10 @@ test('heartbeat trace correlates 4008 to an editor, echoes once and omits opaque
     assert.ok(events[1].pongWriteMs >= 0)
     assert.equal(stage.heartbeat.firstUnexpectedClose.connectionId, connectionId)
     assert.equal(stage.heartbeat.firstUnexpectedClose.code, 4008)
+    assert.equal(events[2].source, 'websocket_close')
+    assert.ok(events[2].socket.localPort > 0)
+    assert.ok(events[2].socket.bytesRead > 0)
+    assert.ok(events[2].history.length > 0)
   } finally { await server.close() }
 })
 
@@ -259,4 +266,64 @@ test('user cancellation stops writes and cleans connections/sessions and abort l
     assert.equal(server.sessions.size, 0)
     assert.ok(server.metrics.cellUpdates < 100)
   } finally { clearTimeout(timer); await server.close() }
+})
+
+test('compact-v1 downlink restores occupied ranges and distinguishes releases from stale claims', async () => {
+  let peer
+  const server = await fixtureServer({ users: 1, onSocket(ws) { peer = ws } })
+  const cookie = 'weaveoffice_session=test'
+  server.sessions.set(cookie, 'test')
+  const client = createClient(server.config, { cookie, generation: 1, role: 'editor' }, { observer: true })
+  try {
+    await client.ready()
+    assert.equal(new URL(client.provider.url).searchParams.get('awareness'), 'compact-v1')
+    const id = client.document.clientID + 1
+    const send = (clock, fields) => {
+      const record = encoding.createEncoder(), frame = encoding.createEncoder()
+      for (const value of [1, id, clock]) encoding.writeVarUint(record, value)
+      encoding.writeVarString(record, JSON.stringify(fields))
+      encoding.writeVarUint(frame, 6)
+      encoding.writeVarUint8Array(frame, encoding.toUint8Array(record))
+      peer.send(encoding.toUint8Array(frame))
+    }
+    const user = ['001', '用户', '#0080ff', 'sheet-1']
+    const claim = [...user, 'claim', null, 1, 2, 3, 4]
+    send(1, claim)
+    await until(() => client.occupied('sheet-1', 2, 3), 1000, null, '占用')
+    assert.ok(!client.occupied('sheet-1', 4, 3))
+    send(2, [...user, null])
+    send(1, claim)
+    send(3, [...user, 'next', 'sheet-2', 0, 0, 0, 0])
+    await until(() => client.occupied('sheet-2', 0, 0), 1000, null, '切换')
+    assert.ok(!client.occupied('sheet-1', 2, 3))
+    assert.equal(client.provider.awareness.states.get(id).user.name, '用户')
+  } finally { client.close(); await server.close() }
+})
+
+test('local y-websocket silence watchdog records code 0 before cleanup and preserves socket history once', async () => {
+  const server = await fixtureServer({ users: 1 })
+  const cookie = 'weaveoffice_session=secret'
+  server.sessions.set(cookie, 'test')
+  const filename = path.join(path.dirname(server.config.usersFile), 'heartbeat.jsonl')
+  const heartbeat = heartbeatLog(filename)
+  const client = createClient(server.config, { cookie, generation: 1, role: 'editor' }, { heartbeat, observer: true })
+  try {
+    await client.ready()
+    client.provider.wsLastMessageReceived = Date.now() - 31000
+    await until(() => client.fault, 5000, null, '触发本地超时')
+    assert.match(client.fault.message, /（0）/u)
+    client.close()
+    const stats = await heartbeat.finish()
+    assert.equal(stats.firstUnexpectedClose.source, 'provider_watchdog')
+    assert.ok(stats.firstUnexpectedClose.providerSilenceMs > 30000)
+    assert.ok(stats.firstUnexpectedClose.socket.messages > 0)
+    const text = await readFile(filename, 'utf8')
+    assert.ok(!text.includes('secret'))
+    const event = JSON.parse(text.trim())
+    assert.equal(event.code, 0)
+    assert.equal(event.socket.readyState, 1)
+    assert.ok(event.socket.bytesWritten > 0 && event.socket.bytesRead > 0)
+    assert.equal(typeof event.socket.paused, 'boolean')
+    assert.ok(event.history.length >= 1 && event.history.length <= 12)
+  } finally { client.close(); await heartbeat.finish(); await server.close() }
 })

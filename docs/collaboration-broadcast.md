@@ -1,11 +1,20 @@
 # 协作广播优化与验证
 
-更新于 2026-12-23。前期定位见 [CPU Profile 分析](./collaboration-cpu-profile-analysis-2026-12-16.md)。
+更新于 2026-12-28。前期定位见 [CPU Profile 分析](./collaboration-cpu-profile-analysis-2026-12-16.md)。
 
 ## 更新与回退
 
-1. 从 1.5.7 升级只需更新 Collaboration 各固定分片，沿用已有 Web 和压测工具 v1.4.0。
-   等待待保存增量清空，按原有分片流程更新。无需 DDL 或其他服务的镜像改动。
+1. 升级至 1.5.9 时先等待待保存增量清空，按固定分片维护流程更新所有 Collaboration 副本，
+   再更新 Web、刷新表格页并使用压测工具 v1.5.0。API、Conversion、数据库和 Nginx 无需调整。
+   新旧客户端可在同一房间使用。旧 Web、旧工具仍接收完整格式，新客户端连接旧服务时也使用完整格式。
+   默认无需修改 ConfigMap。可在 `server.env` 独立设置下列选项并重启协作服务。
+
+   | 环境变量 | 默认 | 作用 |
+   | --- | --- | --- |
+   | `COLLABORATION_AWARENESS_COMPACT` | `true` | 开启已声明支持的表格连接下行精简。设为 `false` 恢复完整格式 |
+   | `COLLABORATION_AWARENESS_WINDOW_MS` | `40` | 房间合并窗口，整数 1–100 ms。可对照 20、40、60 |
+
+   设为 `false` 和 `20` 可恢复 1.5.8 的状态传输和等待策略。错误配置会阻止启动。
 2. 1.5.8 默认开启有限流水线。检查吞吐日志中的 `socketPipeline`。
    在 `server.env` 设置 `COLLABORATION_SOCKET_PIPELINE=false` 并重启，可切回上一批回调全部完成再写下一批的模式，
    保留分级告警、消息统计和 TCP 采样。配置仅影响采用批处理的房间。
@@ -18,7 +27,13 @@
 
 - 表格、文档和压测工具的每个 Provider 只发布自己的 clientID，保留心跳和退出。
   这依赖当前 y-websocket 3.1 的事件处理器及 disableBc 配置，升级依赖时复测。
-- 服务端立即应用状态。每个房间从首条事件起等待约 20ms，按客户端合并不同人的状态，
+- Web 表格与压测工具通过 `awareness=compact-v1` 声明接收能力。上行统一保持标准格式。
+  服务端每批最多编码两种下行帧。类型 6 仅改变单个状态的 JSON 表示，保留 ID、时钟及完整用户信息。
+  四项数组依次为用户 ID、姓名、颜色、选中表，空选区隐含。第五项 null 表示明确释放。
+  编辑时追加占用 ID、编辑表（null 表示同选中表）、起始行列和结束行列，共十项。
+  接收端先还原状态，再交给原 Awareness 协议。首次同步、离线移除、非空选区、未知扩展
+  和未声明能力的接收端都使用标准类型 1。无需缓存上一次身份，Word 不请求精简格式。
+- 服务端立即应用状态。每个房间从首条事件起默认等待约 40ms，按客户端合并不同人的状态，
   重复 ID、离线、内容、控制消息、新加入、64 个 ID 或约 1000 字节的批次预算均可提前发出。
   保留各次状态的协议时钟和 null 移除。单次较大事件独立发送。
 - 每条内容增量仍独立发送，内容前先发已排队的占用。解锁、保存状态和导出确认共用连接的有序队列。
@@ -45,6 +60,11 @@
 
 | 指标 | 口径 |
 | --- | --- |
+| awarenessWindowMs / awarenessCompact / awarenessCompactPeers | 配置窗口、开关和采样时实际使用精简协议的连接数。最后退出时连接数为零 |
+| awarenessFlushes | 按批计数。timer 到期、content 内容提交、ordered 同步或控制、join 加入、duplicate 重复 ID、removal 移除、bytes 字节、clients 数量、format 格式切换。一次只记首个触发原因 |
+| awarenessWaitMsMean / awarenessWaitMsTotal | 从首条状态到发出批次的平均和总等待毫秒，独立于后续写出队列 |
+| awarenessBatchClientsMean / awarenessBatchClientsMax / awarenessFlushedClients | 每批平均、最大和已发批次累计的状态记录数。跨窗口按发出时计 |
+| awarenessCompactDeliveries / awarenessBytesSaved | 类型 6 目标投递数，以及与相同批次完整格式相比节省的应用字节。按入队目标计算，不含首次同步、传输压缩和 TCP 开销 |
 | awarenessIncoming / awarenessEvents / awarenessClients | 收到的状态帧、应用后的更新事件和涉及的客户端记录数。事件还可能来自本地断线清理 |
 | awarenessBroadcasts / contentBroadcasts | 合并后的状态广播次数、内容增量广播次数，均未乘连接数 |
 | awarenessDeliveries / contentDeliveries | 广播目标连接次数，含发送方，未扣除随后断开的连接 |
@@ -127,7 +147,28 @@
    双端写出快而服务端收包晚时，结合代理、链路及两端调度排查。先核对工具的 `logError` 和 `droppedRecords`。
    客户端从未收到带标识的 Ping 时没有连接 ID，不能靠日志缺行推断丢包。
 
+工具 v1.5.0 会在 `heartbeat.jsonl` 的 `unexpected_close` 附上 `socket` 和最近约一分钟的
+`history`。先看 `firstUnexpectedClose.source`。若为 `provider_watchdog`，代码 0 表示
+y-websocket 3.1 本地超时。对照 `providerSilenceMs`、`lastMessageAgoMs`、Ping/Pong 和各次
+`bytesRead` 判断是否仍有底层收包。原生关闭为 `websocket_close`，其他本地关闭为 `provider_local`。
+Node 流缓冲区和本地端口仅作辅助，不能证明 TCP 零窗口或确定代理责任。
+
 ## 验证范围
+
+1.5.9 使用真实协作进程、内存房间、模拟登录和独立压测进程，在本机回环比较同一代码的三组配置。
+100 编辑端和 1 观察端，每人每 3 秒发起一次，编辑停留 800ms。每组预热 3 秒后采样 30 秒，
+各发送并观察到 1000 次写入。应用接收量取压测工具的 `payloadTraffic`，含最后在途传播。
+
+| 精简开关 | 窗口 | 接收字节 | 接收消息数 |
+| --- | --- | ---: | ---: |
+| 关 | 20ms | 48,554,134 | 204,727 |
+| 开 | 20ms | 24,334,637 | 204,929 |
+| 开 | 40ms | 24,379,885 | 203,414 |
+
+默认设置比第一组少约 49.8% 应用字节。40ms 组稳态多由内容提交提前发出，消息数降幅不足 1%。
+另跑默认配置 180 秒，6000 次编辑全部观察到，超时为零，所有客户端、新连接及保存确认均通过。
+这些结果未验证内网代理、真实持久化或长时间断线率。
+
 
 1.5.8 本机回环验证使用 100 个编辑端、两个观察端，每人每 3 秒编辑一次，共 20 轮。
 对一个观察端的服务端 Socket 额外 cork 约 6.2 秒，另一观察端期间收到 207 次写入。

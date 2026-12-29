@@ -8,7 +8,9 @@ import { WebSocket } from 'ws'
 import { WebsocketProvider } from 'y-websocket'
 import * as Y from 'yjs'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
-import { publishOnlyLocalAwareness } from '../../web/src/lib/local-awareness.js'
+import { compactAwareness, expandAwareness, COMPACT_AWARENESS_VERSION } from '@weaveoffice/shared'
+import { readAwarenessSettings } from '../src/config.js'
+import { publishOnlyLocalAwareness, receiveCompactAwareness } from '../../web/src/lib/local-awareness.js'
 import { BroadcastRoom } from '../src/broadcast-room.js'
 import { BroadcastScheduler, BroadcastWriter, emptyBroadcastWindow } from '../src/broadcast-writer.js'
 import { createCollaborationServer } from '../src/main.js'
@@ -449,4 +451,113 @@ await test('synchronous write exceptions isolate the socket and leave an accurat
     assert.equal(peer.metrics.sendErrors, 1)
     assert.ok(!JSON.stringify(records).includes('do not log payload'))
   } finally { writer.dispose() }
+})
+
+const presence = { user: { id: '001', name: '测试 🐝', color: '#0080ff' }, selectedSheetId: 'sheet', selections: [] }
+const claim = { claimId: 'claim', sheetId: 'sheet', range: { startRow: 1, endRow: 2, startColumn: 0, endColumn: 3 } }
+
+await test('compact-v1 preserves missing vs null edits, ranges, unicode and mismatched active sheets', () => {
+  for (const state of [presence, { ...presence, editingCell: null }, { ...presence, editingCell: claim },
+    { ...presence, selectedSheetId: null, editingCell: claim }, { ...presence, selectedSheetId: 'other', editingCell: claim }]) {
+    const fields = compactAwareness(state)
+    assert.deepEqual(expandAwareness(fields), state)
+    assert.ok(JSON.stringify(fields).length < JSON.stringify(state).length)
+  }
+  for (const state of [null, [], { ...presence, documentSelections: [] }, { ...presence, selections: [claim.range] },
+    { ...presence, user: { ...presence.user, extra: true } },
+    { ...presence, editingCell: { ...claim, range: { ...claim.range, extra: 1 } } }]) {
+    assert.equal(compactAwareness(state), undefined)
+  }
+})
+
+await test('window settings validate at startup, disabled compact and legacy readers get type 1', async t => {
+  assert.deepEqual(readAwarenessSettings({}), { compact: true, windowMs: 40 })
+  for (const value of ['0', '-3', '101', '2.5', 'NaN']) {
+    assert.throws(() => readAwarenessSettings({ COLLABORATION_AWARENESS_WINDOW_MS: value }))
+  }
+  assert.throws(() => readAwarenessSettings({ COLLABORATION_AWARENESS_COMPACT: 'typo' }))
+  const logs: Array<Record<string, unknown>> = []
+  t.mock.method(console, 'info', (line: string) => logs.push(JSON.parse(line)))
+  for (const compact of [true, false]) {
+    const settings = readAwarenessSettings({ COLLABORATION_AWARENESS_WINDOW_MS: '20', COLLABORATION_AWARENESS_COMPACT: String(compact) })
+    const room = new BroadcastRoom('sheet:compact', new BroadcastScheduler(), 'test', settings)
+    const legacy = transport(), modern = transport()
+    const sources = [new Awareness(new Y.Doc()), new Awareness(new Y.Doc())]
+    try {
+      room.join(legacy.ws, legacy.socket)
+      room.join(modern.ws, modern.socket, undefined, true)
+      for (const source of sources) {
+        source.setLocalState({ ...presence, editingCell: claim })
+        applyAwarenessUpdate(room.awareness, encodeAwarenessUpdate(source, [source.clientID]), null)
+      }
+      room.getMap('cells').set('a', 1)
+      const source = sources[0]
+      source.setLocalStateField('editingCell', null)
+      applyAwarenessUpdate(room.awareness, encodeAwarenessUpdate(source, [source.clientID]), null)
+      await until(() => modern.batches.flat().length === 3 && legacy.batches.flat().length === 3, 'missing timer flush')
+      const frames = modern.batches.flat(), expected = compact ? 6 : 1
+      assert.deepEqual(frames.map(frame => frame[0]), [expected, 0, expected])
+      assert.deepEqual(legacy.batches.flat().map(frame => frame[0]), [1, 0, 1])
+      room.leave(legacy.ws)
+      room.leave(modern.ws)
+      const log = logs.at(-1)!
+      assert.equal(log.awarenessWindowMs, 20)
+      assert.equal(log.awarenessBatchClientsMean, 1.5)
+      assert.equal(log.awarenessCompactDeliveries, compact ? 2 : 0)
+      assert.equal(log.awarenessBytesSaved, legacy.batches.flat().reduce((sum, frame, i) => sum + frame.length - frames[i].length, 0))
+      assert.equal((log.awarenessFlushes as Record<string, number>).content, 1)
+      assert.equal((log.awarenessFlushes as Record<string, number>).timer, 1)
+    } finally {
+      sources.forEach(source => source.doc.destroy())
+      room.destroy()
+    }
+  }
+})
+
+await test('negotiated and legacy sockets see identical claim, value, release, extension and disconnect', async () => {
+  const server = createCollaborationServer({ host: '127.0.0.1', port: 0 })
+  const { port } = await server.listen()
+  const providers: WebsocketProvider[] = []
+  function join(compact: boolean) {
+    const p = new WebsocketProvider('ws://127.0.0.1:' + port + '/collaboration', 'sheet:mixed', new Y.Doc(), {
+      connect: false, disableBc: true, WebSocketPolyfill: WebSocket as unknown as typeof globalThis.WebSocket,
+      params: compact ? { awareness: COMPACT_AWARENESS_VERSION } : {},
+    })
+    providers.push(p)
+    if (compact) receiveCompactAwareness(p)
+    publishOnlyLocalAwareness(p)
+    p.messageHandlers[4] = () => {}
+    p.awareness.setLocalState(presence)
+    p.connect()
+    return p
+  }
+  try {
+    const writer = join(false), id = writer.awareness.clientID
+    const readers = [join(false), join(true)]
+    await until(() => providers.every(p => p.synced && p.awareness.states.size === 3), 'initial peers')
+    const events = readers.map(p => {
+      const log: unknown[] = []
+      p.awareness.on('change', () => log.push(p.awareness.states.get(id)))
+      p.doc.getMap('cells').observe(() => log.push(p.doc.getMap('cells').get('a')))
+      return log
+    })
+    const open = { ...presence, editingCell: claim }, free = { ...presence, editingCell: null }
+    writer.awareness.setLocalState(open)
+    writer.doc.getMap('cells').set('a', 12)
+    writer.awareness.setLocalState(free)
+    writer.awareness.setLocalState({ ...open, extra: true })
+    await until(() => events.every(log => log.length >= 4), 'ordered presence')
+    for (const log of events) assert.deepEqual(log, [open, 12, free, { ...open, extra: true }])
+    writer.awareness.setLocalState(open)
+    const fresh = join(true)
+    await until(() => fresh.synced && fresh.awareness.states.get(id)?.editingCell?.claimId === claim.claimId, 'late join')
+    assert.deepEqual(fresh.awareness.states.get(id), open)
+    assert.equal(fresh.doc.getMap('cells').get('a'), 12)
+    writer.shouldConnect = false
+    ;(writer.ws as unknown as WebSocket).terminate()
+    await until(() => [...readers, fresh].every(p => !p.awareness.states.has(id)), 'stale presence')
+  } finally {
+    for (const p of providers) { p.destroy(); p.doc.destroy() }
+    await server.close()
+  }
 })

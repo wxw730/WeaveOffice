@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import WebSocket from 'ws'
+import { applyAwarenessUpdate, modifyAwarenessUpdate } from 'y-protocols/awareness'
 import { WebsocketProvider } from 'y-websocket'
 import * as Y from 'yjs'
 import * as decoding from 'lib0/decoding'
@@ -30,6 +31,18 @@ function userColor(id) {
   return colors[hash % colors.length]
 }
 
+// Standalone mirror of compact-v1. Type 1 remains active for old servers,
+// initial peer lists, unknown fields and removals.
+function expandAwareness(fields) {
+  if (!Array.isArray(fields) || ![4, 5, 10].includes(fields.length)) throw new Error('Invalid compact presence')
+  const [id, name, color, selectedSheetId, claimId, sheet, startRow, startColumn, endRow, endColumn] = fields
+  const state = { user: { id, name, color }, selectedSheetId, selections: [] }
+  if (fields.length === 4) return state
+  return { ...state, editingCell: fields.length === 5 ? null : {
+    claimId, sheetId: sheet ?? selectedSheetId, range: { startRow, startColumn, endRow, endColumn },
+  } }
+}
+
 export function createClient(config, identity, { onFailure = () => {}, signal, observer = false,
   heartbeat, clientIndex = null, role = observer ? 'observer' : 'editor' } = {}) {
   const document = new Y.Doc()
@@ -48,11 +61,12 @@ export function createClient(config, identity, { onFailure = () => {}, signal, o
     pendingCheckpoints.clear()
     onFailure(fault)
   }
+  let trace
   class CookieWebSocket extends WebSocket {
     constructor(address, protocols) {
       super(address, protocols, { headers: { cookie: identity.cookie, origin: config.origin }, perMessageDeflate: true,
         autoPong: !heartbeat, maxPayload: 128 * 1024 * 1024, followRedirects: false, handshakeTimeout: config.connectTimeoutMs })
-      heartbeat?.attach(this, role, clientIndex, () => destroyed)
+      trace = heartbeat?.attach(this, role, clientIndex, () => destroyed)
       this.on('message', data => { traffic.receivedPayloadBytes += byteLength(data); traffic.receivedMessages++ })
     }
     send(data, ...args) {
@@ -63,7 +77,7 @@ export function createClient(config, identity, { onFailure = () => {}, signal, o
   }
   const provider = new WebsocketProvider(config.websocketUrl, `sheet:${config.collaborationKey}`, document, {
     connect: false, disableBc: true, WebSocketPolyfill: CookieWebSocket, shouldReconnect: () => false,
-    params: { roomKey: config.collaborationKey.toLowerCase(), generation: String(identity.generation), role: identity.role },
+    params: { awareness: 'compact-v1', roomKey: config.collaborationKey.toLowerCase(), generation: String(identity.generation), role: identity.role },
   })
   // Match the Web client without importing workspace code into the offline tool.
   const { awareness, _awarenessUpdateHandler: publish } = provider
@@ -76,6 +90,10 @@ export function createClient(config, identity, { onFailure = () => {}, signal, o
     }
   }
   awareness.on('update', provider._awarenessUpdateHandler)
+  provider.messageHandlers[6] = (_encoder, decoder) => {
+    const update = modifyAwarenessUpdate(decoding.readVarUint8Array(decoder), expandAwareness)
+    applyAwarenessUpdate(awareness, update, provider)
+  }
   provider.messageHandlers[4] = (_encoder, decoder) => {
     persistenceStatus = decoding.readVarString(decoder)
     if (persistenceStatus !== 'healthy') fail('服务端报告持久化暂停，停止测试；不自动重试恢复。')
@@ -88,6 +106,9 @@ export function createClient(config, identity, { onFailure = () => {}, signal, o
   provider.on('connection-error', () => fail('WebSocket 连接错误；检查代理、Cookie、权限和网络。'))
   provider.on('connection-close', event => {
     if (destroyed) return
+    // y-websocket emits null before calling ws.close() on its local watchdog.
+    // The subsequent native close often arrives after the stage was cleaned up.
+    if (event === null) trace?.providerClose(provider.wsLastMessageReceived, provider.wsconnected)
     const code = Number.isInteger(event?.code) ? event.code : 0
     fail(`WebSocket 已断开（${code}）；不自动重连或补发离线编辑。`)
   })

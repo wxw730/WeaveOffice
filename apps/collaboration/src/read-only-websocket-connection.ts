@@ -8,7 +8,7 @@ import * as awarenessProtocol from 'y-protocols/awareness'
 import * as syncProtocol from 'y-protocols/sync'
 import { BroadcastRoom } from './broadcast-room.js'
 import { recordServerClose, SocketDiagnostics } from './socket-diagnostics.js'
-import { COLLABORATION_PERSISTENCE_MESSAGE_TYPE, COLLABORATION_EXPORT_MESSAGE_TYPE, type CollaborationPersistenceStatus } from '@weaveoffice/shared'
+import { COMPACT_AWARENESS_VERSION, COLLABORATION_PERSISTENCE_MESSAGE_TYPE, COLLABORATION_EXPORT_MESSAGE_TYPE, type CollaborationPersistenceStatus } from '@weaveoffice/shared'
 
 const MESSAGE_SYNC = 0
 const MESSAGE_AWARENESS = 1
@@ -141,7 +141,10 @@ export function setupGuardedWebSocketConnection(
   websocket.binaryType = 'arraybuffer'
   const diagnostics = new SocketDiagnostics(websocket, request.socket, document.name,
     options.instanceId, document instanceof BroadcastRoom ? document.broadcastRoomId : null)
-  if (document instanceof BroadcastRoom) document.join(websocket, request.socket, diagnostics)
+  if (document instanceof BroadcastRoom) {
+    const versions = new URL(request.url ?? '/', 'http://localhost').searchParams.getAll('awareness')
+    document.join(websocket, request.socket, diagnostics, versions.length === 1 && versions[0] === COMPACT_AWARENESS_VERSION)
+  }
   document.conns.set(websocket, new Set())
   websocket.on('message', (message) => {
     if (websocket.readyState !== WebSocketClass.OPEN || !document.conns.has(websocket)) return

@@ -1,12 +1,13 @@
 import type { IWorkbookData } from '@univerjs/core'
 import { WebsocketProvider } from 'y-websocket'
-import { publishOnlyLocalAwareness } from '../../../lib/local-awareness'
+import { publishOnlyLocalAwareness, receiveCompactAwareness } from '../../../lib/local-awareness'
 import * as Y from 'yjs'
 import type { CollaborationPersistenceStatus } from '@weaveoffice/shared'
 import { createCollaborationPersistenceController } from '../../../lib/collaboration-persistence-controller'
 import { createCollaborationAccessChangeHandler } from '../../../lib/collaboration-access-change'
 
 import {
+  COMPACT_AWARENESS_VERSION,
   DOCUMENT_VERSION_RESTORED_CLOSE_CODE,
   DOCUMENT_ACCESS_CHANGED_CLOSE_CODE,
   createCollaborationRoomName,
@@ -170,7 +171,9 @@ export async function createWebsocketCollaborationSession(
 
   const roomName = createCollaborationRoomName(options.documentId)
   const document = new Y.Doc()
-  const providerParams: Record<string, string> = { roomKey: getCollaborationRoomKey(options.documentId) }
+  const providerParams: Record<string, string> = {
+    roomKey: getCollaborationRoomKey(options.documentId), awareness: COMPACT_AWARENESS_VERSION,
+  }
   if (options.shareToken) providerParams.shareToken = options.shareToken
   if (options.authorizationRole) providerParams.role = options.authorizationRole
   if (options.collaborationGeneration !== undefined) {
@@ -184,6 +187,7 @@ export async function createWebsocketCollaborationSession(
       ? { params: providerParams, disableBc: true }
       : undefined,
   )
+  receiveCompactAwareness(provider)
   publishOnlyLocalAwareness(provider)
   const awareness = createCollaborationAwareness(provider, options.user)
   const persistenceController = createCollaborationPersistenceController(provider, options.onPersistenceStatus)

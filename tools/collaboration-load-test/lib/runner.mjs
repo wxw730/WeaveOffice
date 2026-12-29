@@ -210,7 +210,7 @@ async function runStage(config, identities, count, directory, { signal, log }) {
     if (heartbeat) {
       stage.heartbeat = await heartbeat.finish()
       const { firstUnexpectedClose: close, logError, droppedRecords } = stage.heartbeat
-      if (close) log(`连接异常关闭 code=${close.code} role=${close.role} clientIndex=${close.clientIndex ?? '-'} connectionId=${close.connectionId ?? '-'} lastSequence=${close.lastSequence ?? '-'}`)
+      if (close) log(`连接异常关闭 code=${close.code} source=${close.source} localPort=${close.socket.localPort ?? '-'} lastMessageAgoMs=${close.socket.lastMessageAgoMs ?? '-'} role=${close.role} clientIndex=${close.clientIndex ?? '-'} connectionId=${close.connectionId ?? '-'} lastSequence=${close.lastSequence ?? '-'}`)
       if (logError || droppedRecords) log('心跳明细未完整写入，请查看报告 heartbeat 字段。')
     }
     await writeFile(path.join(directory, 'report.json'), JSON.stringify(stage, null, 2))
