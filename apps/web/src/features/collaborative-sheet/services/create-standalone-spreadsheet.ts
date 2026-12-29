@@ -23,7 +23,7 @@ import {
 import { FUniver } from '@univerjs/core/facade'
 import { MessageType } from '@univerjs/design'
 import { UniverDocsPlugin } from '@univerjs/docs'
-import { ReplaceTextRunsCommand, UniverDocsUIPlugin } from '@univerjs/docs-ui'
+import { ReplaceTextRunsCommand, UniverDocsMobileUIPlugin, UniverDocsUIPlugin } from '@univerjs/docs-ui'
 import {
   getDrawingShapeKeyByDrawingSearch,
   IDrawingManagerService,
@@ -668,7 +668,9 @@ export async function createStandaloneSpreadsheet(
     })
     univer.registerPlugin(mobile ? UniverDrawingMobileUIPlugin : UniverDrawingUIPlugin)
     univer.registerPlugin(UniverDocsPlugin)
-    univer.registerPlugin(UniverDocsUIPlugin)
+    // Sheets 1.3.0 uses the matching Docs UI for its embedded cell and formula editors.
+    // Both variants share a plugin name, so the first registration selects the input host.
+    univer.registerPlugin(mobile ? UniverDocsMobileUIPlugin : UniverDocsUIPlugin)
     univer.registerPlugin(UniverSheetsPlugin)
     const permissionUserSelector = createSpreadsheetPermissionUserSelector({
       authzService,

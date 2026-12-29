@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test, type Page } from '@playwright/test'
+import { devices, expect, test, type Page } from '@playwright/test'
 import { openDetailVersions, openSpreadsheetMoreActions } from '../helpers/detail-actions'
 
 const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
@@ -22,6 +22,72 @@ async function openSheet(page: Page, room: string): Promise<void> {
   await page.waitForFunction(() => !!window.__COLLABORATIVE_SHEET_E2E__)
   await expect(page.locator('.standalone-spreadsheet__loading')).toHaveCount(0)
 }
+
+test('Android Sheets keeps the native editor and IME target above the keyboard, confirms and cancels', async ({ browser }) => {
+  const mobile = await browser.newPage(devices['Pixel 7'])
+  const reader = await browser.newPage()
+  const errors: string[] = []
+  mobile.on('pageerror', error => errors.push(error.message))
+  try {
+    const room = `android-ime-${randomUUID()}`
+    await mockDetailApi(mobile, room, 'owner')
+    await mockDetailApi(reader, room, 'viewer')
+    await openSheet(mobile, room)
+    await openSheet(reader, room)
+    const canvas = mobile.locator('[data-u-comp="render-canvas"]:visible').first()
+    const bar = mobile.locator('[data-u-comp="mobile-formula-bar"]')
+    const target = mobile.locator('[contenteditable="true"][id$="DOCS_FORMULA_BAR"]:focus')
+    const readCell = (page: Page) => page.evaluate(() =>
+      window.__COLLABORATIVE_SHEET_E2E__!.getCellValue('sheet-1', 0, 0))
+    // Chrome emulation does not include a system keyboard. Shrink only the visual viewport.
+    const keyboard = (open: boolean) => mobile.evaluate(open => {
+      const viewport = window.visualViewport!
+      if (open) Object.defineProperty(viewport, 'height', { configurable: true, value: viewport.height - 345 })
+      else Reflect.deleteProperty(viewport, 'height')
+      viewport.dispatchEvent(new Event('resize'))
+    }, open)
+    const edit = async () => {
+      const position = { x: 70, y: 32 }
+      await canvas.tap({ position })
+      await canvas.tap({ position })
+      await expect(bar).toBeVisible()
+      await expect(target).toHaveCount(1)
+      await keyboard(true)
+      // The hidden text input can have zero width. Its caret must not stay at the
+      // old screen bottom, or Android may pan away from the visible formula bar.
+      for (const element of [bar, target]) {
+        await expect.poll(() => element.evaluate(node => {
+          const rect = node.getBoundingClientRect()
+          const viewport = window.visualViewport!
+          return rect.height > 0 && rect.top >= viewport.offsetTop &&
+            rect.bottom <= viewport.offsetTop + viewport.height + 1
+        })).toBe(true)
+      }
+    }
+    await edit()
+    const cdp = await mobile.context().newCDPSession(mobile)
+    for (const text of ['s', 'shou', '手机']) {
+      await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+    }
+    await cdp.send('Input.insertText', { text: '手机' })
+    await cdp.detach()
+    await bar.getByRole('button', { name: '确定', exact: true }).tap()
+    await expect(bar).toHaveCount(0)
+    await keyboard(false)
+    await expect.poll(() => readCell(reader)).toBe('手机')
+    await edit()
+    await mobile.keyboard.insertText('取消此更改')
+    await bar.getByRole('button', { name: '取消', exact: true }).tap()
+    await expect(bar).toHaveCount(0)
+    await keyboard(false)
+    expect(await readCell(mobile)).toBe('手机')
+    expect(await readCell(reader)).toBe('手机')
+    expect(errors).toEqual([])
+  } finally {
+    await mobile.close()
+    await reader.close()
+  }
+})
 
 async function expectDetailHeaderWithoutHome(page: Page): Promise<void> {
   const header = page.locator('.editor-detail-page__header')
