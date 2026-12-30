@@ -55,7 +55,7 @@ const permissions = (page: Page) => page.evaluate(() => {
   return [0, 1, 2, 3, 4, 10].map(row => ({ view: d.getCellViewable('sheet-1', row, 2), edit: d.getCellEditable('sheet-1', row, 2) }))
 })
 
-for (const mobile of [false, true]) test(`sheet more actions preserve save, role visibility, versions and confirmed export (mobile=${mobile})`, async ({ browser }) => {
+for (const mobile of [false, true]) test(`sheet header respects save permissions and desktop-only more actions (mobile=${mobile})`, async ({ browser }) => {
   test.setTimeout(120_000)
   const room = `sheet-actions-${randomUUID()}`
   const clients: Awaited<ReturnType<typeof open>>[] = []
@@ -95,19 +95,29 @@ for (const mobile of [false, true]) test(`sheet more actions preserve save, role
       const header = page.locator('.sheet-page__header')
       const save = header.getByRole('button', { name: '保存', exact: true })
       const more = header.getByRole('button', { name: '更多操作', exact: true })
-      await expect(more).toBeVisible()
+      if (mobile) await expect(more).toHaveCount(0)
+      else await expect(more).toBeVisible()
       for (const name of ['一键防护', '查看版本', '导出 XLSX']) {
         await expect(header.getByRole('button', { name, exact: true })).toHaveCount(0)
       }
       if (role === 'viewer') {
         await expect(save).toHaveCount(0)
       } else {
-        const saveBox = await save.boundingBox(), moreBox = await more.boundingBox()
-        expect(saveBox && moreBox && saveBox.x + saveBox.width <= moreBox.x).toBe(true)
-        expect(Math.abs(saveBox!.y - moreBox!.y)).toBeLessThan(2)
+        if (!mobile) {
+          const saveBox = await save.boundingBox(), moreBox = await more.boundingBox()
+          expect(saveBox && moreBox && saveBox.x + saveBox.width <= moreBox.x).toBe(true)
+          expect(Math.abs(saveBox!.y - moreBox!.y)).toBeLessThan(2)
+        }
         await save.click()
         await expect.poll(() => saves).toBe(1)
         await expect(save).toBeEnabled()
+      }
+      if (mobile) {
+        expect(lists).toBe(0)
+        expect(exports).toBe(0)
+        expect(client.errors).toEqual([])
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+        continue
       }
       await openSpreadsheetMoreActions(page)
       await expect(page.getByRole('menuitem', { name: '一键防护', exact: true })).toHaveCount(role === 'owner' ? 1 : 0)
@@ -191,15 +201,18 @@ const shadows = async (page: Page) => {
 
 for (const mobile of [false, true]) test(`native row masking, duplicate IDs, collaboration, reload and disable (mobile=${mobile})`, async ({ browser }) => {
   const room = `employee-${randomUUID()}`
-  const owner = await open(browser, room, 'owner', 'owner', mobile)
+  // The owner manages protection on desktop. Mobile collaborators still enforce it.
+  const owner = await open(browser, room, 'owner', 'owner')
   let alice: Awaited<ReturnType<typeof open>> | undefined, bob: typeof alice
   try {
     await seed(owner.page)
     alice = await open(browser, room, 'A001', 'editor', mobile)
     bob = await open(browser, room, 'B002', 'editor', mobile)
-    await openSpreadsheetMoreActions(alice.page)
-    await expect(alice.page.getByRole('menuitem', { name: '一键防护', exact: true })).toHaveCount(0)
-    await openSpreadsheetMoreActions(alice.page)
+    if (!mobile) {
+      await openSpreadsheetMoreActions(alice.page)
+      await expect(alice.page.getByRole('menuitem', { name: '一键防护', exact: true })).toHaveCount(0)
+      await openSpreadsheetMoreActions(alice.page)
+    }
     await enable(owner.page)
     await expect.poll(() => permissions(alice!.page)).toEqual([
       { view: true, edit: false }, { view: true, edit: true }, { view: false, edit: false },

@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { devices, expect, test, type Page } from '@playwright/test'
-import { openDetailVersions, openSpreadsheetMoreActions } from '../helpers/detail-actions'
 
 const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
 
@@ -116,7 +115,7 @@ async function expectRenderingPadding(page: Page, type: 'spreadsheet' | 'documen
   }).toBeLessThan(1)
 }
 
-test('production mobile Sheets header preserves save, versions, export and tap presence', async ({ browser }) => {
+test('production mobile Sheets header keeps save and presence without the actions menu', async ({ browser }) => {
   const context = await browser.newContext(phone)
   const page = await context.newPage()
   const errors: string[] = []
@@ -140,22 +139,20 @@ test('production mobile Sheets header preserves save, versions, export and tap p
     await expect(page.locator('[data-editor-ui-mode="mobile"]')).toBeVisible()
     await expectDetailHeaderWithoutHome(page)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-    await page.getByRole('button', { name: '保存', exact: true }).tap()
+    const controls = page.locator('.sheet-page__header .document-version-controls')
+    await expect(controls.getByRole('button')).toHaveText(['保存'])
+    await controls.getByRole('button', { name: '保存', exact: true }).tap()
     await expect.poll(() => savedBytes).toBeGreaterThan(0)
-    await openDetailVersions(page, 'spreadsheet')
-    await expect(page.getByText('暂无已保存版本')).toBeVisible()
-    await page.locator('.el-drawer__close-btn').tap()
-    await openSpreadsheetMoreActions(page)
-    await expect(page.getByRole('menuitem', { name: '导出 XLSX' })).toBeVisible()
-    await page.locator('.sheet-page__document').tap()
     await page.getByTestId('collaboration-user-avatars').tap()
     await expect(page.getByTestId('collaboration-user-list')).toBeVisible()
     await page.getByTestId('collaboration-user-avatars').tap()
     await page.screenshot({ path: test.info().outputPath('production-mobile-sheets.png') })
     await page.setViewportSize({ width: 844, height: 390 })
     await expectRenderingPadding(page, 'spreadsheet', 0)
+    await expect(controls.getByRole('button')).toHaveText(['保存'])
     await page.setViewportSize({ width: 1024, height: 768 })
     await expectRenderingPadding(page, 'spreadsheet', 0)
+    await expect(controls.getByRole('button')).toHaveText(['保存'])
     expect(errors).toEqual([])
   } finally { await context.close() }
 })
@@ -218,6 +215,9 @@ for (const type of ['spreadsheet', 'document'] as const) {
       await page.setViewportSize({ width: 600, height: 900 })
       await expect(page.locator('[data-editor-ui-mode="desktop"]')).toBeVisible()
       await expectDetailHeaderWithoutHome(page)
+      if (type === 'spreadsheet') {
+        await expect(page.getByRole('button', { name: '更多操作', exact: true })).toBeVisible()
+      }
       // The existing scoped detail-page styles retain 0.5rem even when a
       // mouse-driven desktop window is narrow. Preserve that baseline.
       await expectRenderingPadding(page, type, 8)
@@ -284,6 +284,7 @@ test('production readonly mobile Sheets pans with touch, switches tabs and canno
     await openSheet(mobile, room)
     await expect(mobile.getByTestId('collaboration-readonly')).toBeVisible()
     await expect(mobile.getByRole('button', { name: '保存', exact: true })).toHaveCount(0)
+    await expect(mobile.locator('.sheet-page__header .document-version-controls')).toHaveCount(0)
     const canvas = mobile.locator('[data-u-comp="render-canvas"]:visible').first()
     const rect = (await canvas.boundingBox())!
     const x = rect.x + 150

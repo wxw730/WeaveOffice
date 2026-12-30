@@ -99,6 +99,7 @@ watch(() => props.documentId, () => {
 }, { flush: 'sync' })
 
 const canSave = computed(() => props.role !== 'viewer')
+const saveOnly = computed(() => props.documentType === 'spreadsheet' && props.uiMode === 'mobile')
 const isOwner = computed(() => props.role === 'owner')
 const previewVisible = computed({
   get: () => previewSnapshot.value !== null,
@@ -308,7 +309,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="document-version-controls">
+  <div v-if="canSave || !saveOnly" class="document-version-controls">
     <el-button
       v-if="canSave"
       type="primary"
@@ -319,7 +320,7 @@ onBeforeUnmount(() => {
     >
       保存
     </el-button>
-    <slot name="actions" :open-versions="openVersions" :disabled="disabled">
+    <slot v-if="!saveOnly" name="actions" :open-versions="openVersions" :disabled="disabled">
       <el-button size="small" :disabled="disabled" @click="openVersions">
         查看版本
       </el-button>
