@@ -65,6 +65,7 @@ defineExpose({
 })
 
 const container = ref<HTMLDivElement | null>(null)
+const cellEditing = ref(false)
 const initializationError = ref<ErrorPresentation | null>(null)
 const initializationStatus = ref<CollaborativeSpreadsheetInitializationStatus>(
   'connecting',
@@ -72,6 +73,7 @@ const initializationStatus = ref<CollaborativeSpreadsheetInitializationStatus>(
 const initialized = ref(false)
 const documentRole = ref<DocumentMemberRole | null>(null)
 const isReadOnly = computed(() => documentRole.value === 'viewer')
+const mobileFormulaBar = computed(() => props.uiMode === 'mobile' && !isReadOnly.value)
 const initializationMessage = computed(() => {
   switch (initializationStatus.value) {
     case 'syncing':
@@ -93,6 +95,7 @@ const initializationMessage = computed(() => {
 })
 
 let lifecycle: CollaborativeSpreadsheetLifecycle | null = null
+const startCellEditing = (): void => lifecycle?.startCellEditing()
 let stopped = false
 const initializationController = new AbortController()
 
@@ -228,6 +231,7 @@ onMounted(async () => {
         emit('access-invalidated')
         reloadForCollaborationAccessChange()
       },
+      onCellEditingChange(editing) { cellEditing.value = editing },
       onUncommittedEditChange(dirty) { if (!stopped) emit('uncommitted-edit-change', dirty) },
       getCurrentGeneration: async () =>
         (await getDocumentAccess(props.documentId, props.shareToken)).document
@@ -313,7 +317,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="standalone-spreadsheet">
+  <section class="standalone-spreadsheet" :class="{ 'standalone-spreadsheet--formula-top': mobileFormulaBar }">
+    <button
+      v-if="mobileFormulaBar && initialized && !cellEditing"
+      class="standalone-spreadsheet__formula-entry"
+      type="button"
+      @pointerdown.prevent
+      @click="startCellEditing"
+    >
+      <span aria-hidden="true">ƒx</span>
+      点击编辑所选单元格
+    </button>
     <div
       ref="container"
       class="standalone-spreadsheet__host"
@@ -377,6 +391,57 @@ onBeforeUnmount(() => {
 
 .standalone-spreadsheet__host--readonly {
   user-select: none;
+}
+
+/* Univer uses the same label for the idle and editing buttons. Keep the keyboard shortcut. */
+.standalone-spreadsheet__host[data-editor-ui-mode="mobile"] :deep(button[aria-label="打开表格工具"]) {
+  display: none;
+}
+
+.standalone-spreadsheet--formula-top {
+  --formula-row-height: 48px;
+}
+
+.standalone-spreadsheet__formula-entry {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  display: flex;
+  height: var(--formula-row-height);
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 1px solid #e2e8f0;
+  background: #fff;
+  color: #64748b;
+  font-size: 14px;
+  touch-action: manipulation;
+}
+
+.standalone-spreadsheet__formula-entry span {
+  padding-right: 12px;
+  border-right: 1px solid #e2e8f0;
+  color: #334155;
+  font: italic 20px/1 Georgia, serif;
+}
+
+/* Reserve one row in the native bar's containing block, above the sheet tabs. */
+.standalone-spreadsheet--formula-top :deep([data-u-comp="app-layout"] > section) {
+  padding-top: var(--formula-row-height);
+}
+
+.standalone-spreadsheet--formula-top :deep([data-u-comp="mobile-formula-bar"][data-expanded="false"]) {
+  top: 0;
+  bottom: auto !important;
+  padding-bottom: 0 !important;
+  box-shadow: none;
+}
+
+/* The operator strip normally opens above the bottom-docked input. */
+.standalone-spreadsheet--formula-top :deep([data-u-comp="formula-bar"][data-expanded="false"] > .univer-bottom-full) {
+  top: 100%;
+  bottom: auto;
 }
 
 .standalone-spreadsheet__host :deep(.univer-bg-gray-50[role='tablist']) {

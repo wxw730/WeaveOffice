@@ -73,18 +73,17 @@ test('Windows font selection in Word synchronizes and survives reload', async ({
   } finally { await a.close(); await b.close() }
 })
 
-test('native mobile Sheets font options include Windows fonts and apply them', async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
-  const page = await context.newPage()
+test('mobile Sheets receives existing Windows fonts and live desktop font changes', async ({ browser }) => {
+  const desktop = await browser.newPage()
+  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  const key = `windows-font-mobile-${randomUUID()}`
+  const font = () => mobile.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.getCellStyleData('budget-sheet', 0, 0)?.ff)
   try {
-    await open(page, `windows-font-mobile-${randomUUID()}`, 'sheet')
-    await page.getByRole('button', { name: '打开表格工具', exact: true }).tap()
-    await page.getByRole('tab', { name: '样式', exact: true }).tap()
-    await page.getByRole('button', { name: /^字体/u }).tap()
-    for (const family of ['楷体', 'KaiTi', 'Calibri', 'Arial']) {
-      await expect(page.getByRole('button', { name: family, exact: true })).toHaveCount(1)
-    }
-    await page.getByRole('button', { name: '楷体', exact: true }).tap()
-    await expect.poll(() => page.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.getCellStyleData('budget-sheet', 0, 0)?.ff)).toBe('楷体')
-  } finally { await context.close() }
+    await open(desktop, key, 'sheet')
+    await chooseFont(desktop, 'sheet', '楷体')
+    await open(mobile, key, 'sheet')
+    await expect.poll(font).toBe('楷体')
+    await chooseFont(desktop, 'sheet', 'Calibri')
+    await expect.poll(font).toBe('Calibri')
+  } finally { await desktop.close(); await mobile.close() }
 })

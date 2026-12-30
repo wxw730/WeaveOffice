@@ -98,6 +98,7 @@ import {
 import { UniverSheetsSortMobileUIPlugin, UniverSheetsSortUIPlugin } from '@univerjs/sheets-sort-ui'
 import {
   AddRangeProtectionFromToolbarCommand,
+  IEditorBridgeService,
   ISheetSelectionRenderService,
   ISheetClipboardService,
   COPY_TYPE,
@@ -204,6 +205,7 @@ import { trackUncommittedCellEdit } from './uncommitted-cell-edit'
 import { EmployeeRowProtectionController } from './employee-row-protection-controller'
 
 export interface StandaloneSpreadsheetSession {
+  startCellEditing(): void
   readonly testDriver: StandaloneSpreadsheetTestDriver
   readonly employeeProtection?: EmployeeRowProtectionController
   setEditingPaused(paused: boolean): void
@@ -486,6 +488,7 @@ export interface SpreadsheetCollaborationStorageMetrics {
 }
 
 export interface StandaloneSpreadsheetOptions {
+  onCellEditingChange?(editing: boolean): void
   onUncommittedEditChange?(dirty: boolean): void
   uiMode?: EditorUiMode
   allowCopyInReadOnly?: boolean
@@ -566,6 +569,7 @@ export async function createStandaloneSpreadsheet(
   let univerAPI: FUniver | null = null
   let pendingEdit: ReturnType<typeof trackUncommittedCellEdit> | undefined
   let editingPaused = false
+  let editorVisibility: { unsubscribe(): void } | undefined
   let employeeProtection: EmployeeRowProtectionController | null = null
   let adapter: UniverYjsAdapter | null = null
   let conditionalFormattingAdapter: UniverYjsConditionalFormattingAdapter | null =
@@ -655,7 +659,8 @@ export async function createStandaloneSpreadsheet(
   try {
     univer.registerPlugin(UniverRenderEnginePlugin)
     univer.registerPlugin(UniverFormulaEnginePlugin)
-    univer.registerPlugin(mobile ? UniverMobileUIPlugin : UniverUIPlugin, { container })
+    if (mobile) univer.registerPlugin(UniverMobileUIPlugin, { container, toolbar: false })
+    else univer.registerPlugin(UniverUIPlugin, { container })
     univer.registerPlugin(UniverVue3AdapterPlugin)
     univer.registerPlugin(mobile ? UniverFindReplaceMobileUIPlugin : UniverFindReplacePlugin)
     const imageIoOverride = options.imageStorage
@@ -810,6 +815,10 @@ export async function createStandaloneSpreadsheet(
     // Native mobile menus must obey the same document-level read-only boundary
     // as the desktop event guards, including copyable version previews.
     if (options.readOnly) workbook.setEditable(false)
+    if (mobile && !options.readOnly && options.onCellEditingChange) {
+      editorVisibility = univer.__getInjector().get(IEditorBridgeService).visible$
+        .subscribe(({ visible }) => options.onCellEditingChange?.(visible))
+    }
     if (!options.readOnly) {
       const instances = univer.__getInjector().get(IUniverInstanceService)
       pendingEdit = trackUncommittedCellEdit({
@@ -1000,6 +1009,7 @@ export async function createStandaloneSpreadsheet(
     }
     options.signal?.throwIfAborted()
   } catch (error) {
+    editorVisibility?.unsubscribe()
     employeeProtection?.dispose()
     pendingEdit?.dispose()
     clearReadonlySelectionSubscription()
@@ -1742,6 +1752,17 @@ export async function createStandaloneSpreadsheet(
   return {
     testDriver,
     get employeeProtection() { return employeeProtection ?? undefined },
+    startCellEditing() {
+      if (disposed || options.readOnly || editingPaused) return
+      const workbook = getWorkbook()
+      const sheet = workbook.getActiveSheet()
+      const cell = sheet.getActiveCell()
+      if (!cell || workbook.isCellEditing()) return
+      const permissions = sheet.getWorksheetPermission()
+      if (!permissions.canViewCell(cell.getRow(), cell.getColumn()) ||
+          !permissions.canEditCell(cell.getRow(), cell.getColumn())) return
+      workbook.startEditing()
+    },
     setEditingPaused(paused) {
       editingPaused = paused
       if (paused) pendingEdit?.setPromptVisible(false)
@@ -1783,6 +1804,7 @@ export async function createStandaloneSpreadsheet(
       disposed = true
 
       try {
+        editorVisibility?.unsubscribe()
         employeeProtection?.dispose()
         employeeProtection = null
         pendingEdit?.dispose()

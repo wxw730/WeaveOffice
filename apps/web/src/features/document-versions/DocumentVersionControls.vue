@@ -99,7 +99,7 @@ watch(() => props.documentId, () => {
 }, { flush: 'sync' })
 
 const canSave = computed(() => props.role !== 'viewer')
-const saveOnly = computed(() => props.documentType === 'spreadsheet' && props.uiMode === 'mobile')
+const isMobileSheet = computed(() => props.documentType === 'spreadsheet' && props.uiMode === 'mobile')
 const isOwner = computed(() => props.role === 'owner')
 const previewVisible = computed({
   get: () => previewSnapshot.value !== null,
@@ -309,9 +309,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="canSave || !saveOnly" class="document-version-controls">
+  <div v-if="!isMobileSheet" class="document-version-controls">
     <el-button
       v-if="canSave"
+      class="document-version-controls__save"
       type="primary"
       size="small"
       :loading="saving"
@@ -320,7 +321,7 @@ onBeforeUnmount(() => {
     >
       保存
     </el-button>
-    <slot v-if="!saveOnly" name="actions" :open-versions="openVersions" :disabled="disabled">
+    <slot name="actions" :open-versions="openVersions" :disabled="disabled">
       <el-button size="small" :disabled="disabled" @click="openVersions">
         查看版本
       </el-button>
@@ -458,6 +459,18 @@ onBeforeUnmount(() => {
 @media (max-width: 768px) {
   .document-version-controls .el-button {
     min-height: 36px;
+  }
+
+  .editor-detail-page--mobile .document-version-controls__save {
+    position: relative;
+    min-height: 28px;
+  }
+
+  /* Extend the tap target 4px past each edge of the 1px button border. */
+  .editor-detail-page--mobile .document-version-controls__save::after {
+    position: absolute;
+    inset: -5px -1px;
+    content: '';
   }
 
   :global(.document-version-preview .el-dialog__header) {

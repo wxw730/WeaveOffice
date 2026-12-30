@@ -88,6 +88,137 @@ test('Android Sheets keeps the native editor and IME target above the keyboard, 
   }
 })
 
+test('Android WebView overlay keeps the native formula bar usable without viewport events', async ({ browser }) => {
+  const page = await browser.newPage(devices['Pixel 7'])
+  try {
+    const room = `webview-overlay-${randomUUID()}`
+    await mockDetailApi(page, room, 'owner')
+    await openSheet(page, room)
+    const canvas = page.locator('canvas[id^="univer-sheet-main-canvas"]')
+    const bar = page.locator('[data-u-comp="mobile-formula-bar"]')
+    const input = page.locator('[contenteditable="true"][id$="DOCS_FORMULA_BAR"]:focus')
+    const entry = page.getByRole('button', { name: '点击编辑所选单元格' })
+    await expect(entry).toBeVisible()
+    await expect(page.locator('[data-u-comp="headerbar"]')).toHaveCount(0)
+    await expect(input).toHaveCount(0)
+    const entryBox = (await entry.boundingBox())!
+    const canvasTop = (await canvas.boundingBox())!.y
+    expect(canvasTop).toBeGreaterThanOrEqual(entryBox.y + entryBox.height)
+    await page.screenshot({ path: test.info().outputPath('mobile-entry.png'), scale: 'css' })
+    const edit = async () => {
+      await entry.tap()
+      await expect(input).toHaveCount(1)
+      await expect(entry).toHaveCount(0)
+      await expect.poll(async () => (await bar.boundingBox())?.y).toBe(entryBox.y)
+      expect((await canvas.boundingBox())!.y).toBe(canvasTop)
+      // An overlay-only WebView reports exactly the same layout and visual viewports.
+      await page.evaluate(() => {
+        const keyboard = document.createElement('div')
+        keyboard.id = 'mock-ime'
+        keyboard.style.cssText = 'position:fixed;inset:auto 0 0;height:46%;background:#bbb;z-index:2147483647'
+        document.body.append(keyboard)
+      })
+      await expect.poll(() => bar.evaluate(element =>
+        element.getBoundingClientRect().bottom <= document.querySelector('#mock-ime')!.getBoundingClientRect().top,
+      ), { timeout: 3000 }).toBe(true)
+      await expect(input).toHaveCount(1)
+    }
+    const cell = await page.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.getCellRenderRect('sheet-1', 1, 1))
+    await canvas.tap({ position: { x: cell.x + cell.width / 2, y: cell.y + cell.height / 2 } })
+    await edit()
+    await page.keyboard.insertText('内网表格')
+    await page.screenshot({ path: test.info().outputPath('webview-overlay.png'), scale: 'css' })
+    await bar.getByRole('button', { name: '确定', exact: true }).tap()
+    await expect(bar).toHaveCount(0)
+    await expect(entry).toBeVisible()
+    await page.locator('#mock-ime').evaluate(element => element.remove())
+    const read = () => page.evaluate(() => window.__COLLABORATIVE_SHEET_E2E__!.getCellValue('sheet-1', 1, 1))
+    await expect.poll(read).toBe('内网表格')
+    await edit()
+    await page.keyboard.insertText('不保存')
+    // A late resize must not move the bar or lose the draft.
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!
+      Object.defineProperty(viewport, 'height', { configurable: true, value: document.querySelector('#mock-ime')!.getBoundingClientRect().top })
+      viewport.dispatchEvent(new Event('resize'))
+    })
+    await expect.poll(async () => (await bar.boundingBox())?.y).toBe(entryBox.y)
+    await expect(input).toHaveCount(1)
+    await bar.getByRole('button', { name: '取消', exact: true }).tap()
+    await expect(bar).toHaveCount(0)
+    expect(await read()).toBe('内网表格')
+  } finally { await page.close() }
+})
+
+test('mobile Sheets keeps the keyboard shortcut and hides tools before and during editing', async ({ browser }) => {
+  const page = await browser.newPage(devices['Pixel 7'])
+  try {
+    const room = `mobile-tools-${randomUUID()}`
+    await mockDetailApi(page, room, 'owner')
+    await openSheet(page, room)
+    const keyboard = page.getByRole('button', { name: '开始编辑（选区切换到编辑器）', exact: true })
+    const tools = page.getByRole('button', { name: '打开表格工具', exact: true })
+    const bar = page.locator('[data-u-comp="mobile-formula-bar"]')
+    await expect(keyboard).toBeVisible()
+    await expect(tools).toHaveCount(0)
+    await keyboard.tap()
+    await expect(bar).toBeVisible()
+    await expect(tools).toHaveCount(0)
+    await bar.getByRole('button', { name: '取消', exact: true }).tap()
+    await expect(keyboard).toBeVisible()
+    await expect(tools).toHaveCount(0)
+  } finally { await page.close() }
+})
+
+test('mobile formula operators open below the top editor and submit a formula', async ({ browser }) => {
+  const page = await browser.newPage(devices['Pixel 7'])
+  try {
+    const room = `mobile-formula-${randomUUID()}`
+    await mockDetailApi(page, room, 'owner')
+    await openSheet(page, room)
+    await page.getByRole('button', { name: '点击编辑所选单元格' }).tap()
+    const bar = page.locator('[data-u-comp="mobile-formula-bar"]')
+    await expect(page.locator('[id$="DOCS_FORMULA_BAR"]:focus')).toHaveCount(1)
+    await page.keyboard.insertText('=1')
+    const plus = bar.getByRole('button', { name: '+', exact: true })
+    await expect(plus).toBeVisible()
+    const rect = (await bar.boundingBox())!
+    expect((await plus.boundingBox())!.y).toBeGreaterThanOrEqual(rect.y + rect.height - 1)
+    await plus.tap()
+    await page.keyboard.insertText('2')
+    await bar.getByRole('button', { name: '确定', exact: true }).tap()
+    await expect.poll(() => page.evaluate(() =>
+      window.__COLLABORATIVE_SHEET_E2E__!.getCellFormula('sheet-1', 0, 0),
+    )).toBe('=1+2')
+  } finally { await page.close() }
+})
+
+test('Android WebView resizes only the layout viewport during cell input', async ({ browser }) => {
+  const page = await browser.newPage(devices['Pixel 7'])
+  try {
+    const room = `webview-resize-${randomUUID()}`
+    await mockDetailApi(page, room, 'owner')
+    await openSheet(page, room)
+    const canvas = page.locator('[data-u-comp="render-canvas"]:visible').first()
+    const bar = page.locator('[data-u-comp="mobile-formula-bar"]')
+    const top = (await page.locator('.standalone-spreadsheet').boundingBox())!.y
+    const position = { x: 70, y: 32 }
+    await canvas.tap({ position })
+    await canvas.tap({ position })
+    await expect(bar).toBeVisible()
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!
+      Object.defineProperty(viewport, 'height', { configurable: true, value: viewport.height })
+    })
+    const { width, height } = page.viewportSize()!
+    await page.setViewportSize({ width, height: height - 320 })
+    await expect.poll(async () => (await bar.boundingBox())?.y).toBe(top)
+    await expect(page.locator('[contenteditable="true"][id$="DOCS_FORMULA_BAR"]:focus')).toHaveCount(1)
+    await bar.getByRole('button', { name: '取消', exact: true }).tap()
+    await expect(bar).toHaveCount(0)
+  } finally { await page.close() }
+})
+
 async function expectDetailHeaderWithoutHome(page: Page): Promise<void> {
   const header = page.locator('.editor-detail-page__header')
   await expect(header.getByRole('link', { name: /首页/ })).toHaveCount(0)
@@ -115,7 +246,7 @@ async function expectRenderingPadding(page: Page, type: 'spreadsheet' | 'documen
   }).toBeLessThan(1)
 }
 
-test('production mobile Sheets header keeps save and presence without the actions menu', async ({ browser }) => {
+test('production mobile Sheets keeps presence and the save shortcut without header version controls', async ({ browser }) => {
   const context = await browser.newContext(phone)
   const page = await context.newPage()
   const errors: string[] = []
@@ -140,19 +271,20 @@ test('production mobile Sheets header keeps save and presence without the action
     await expectDetailHeaderWithoutHome(page)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     const controls = page.locator('.sheet-page__header .document-version-controls')
-    await expect(controls.getByRole('button')).toHaveText(['保存'])
-    await controls.getByRole('button', { name: '保存', exact: true }).tap()
+    await expect(controls).toHaveCount(0)
+    await expect(page.locator('[data-u-comp="render-canvas"]:visible').first()).toBeVisible()
+    await page.screenshot({ path: test.info().outputPath('production-mobile-sheets.png'), scale: 'css' })
+    await page.keyboard.press('Control+s')
     await expect.poll(() => savedBytes).toBeGreaterThan(0)
     await page.getByTestId('collaboration-user-avatars').tap()
     await expect(page.getByTestId('collaboration-user-list')).toBeVisible()
     await page.getByTestId('collaboration-user-avatars').tap()
-    await page.screenshot({ path: test.info().outputPath('production-mobile-sheets.png') })
     await page.setViewportSize({ width: 844, height: 390 })
     await expectRenderingPadding(page, 'spreadsheet', 0)
-    await expect(controls.getByRole('button')).toHaveText(['保存'])
+    await expect(controls).toHaveCount(0)
     await page.setViewportSize({ width: 1024, height: 768 })
     await expectRenderingPadding(page, 'spreadsheet', 0)
-    await expect(controls.getByRole('button')).toHaveText(['保存'])
+    await expect(controls).toHaveCount(0)
     expect(errors).toEqual([])
   } finally { await context.close() }
 })
@@ -185,7 +317,7 @@ test('production mobile Word works after a spreadsheet-to-document SPA switch', 
     await page.keyboard.insertText('生产构建触摸输入')
     await expect.poll(() => page.evaluate(() => window.__COLLABORATIVE_DOCUMENT_E2E__!.getDataStream())).toContain('生产构建触摸输入')
     await page.getByRole('button', { name: '完成', exact: true }).tap()
-    await expect(page.getByRole('button', { name: '保存', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '保存', exact: true })).toHaveCSS('height', '28px')
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.screenshot({ path: test.info().outputPath('production-mobile-word.png') })
     await page.setViewportSize({ width: 844, height: 390 })
@@ -285,6 +417,7 @@ test('production readonly mobile Sheets pans with touch, switches tabs and canno
     await expect(mobile.getByTestId('collaboration-readonly')).toBeVisible()
     await expect(mobile.getByRole('button', { name: '保存', exact: true })).toHaveCount(0)
     await expect(mobile.locator('.sheet-page__header .document-version-controls')).toHaveCount(0)
+    await expect(mobile.locator('.standalone-spreadsheet__formula-entry, [data-u-comp="headerbar"]')).toHaveCount(0)
     const canvas = mobile.locator('[data-u-comp="render-canvas"]:visible').first()
     const rect = (await canvas.boundingBox())!
     const x = rect.x + 150

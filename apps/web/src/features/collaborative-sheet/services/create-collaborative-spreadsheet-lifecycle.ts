@@ -28,6 +28,7 @@ export interface CollaborativeSpreadsheetLifecycleFactories {
 }
 
 export interface CreateCollaborativeSpreadsheetLifecycleOptions {
+  onCellEditingChange?(editing: boolean): void
   onUncommittedEditChange?(dirty: boolean): void
   uiMode?: EditorUiMode
   container: HTMLElement
@@ -64,6 +65,7 @@ export type CollaborativeSpreadsheetLifecyclePerformanceMilestone =
   | 'editor-ready'
 
 export interface CollaborativeSpreadsheetLifecycle {
+  startCellEditing(): void
   readonly documentId: string
   readonly employeeProtection?: EmployeeRowProtectionController
   readonly testDriver: CollaborativeSpreadsheetTestDriver
@@ -157,6 +159,7 @@ export async function createCollaborativeSpreadsheetLifecycle(
         },
         canManagePermissions: options.canManagePermissions,
         readOnly: options.readOnly,
+        onCellEditingChange: options.onCellEditingChange,
         onUncommittedEditChange: options.onUncommittedEditChange,
         uiMode: options.uiMode,
         signal: options.signal,
@@ -184,6 +187,7 @@ export async function createCollaborativeSpreadsheetLifecycle(
     return {
       documentId: options.documentId,
       get employeeProtection() { return spreadsheetSession?.employeeProtection },
+      startCellEditing() { spreadsheetSession?.startCellEditing() },
       testDriver,
       hasUncommittedEdits() { return spreadsheetSession?.hasUncommittedEdits() ?? false },
       async discardPendingEdits() { return (await spreadsheetSession?.discardPendingEdits()) ?? true },

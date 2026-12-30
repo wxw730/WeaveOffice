@@ -100,19 +100,18 @@ for (const mobile of [false, true]) test(`sheet header respects save permissions
       for (const name of ['一键防护', '查看版本', '导出 XLSX']) {
         await expect(header.getByRole('button', { name, exact: true })).toHaveCount(0)
       }
-      if (role === 'viewer') {
+      if (mobile || role === 'viewer') {
         await expect(save).toHaveCount(0)
       } else {
-        if (!mobile) {
-          const saveBox = await save.boundingBox(), moreBox = await more.boundingBox()
-          expect(saveBox && moreBox && saveBox.x + saveBox.width <= moreBox.x).toBe(true)
-          expect(Math.abs(saveBox!.y - moreBox!.y)).toBeLessThan(2)
-        }
+        const saveBox = await save.boundingBox(), moreBox = await more.boundingBox()
+        expect(saveBox && moreBox && saveBox.x + saveBox.width <= moreBox.x).toBe(true)
+        expect(Math.abs(saveBox!.y - moreBox!.y)).toBeLessThan(2)
         await save.click()
         await expect.poll(() => saves).toBe(1)
         await expect(save).toBeEnabled()
       }
       if (mobile) {
+        expect(saves).toBe(0)
         expect(lists).toBe(0)
         expect(exports).toBe(0)
         expect(client.errors).toEqual([])
@@ -227,6 +226,21 @@ for (const mobile of [false, true]) test(`native row masking, duplicate IDs, col
     await expect.poll(() => shadows(owner.page)).toEqual([false, false, false, false, false, false])
     await expect.poll(() => shadows(alice!.page)).toEqual([true, false, true, false, true, true])
     await expect.poll(() => shadows(bob!.page)).toEqual([true, true, false, true, true, true])
+    if (mobile) {
+      const page = alice.page
+      const canvas = page.locator('canvas[id^="univer-sheet-main-canvas"]')
+      const entry = page.getByRole('button', { name: '点击编辑所选单元格' })
+      const bar = page.locator('[data-u-comp="mobile-formula-bar"]')
+      // C3 belongs to B002. C2 belongs to the current user.
+      for (const row of [2, 1]) {
+        const cell = await page.evaluate(index =>
+          window.__COLLABORATIVE_SHEET_E2E__!.getCellRenderRect('sheet-1', index, 2), row)
+        await canvas.tap({ position: { x: cell.x + cell.width / 2, y: cell.y + cell.height / 2 } })
+        await entry.tap()
+        if (row === 2) await expect(bar).toHaveCount(0)
+        else await bar.getByRole('button', { name: '取消', exact: true }).tap()
+      }
+    }
     await alice.page.evaluate(() => {
       const d = window.__COLLABORATIVE_SHEET_E2E__!
       d.setCellValue('sheet-1', 1, 2, '甲修改'); d.setCellValue('sheet-1', 3, 2, '丙修改')

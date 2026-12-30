@@ -161,6 +161,7 @@ function createFakeSpreadsheetSession(events: string[]): StandaloneSpreadsheetSe
       showRows() {},
       unmergeCells() {},
     },
+    startCellEditing() { events.push('start-cell-editing') },
     async commitPendingEdits() {
       events.push('commit-pending-edits')
     },
