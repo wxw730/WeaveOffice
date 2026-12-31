@@ -170,6 +170,105 @@ test('mobile Sheets keeps the keyboard shortcut and hides tools before and durin
   } finally { await page.close() }
 })
 
+for (const role of ['owner', 'viewer'] as const) {
+  test(`mobile Sheets previews floating images and requires selection to move or resize them (${role})`, async ({ browser }) => {
+    const mobile = await browser.newPage(devices['Pixel 7'])
+    const desktop = await browser.newPage()
+    const errors: string[] = []
+    for (const page of [desktop, mobile]) page.on('pageerror', error => errors.push(error.message))
+    try {
+      const room = `mobile-images-${randomUUID()}`
+      await mockDetailApi(desktop, room, 'owner')
+      await mockDetailApi(mobile, room, role)
+      await openSheet(desktop, room)
+      const id = await desktop.evaluate(() =>
+        window.__COLLABORATIVE_SHEET_E2E__!.insertFloatingImage('sheet-1', 5, 1, 200, 144))
+      const layout = (page: Page) => page.evaluate(id =>
+        window.__COLLABORATIVE_SHEET_E2E__!.getFloatingImageLayout('sheet-1', id), id)
+      await openSheet(mobile, room)
+      await expect.poll(() => layout(mobile)).toMatchObject({ rendered: { width: 200, height: 144 } })
+      const original = (await layout(mobile))!.model
+      const canvas = mobile.locator('.standalone-spreadsheet canvas[id^="univer-sheet-main-canvas_"]')
+      const box = (await canvas.boundingBox())!
+      const left = box.x + original.left
+      const top = box.y + original.top
+      const preview = mobile.locator('[data-u-comp="gallery"]')
+      const close = preview.locator('[data-u-comp="gallery-close"]')
+      await mobile.touchscreen.tap(left + original.width - 22, top + 22)
+      await expect(close).toBeVisible()
+      // A compatibility click after touchend used to dismiss the overlay immediately.
+      await expect(preview.locator('img')).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 0)')
+      await preview.locator('footer button').first().tap()
+      await expect(preview.locator('img')).toHaveCSS('transform', 'matrix(1.25, 0, 0, 1.25, 0, 0)')
+      await close.tap()
+      await expect(preview).toHaveCount(0)
+      await expect.poll(() => layout(mobile)).toMatchObject({ model: original })
+
+      const cdp = await mobile.context().newCDPSession(mobile)
+      const swipe = async (x: number, y: number, dx: number, dy: number) => {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+        for (let step = 1; step <= 6; step++) {
+          await cdp.send('Input.dispatchTouchEvent', {
+            type: 'touchMove', touchPoints: [{ x: x + dx * step / 6, y: y + dy * step / 6 }],
+          })
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      }
+      let expected = original
+      if (role === 'owner') {
+        // The existing A1 selection border should also dismiss the image handles.
+        await mobile.touchscreen.tap(left + 60, top + 60)
+        await mobile.touchscreen.tap(box.x + 65, box.y + 45)
+        await mobile.touchscreen.tap(left + 60, top + 60)
+        await expect(preview).toHaveCount(0)
+        await swipe(left + 96, top + 72, -24, -48)
+        await expect.poll(async () => (await layout(mobile))!.model.top).toBeLessThan(original.top)
+        const moved = (await layout(mobile))!.model
+        expect(moved).toMatchObject({ width: original.width, height: original.height })
+        await expect.poll(() => layout(desktop)).toMatchObject({ model: moved })
+
+        // Corners scale the image. Side handles adjust one dimension at a time.
+        const x = box.x + moved.left
+        const y = box.y + moved.top
+        await swipe(x + moved.width, y + moved.height, -36, -24)
+        await expect.poll(async () => (await layout(mobile))!.model.width).toBeLessThan(moved.width)
+        const scaled = (await layout(mobile))!.model
+        expect(scaled.height).toBeLessThan(moved.height)
+        expect(scaled.width / scaled.height).toBeCloseTo(moved.width / moved.height, 2)
+        expect(scaled).toMatchObject({ left: moved.left, top: moved.top })
+        await expect.poll(() => layout(desktop)).toMatchObject({ model: scaled })
+
+        await swipe(x + scaled.width, y + scaled.height / 2, 24, 0)
+        await expect.poll(async () => (await layout(mobile))!.model.width).toBeGreaterThan(scaled.width)
+        const wider = (await layout(mobile))!.model
+        expect(wider.height).toBe(scaled.height)
+        await swipe(x + wider.width / 2, y + wider.height, 0, 24)
+        await expect.poll(async () => (await layout(mobile))!.model.height).toBeGreaterThan(wider.height)
+        expected = (await layout(mobile))!.model
+        expect(expected).toMatchObject({ left: moved.left, top: moved.top, width: wider.width })
+        await expect.poll(() => layout(desktop)).toMatchObject({ model: expected })
+      }
+      await mobile.touchscreen.tap(box.x + expected.left + 60, box.y + expected.top + 60)
+      await expect(close).toBeVisible()
+      await close.tap()
+      await expect(preview).toHaveCount(0)
+      if (role === 'owner') await mobile.touchscreen.tap(box.x + 60, box.y + 40)
+      // After deselection even a swipe starting at the corner must scroll the sheet.
+      await swipe(box.x + expected.left + expected.width - 2, box.y + expected.top + expected.height - 2, 0, -96)
+      await cdp.detach()
+      await expect.poll(() => mobile.evaluate(() =>
+        window.__COLLABORATIVE_SHEET_E2E__!.getScrollPosition('sheet-1').sheetViewStartRow)).toBeGreaterThan(0)
+      await expect(preview).toHaveCount(0)
+      await expect(mobile.locator('[data-u-comp="mobile-formula-bar"]')).toHaveCount(0)
+      for (const page of [mobile, desktop]) expect((await layout(page))!.model).toEqual(expected)
+      await desktop.evaluate(id =>
+        window.__COLLABORATIVE_SHEET_E2E__!.setFloatingImageSize('sheet-1', id, 155, 110), id)
+      await expect.poll(() => layout(mobile)).toMatchObject({ rendered: { width: 155, height: 110 } })
+      expect(errors).toEqual([])
+    } finally { await mobile.close(); await desktop.close() }
+  })
+}
+
 test('mobile formula operators open below the top editor and submit a formula', async ({ browser }) => {
   const page = await browser.newPage(devices['Pixel 7'])
   try {

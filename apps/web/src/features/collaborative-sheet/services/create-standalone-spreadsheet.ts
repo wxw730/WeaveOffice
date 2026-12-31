@@ -203,6 +203,7 @@ import { detectEditorUiMode, type EditorUiMode } from '../../../lib/editor-ui-mo
 import { registerWindowsFonts } from '../../../lib/univer-windows-fonts'
 import { trackUncommittedCellEdit } from './uncommitted-cell-edit'
 import { EmployeeRowProtectionController } from './employee-row-protection-controller'
+import { installMobileSheetImages } from './mobile-sheet-images'
 
 export interface StandaloneSpreadsheetSession {
   startCellEditing(): void
@@ -595,6 +596,7 @@ export async function createStandaloneSpreadsheet(
   let undoRedoAdapter: UniverYjsUndoRedoAdapter | null = null
   let readonlySelectionSubscription: { unsubscribe(): void } | null = null
   let sheetDrawingService: ISheetDrawingService | null = null
+  let mobileImages: IDisposable | undefined
   let documentImageIoService: DocumentImageIoService | null = null
 
   const clearReadonlySelectionSubscription = (): void => {
@@ -842,6 +844,9 @@ export async function createStandaloneSpreadsheet(
       drawingManagerService.setDrawingEditable(false)
       sheetDrawingService.setDrawingEditable(false)
     }
+    if (mobile) {
+      mobileImages = installMobileSheetImages(container, univer, workbookData.id)
+    }
 
     const remoteApplyGuard = createUniverYjsRemoteApplyGuard()
     if (options.collaborativeWorkbook) {
@@ -1009,6 +1014,7 @@ export async function createStandaloneSpreadsheet(
     }
     options.signal?.throwIfAborted()
   } catch (error) {
+    mobileImages?.dispose()
     editorVisibility?.unsubscribe()
     employeeProtection?.dispose()
     pendingEdit?.dispose()
@@ -1804,6 +1810,7 @@ export async function createStandaloneSpreadsheet(
       disposed = true
 
       try {
+        mobileImages?.dispose()
         editorVisibility?.unsubscribe()
         employeeProtection?.dispose()
         employeeProtection = null

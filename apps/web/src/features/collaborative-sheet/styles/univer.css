@@ -10,3 +10,19 @@
 @import '@univerjs/sheets-sort-ui/lib/index.css';
 @import '@univerjs/sheets-data-validation-ui/lib/index.css';
 @import '@univerjs/sheets-conditional-formatting-ui/lib/index.css';
+
+/* Univer mounts its gallery under body. Fit even small images to the phone. */
+.mobile-sheet-image-preview[data-u-comp="gallery"] {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.mobile-sheet-image-preview > .univer-w-fit {
+  width: 100%;
+  height: calc(100% - 10rem);
+}
+
+.mobile-sheet-image-preview [data-u-comp="gallery-close"] {
+  top: max(1rem, env(safe-area-inset-top));
+  right: max(1rem, env(safe-area-inset-right));
+}
