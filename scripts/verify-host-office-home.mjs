@@ -12,6 +12,7 @@ import { chromium, expect } from '@playwright/test'
 import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
 import { createMySqlAuthenticationService, createMySqlHostLoginService, SESSION_COOKIE_NAME } from '@weaveoffice/auth'
+import { createObjectStorageCollaborationSnapshotStore } from '@weaveoffice/collaboration-core'
 import { createMySqlDatabase, readDatabaseConfig } from '@weaveoffice/database'
 import { createMySqlDocumentService } from '@weaveoffice/documents'
 import { createSpreadsheetImporter } from '@weaveoffice/spreadsheet-import'
@@ -39,7 +40,12 @@ const config = readDatabaseConfig()
 assert.ok(['127.0.0.1', 'localhost', '::1'].includes(config.host), 'Test only against the local development database')
 const database = createMySqlDatabase(config)
 const authentication = createMySqlAuthenticationService(database)
-const documents = createMySqlDocumentService(database)
+// This UI fixture opens a stub editor and does not require an external bucket.
+const snapshots = new Map()
+const documents = createMySqlDocumentService(database, createObjectStorageCollaborationSnapshotStore({
+  async putObject({ key, body }) { snapshots.set(key, body); return { etag: 'test' } },
+  async deleteObject(key) { snapshots.delete(key) },
+}))
 const suffix = randomUUID().slice(0, 8)
 const ownerId = `HostHomeA_${suffix}`, peerId = `HostHomeB_${suffix}`
 const users = [ownerId, peerId]
@@ -249,6 +255,8 @@ try {
     } finally { importBarrier = null; release() }
     const handle = await popup
     await handle.waitForURL(new RegExp('/collaborative-' + (type === 'docx' ? 'document' : 'sheet') + '/'))
+    const importedId = new URL(handle.url()).pathname.split('/').filter(Boolean).at(-1)
+    assert.ok([...snapshots.keys()].some(key => key.startsWith(`documents/${importedId}/collaboration-snapshots/1-`)))
     assert.deepEqual(await page.evaluate(() => window.__openTimeline), ['fetch', 'open'])
     assertOpenCall(await page.evaluate(() => window.__openCalls.at(-1)), new URL(handle.url()).pathname)
     assert.deepEqual(await page.evaluate(() => window.__openLoading.at(-1)), { busy: false, loadingButtons: 0 })

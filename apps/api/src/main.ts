@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url'
 
 import { createMySqlAuthenticationService, createMySqlHostLoginService, deleteExpiredSessions } from '@weaveoffice/auth'
+import { createObjectStorageCollaborationSnapshotStore } from '@weaveoffice/collaboration-core'
 import {
   createMySqlDatabase,
   readDatabaseConfig,
@@ -39,7 +40,7 @@ async function startFromCommandLine(): Promise<void> {
     storage: objectStorage,
   })
   const authentication = createMySqlAuthenticationService(database)
-  const documents = createMySqlDocumentService(database)
+  const documents = createMySqlDocumentService(database, createObjectStorageCollaborationSnapshotStore(objectStorage))
   const shares = createMySqlDocumentShareService(database)
   const conversion = createOfficeConversionClient({
     baseUrl: process.env.CONVERSION_INTERNAL_URL || 'http://127.0.0.1:3001',

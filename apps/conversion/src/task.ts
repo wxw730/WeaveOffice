@@ -20,7 +20,7 @@ export async function executeConversion(input: Uint8Array, operation: OfficeConv
     try {
       if (operation !== 'import-xls') {
         report({ stage: 'archiveCheck' })
-        await checkOfficeArchiveBudget(body, config.limits)
+        await checkOfficeArchiveBudget(body, config.limits, operation === 'import-xlsx' ? 'xlsx' : 'docx')
       }
     } catch (error) {
       if (error instanceof OfficeConversionError && error.code === 'CONVERSION_ARCHIVE_INVALID') throw new OfficeConversionError(operation === 'import-xlsx' ? 'XLSX_FILE_INVALID' : 'DOCX_FILE_INVALID', '文件结构损坏、加密或使用了不支持的 ZIP 结构。', 400)

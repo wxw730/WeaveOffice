@@ -8,8 +8,40 @@ function limit(ok: boolean, label: string): asserts ok {
   if (!ok) throw new OfficeConversionError('CONVERSION_RESOURCE_LIMIT', `导入文件超过资源限制：${label}；请调整文件或联系管理员。`, 413)
 }
 function invalid(): never { throw new OfficeConversionError('CONVERSION_ARCHIVE_INVALID', '压缩文件损坏、加密或使用了不支持的 ZIP 结构。', 400) }
-interface Entry { name: string; method: number; compressed: number; inflated: number; offset: number }
-function entries(data: Buffer, limits: OfficeConversionLimits): Entry[] {
+interface Entry {
+  name: string
+  method: number
+  compressed: number
+  inflated: number
+  offset: number
+  category: string
+  byteLimit: number
+}
+
+// Use the same bound for ZIP metadata and streamed bytes. Never put an
+// untrusted archive path or a sheet name in a client error or log.
+function entryBudget(name: string, limits: OfficeConversionLimits, excel: boolean) {
+  if (excel && /^xl\/worksheets\/sheet\d+\.xml$/u.test(name)) {
+    return { category: 'Excel 工作表 XML', byteLimit: limits.maxSpreadsheetXmlBytes }
+  }
+  if (excel && name === 'xl/sharedStrings.xml') {
+    return { category: 'Excel 共享字符串 XML', byteLimit: limits.maxSpreadsheetXmlBytes }
+  }
+  const xml = /\.(xml|rels)$/iu.test(name)
+  const byteLimit = xml ? Math.min(limits.maxEntryBytes, limits.maxXmlBytes) : limits.maxEntryBytes
+  if (/^(xl|word)\/media\//u.test(name)) {
+    return { category: '图片或媒体', byteLimit: Math.min(byteLimit, limits.maxImageBytes) }
+  }
+  return { category: xml ? '普通 XML 或关系文件' : '其他 ZIP 条目', byteLimit }
+}
+
+function checkEntrySize(entry: Entry, size: number): void {
+  if (size > entry.byteLimit) {
+    limit(false, `${entry.category} 单项解压大小 ${size} 字节，上限 ${entry.byteLimit} 字节`)
+  }
+}
+
+function entries(data: Buffer, limits: OfficeConversionLimits, excel: boolean): Entry[] {
   limit(data.length <= limits.maxInputBytes, '原文件大小')
   let end = data.length - 22
   for (; end >= Math.max(0, data.length - 65_557); end--) {
@@ -32,10 +64,16 @@ function entries(data: Buffer, limits: OfficeConversionLimits): Entry[] {
     const next = offset + 46 + nameLength + extraLength + commentLength
     if (next > end) invalid()
     const name = data.subarray(offset + 46, offset + 46 + nameLength).toString('utf8')
-    const entry = { name, method: data.readUInt16LE(offset + 10), compressed: data.readUInt32LE(offset + 20), inflated: data.readUInt32LE(offset + 24), offset: data.readUInt32LE(offset + 42) }
+    const entry = {
+      name, ...entryBudget(name, limits, excel),
+      method: data.readUInt16LE(offset + 10),
+      compressed: data.readUInt32LE(offset + 20),
+      inflated: data.readUInt32LE(offset + 24),
+      offset: data.readUInt32LE(offset + 42),
+    }
     if (data.readUInt16LE(offset + 8) & 1 || ![0, 8].includes(entry.method) || name.includes('\\') || name.startsWith('/') || name.split('/').includes('..') || names.has(name) || entry.offset + 30 > start || entry.compressed === 0xffffffff || entry.inflated === 0xffffffff) invalid()
     names.add(name)
-    limit(entry.inflated <= limits.maxEntryBytes, '单 ZIP 条目大小')
+    checkEntrySize(entry, entry.inflated)
     total += entry.inflated
     limit(total <= limits.maxInflatedBytes, '累计解压大小')
     result.push(entry)
@@ -45,16 +83,18 @@ function entries(data: Buffer, limits: OfficeConversionLimits): Entry[] {
   return result
 }
 /** Validate real inflated bytes before ExcelJS/JSZip materialize full entries. No cropping. */
-export async function checkOfficeArchiveBudget(bytes: Uint8Array, limits: OfficeConversionLimits): Promise<void> {
+export async function checkOfficeArchiveBudget(
+  bytes: Uint8Array, limits: OfficeConversionLimits, format?: 'xlsx' | 'docx',
+): Promise<void> {
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (data.length < 22) invalid()
-  const files = entries(data, limits)
+  const files = entries(data, limits, format === 'xlsx')
   let inflatedTotal = 0, xmlTotal = 0, mediaTotal = 0, images = 0, elements = 0, cells = 0, mergedCells = 0, styles = 0, worksheets = 0
   for (const entry of files) {
     const local = entry.offset
     if (data.readUInt32LE(local) !== 0x04034b50 || data.readUInt16LE(local + 8) !== entry.method || data.readUInt16LE(local + 6) & 1) invalid()
     const start = local + 30 + data.readUInt16LE(local + 26) + data.readUInt16LE(local + 28)
-    if (start + entry.compressed > data.length || entry.inflated > limits.maxEntryBytes) invalid()
+    if (start + entry.compressed > data.length) invalid()
     const xml = /\.(xml|rels)$/iu.test(entry.name)
     const media = /^(xl|word)\/media\//u.test(entry.name) && !entry.name.endsWith('/')
     const worksheet = /^xl\/worksheets\/[^/]+\.xml$/u.test(entry.name)
@@ -123,9 +163,14 @@ export async function checkOfficeArchiveBudget(bytes: Uint8Array, limits: Office
         const chunk = value as Buffer
         size += chunk.length
         inflatedTotal += chunk.length
-        limit(size <= limits.maxEntryBytes && inflatedTotal <= limits.maxInflatedBytes, '实际解压大小')
-        if (xml) { xmlTotal += chunk.length; limit(size <= limits.maxXmlBytes && xmlTotal <= limits.maxXmlTotalBytes, 'XML 字节大小'); parser!.write(decoder!.decode(chunk)) }
-        if (media) { mediaTotal += chunk.length; limit(size <= limits.maxImageBytes && mediaTotal <= limits.maxImageTotalBytes, '媒体字节大小') }
+        checkEntrySize(entry, size)
+        limit(inflatedTotal <= limits.maxInflatedBytes, '累计实际解压大小')
+        if (xml) {
+          xmlTotal += chunk.length
+          limit(xmlTotal <= limits.maxXmlTotalBytes, '累计 XML 字节大小')
+          parser!.write(decoder!.decode(chunk))
+        }
+        if (media) { mediaTotal += chunk.length; limit(mediaTotal <= limits.maxImageTotalBytes, '累计媒体字节大小') }
       }
       if (parser && decoder) parser.write(decoder.finish()).close()
       if (size !== entry.inflated) invalid()

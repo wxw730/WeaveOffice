@@ -51,11 +51,6 @@ import { createDocxFixture } from '../../../packages/document-import/test/docx-f
 import { createNativeCellImageDocument } from '../../../packages/spreadsheet-export/test/cell-image-fixture.js'
 import { createXlsFixture } from '../../../packages/spreadsheet-import/test/xls-fixture.js'
 
-interface UpdateRow {
-  revision_no: string
-  update: Buffer
-}
-
 interface ImportedFileRow {
   content_type: string
   id: string
@@ -95,7 +90,16 @@ async function verify(): Promise<void> {
   const database = createMySqlDatabase(readDatabaseConfig())
   const objectStorage = createS3ObjectStorage(objectStorageConfig)
   const authentication = createMySqlAuthenticationService(database)
-  const documents = createMySqlDocumentService(database)
+  const snapshots = createObjectStorageCollaborationSnapshotStore(objectStorage)
+  const snapshotKeys = new Set<string>()
+  const documents = createMySqlDocumentService(database, {
+    ...snapshots,
+    async save(input) {
+      const result = await snapshots.save(input)
+      snapshotKeys.add(result.objectKey)
+      return result
+    },
+  })
   const files = createFileService({
     bucket: objectStorageConfig.bucket,
     metadata: createMySqlUploadedFileMetadataService(database),
@@ -103,8 +107,29 @@ async function verify(): Promise<void> {
   })
   const exportPersistence = createMySqlCollaborationPersistence(database, {
     closeDatabaseOnClose: false,
-    snapshots: createObjectStorageCollaborationSnapshotStore(objectStorage),
+    snapshots,
   })
+  async function initialSnapshot(documentId: string) {
+    const rows = await database.queryRows<{
+      revision_no: string; collaboration_sequence: string; updates: string
+      object_key: string; byte_size: string; sha256: string; etag: string | null
+    }>(
+      `select s.*, d.collaboration_sequence,
+              (select count(*) from yjs_document_updates u where u.document_id = d.id) as updates
+       from documents d join yjs_document_snapshots s on s.document_id = d.id where d.id = ?`,
+      [documentId],
+    )
+    assert.equal(rows.length, 1)
+    const row = rows[0]!
+    assert.equal(Number(row.updates), 0)
+    assert.equal(Number(row.collaboration_sequence), 1)
+    assert.equal(Number(row.revision_no), 1)
+    assert.ok(row.object_key.startsWith(`documents/${documentId}/collaboration-snapshots/1-`))
+    assert.ok(row.etag)
+    return snapshots.load({
+      objectKey: row.object_key, byteSize: Number(row.byte_size), sha256: row.sha256, etag: row.etag,
+    })
+  }
   const server = createApiServer({
     authentication,
     documents,
@@ -149,9 +174,7 @@ async function verify(): Promise<void> {
     assert.equal(legacyFiles[0]!.content_type, XLS_MIME_TYPE)
     assert.equal(legacyFiles[0]!.original_name, '旧版报价.XLS')
     assert.deepEqual((await objectStorage.getObject(legacyFiles[0]!.object_key)).body, new Uint8Array(xls))
-    const legacyUpdates = await database.queryRows<UpdateRow>('select revision_no, `update` as `update` from yjs_document_updates where document_id = ?', [legacyId])
-    assert.equal(legacyUpdates.length, 1)
-    const legacyModel = decodeCollaborativeWorkbookUpdateWithFeatures(legacyUpdates[0]!.update, { currentUserId: userId, isOwner: true })
+    const legacyModel = decodeCollaborativeWorkbookUpdateWithFeatures(await initialSnapshot(legacyId), { currentUserId: userId, isOwner: true })
     const legacySheet = legacyModel.workbook.sheets[legacyModel.workbook.sheetOrder[0]!]!
     assert.equal(legacyModel.workbook.dateSystem, 'date1904')
     assert.equal(legacySheet.cellData?.[1]?.[0]?.v, '00123')
@@ -234,27 +257,7 @@ async function verify(): Promise<void> {
       (await objectStorage.getObject(importedImageFile.object_key)).body
         .byteLength > 0,
     )
-    const persisted = await database.queryRows<UpdateRow>(
-      `select revision_no, \`update\` as \`update\`
-       from yjs_document_updates
-       where document_id = ?`,
-      [documentId],
-    )
-    assert.equal(persisted.length, 1)
-    assert.equal(persisted[0]?.revision_no, '1')
-
-    const documentRow = await database.queryRows<{
-      collaboration_sequence: string
-    }>(
-      `select collaboration_sequence
-       from documents
-       where id = ?`,
-      [documentId],
-    )
-    assert.equal(documentRow[0]?.collaboration_sequence, '1')
-
-    const update = persisted[0]?.update
-    assert(update)
+    const update = await initialSnapshot(documentId)
     const yDocument = new Y.Doc()
     Y.applyUpdate(yDocument, update)
     assert.equal(yDocument.getMap('workbookMeta').get('name'), '测试报价')
@@ -285,7 +288,7 @@ async function verify(): Promise<void> {
       importedImageFile.id,
     )
     // Simulate a native in-cell insertion reusing this test document's stored
-    // image. Verify the real authenticated API, MySQL update, and S3 download.
+    // image. Verify the real authenticated API, initial snapshot, and S3 download.
     assert(importedDrawing?.source)
     const beforeCellImage = Y.encodeStateVector(yDocument)
     const imageRowId = rowOrder.get(2)
@@ -343,16 +346,7 @@ async function verify(): Promise<void> {
       (await objectStorage.getObject(importedDocxImageFile.object_key)).body
         .byteLength > 0,
     )
-    const persistedDocx = await database.queryRows<UpdateRow>(
-      `select revision_no, \`update\` as \`update\`
-       from yjs_document_updates
-       where document_id = ?`,
-      [importedDocxId],
-    )
-    assert.equal(persistedDocx.length, 1)
-    assert.equal(persistedDocx[0]?.revision_no, '1')
-    const docxUpdate = persistedDocx[0]?.update
-    assert(docxUpdate)
+    const docxUpdate = await initialSnapshot(importedDocxId)
     const yDocxDocument = new Y.Doc()
     Y.applyUpdate(yDocxDocument, docxUpdate)
     assert.equal(yDocxDocument.getMap('documentMeta').get('kind'), 'document')
@@ -483,11 +477,7 @@ async function verify(): Promise<void> {
     const wpsImage = wpsFiles.find(file => file.purpose === 'image')
     assert.ok(wpsImage)
     assert.equal(wpsImage.status, 'ready')
-    const wpsUpdates = await database.queryRows<UpdateRow>(
-      'select revision_no, `update` from yjs_document_updates where document_id = ?', [wpsId],
-    )
-    assert.equal(wpsUpdates.length, 1)
-    const wpsWorkbook = decodeCollaborativeWorkbookUpdateWithFeatures(wpsUpdates[0]!.update, { currentUserId: owner.user.userId, isOwner: true }).workbook
+    const wpsWorkbook = decodeCollaborativeWorkbookUpdateWithFeatures(await initialSnapshot(wpsId), { currentUserId: owner.user.userId, isOwner: true }).workbook
     const wpsCell = wpsWorkbook.sheets[wpsWorkbook.sheetOrder[0]!]!.cellData?.[0]?.[0]
     assert.equal(wpsCell?.f, undefined)
     const wpsDrawing = Object.values(wpsCell?.p?.drawings ?? {})[0] as { source?: string } | undefined
@@ -502,6 +492,7 @@ async function verify(): Promise<void> {
     const wpsSheetXml = await wpsExportedZip.file('xl/worksheets/sheet1.xml')!.async('string')
     assert.ok(!wpsSheetXml.includes('DISPIMG') && !wpsSheetXml.includes('#NAME?'))
 
+    const beforeFailures = new Set(snapshotKeys)
     const failingFiles: FileService = {
       async prepareDocumentDownload() {
         throw new Error('Download is not used by this test.')
@@ -544,6 +535,23 @@ async function verify(): Promise<void> {
     } finally {
       await failureServer.close()
     }
+    const compensatedKeys = [...snapshotKeys].filter(key => !beforeFailures.has(key))
+    assert.equal(compensatedKeys.length, 2)
+    for (const key of compensatedKeys) assert.equal(await objectStorage.headObject(key), null)
+    const unavailable = createApiServer({
+      authentication, files, spreadsheetImporter: createSpreadsheetImporter(),
+      documents: createMySqlDocumentService(database, {
+        ...snapshots, async save() { throw new Error('Injected snapshot upload failure') },
+      }),
+    })
+    try {
+      const failed = await unavailable.inject({
+        method: 'POST', url: '/api/v1/imports/xlsx?fileName=failed.xlsx',
+        headers: { cookie, 'content-type': XLSX_MIME_TYPE }, payload: xlsx,
+      })
+      assert.equal(failed.statusCode, 503)
+      assert.equal(failed.json().error.code, 'FILE_CONTENT_UNAVAILABLE')
+    } finally { await unavailable.close() }
     const afterFailureRows = await database.queryRows<{ count: string }>(
       'select count(*) as count from documents where owner_id = ?',
       [userId],
@@ -567,6 +575,8 @@ async function verify(): Promise<void> {
       )
       await cleanupDatabaseTestUsers(database, [userId])
     }
+    await exportPersistence.close()
+    await Promise.all([...snapshotKeys].map(key => objectStorage.deleteObject(key)))
     await objectStorage.close()
     await database.close()
   }

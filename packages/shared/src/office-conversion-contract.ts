@@ -7,6 +7,7 @@ export interface OfficeConversionLimits {
   maxInflatedBytes: number
   maxEntryBytes: number
   maxXmlBytes: number
+  maxSpreadsheetXmlBytes: number
   maxXmlTotalBytes: number
   maxXmlDepth: number
   maxXmlElements: number
@@ -29,7 +30,7 @@ export interface OfficeConversionLimits {
 const MiB = 1024 * 1024
 export const DEFAULT_OFFICE_CONVERSION_LIMITS: Readonly<OfficeConversionLimits> = Object.freeze({
   maxInputBytes: 20 * MiB, maxArchiveEntries: 10_000, maxInflatedBytes: 256 * MiB,
-  maxEntryBytes: 32 * MiB, maxXmlBytes: 12 * MiB, maxXmlTotalBytes: 128 * MiB,
+  maxEntryBytes: 32 * MiB, maxXmlBytes: 12 * MiB, maxSpreadsheetXmlBytes: 64 * MiB, maxXmlTotalBytes: 128 * MiB,
   maxXmlDepth: 128, maxXmlElements: 4_000_000,
   maxImages: 1_000, maxImageBytes: 10 * MiB, maxImageTotalBytes: 64 * MiB,
   maxStyledCells: 2_000_000, maxStyleDefinitions: 100_000,

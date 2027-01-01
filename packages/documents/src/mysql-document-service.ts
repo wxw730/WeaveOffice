@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
+import type { CollaborationSnapshotDescriptor, CollaborationSnapshotStore } from '@weaveoffice/collaboration-core'
 import { requireDatabaseUser, withDatabaseTransaction } from '@weaveoffice/database'
 
 import type {
@@ -225,9 +226,25 @@ async function rollbackQuietly(connection: DatabaseConnection): Promise<void> {
   }
 }
 
+export class DocumentSnapshotStorageError extends Error {
+  constructor(cause: unknown) {
+    super('Failed to store the initial collaboration snapshot.', { cause })
+    this.name = 'DocumentSnapshotStorageError'
+  }
+}
+
 export function createMySqlDocumentService(
   database: AppDatabase,
+  snapshots?: Pick<CollaborationSnapshotStore, 'save' | 'delete'>,
 ): DocumentService {
+  const removeSnapshot = async (objectKey: string): Promise<void> => {
+    try {
+      await snapshots!.delete({ objectKey })
+    } catch {
+      console.warn('Failed to clean up an unreferenced collaboration snapshot.', { objectKey })
+    }
+  }
+
   return {
     async addMembers(ownerId, documentId, members) {
       const requested = normalizeMemberBatch(members)
@@ -401,65 +418,87 @@ export function createMySqlDocumentService(
       input: CreateDocumentInput,
       initialCollaborationUpdate,
     ) {
-      const connection = await database.getConnection()
       const documentId = randomUUID()
+      const title = normalizeTitle(input.title)
       const initialSequence = initialCollaborationUpdate ? 1 : 0
+      let snapshot: CollaborationSnapshotDescriptor | undefined
+      if (initialCollaborationUpdate) {
+        if (!snapshots) throw new Error('Import requires a collaboration snapshot store.')
+        // Do not hold a pool connection or a user lock during the upload.
+        try {
+          snapshot = await snapshots.save({
+            documentId, sequence: initialSequence, snapshot: initialCollaborationUpdate,
+          })
+        } catch (error) {
+          throw new DocumentSnapshotStorageError(error)
+        }
+      }
 
+      let created: DocumentSummary | undefined
       try {
-        await connection.beginTransaction()
-        await requireDatabaseUser(connection, ownerId)
-        await connection.execute(
-          `insert into documents
-             (id, owner_id, collaboration_key, title, type,
-              collaboration_sequence)
-           values (?, ?, ?, ?, ?, ?)`,
-          [
-            documentId,
-            ownerId,
-            documentId,
-            normalizeTitle(input.title),
-            input.type,
-            initialSequence,
-          ],
-        )
-        await connection.execute(
-          `insert into document_members (document_id, user_id, role)
-           values (?, ?, 'owner')`,
-          [documentId, ownerId],
-        )
-
-        if (initialCollaborationUpdate) {
+        return await withDatabaseTransaction(database, async (connection) => {
+          await requireDatabaseUser(connection, ownerId)
           await connection.execute(
-            `insert into yjs_document_updates (document_id, revision_no, \`update\`)
-             values (?, ?, ?)`,
+            `insert into documents
+               (id, owner_id, collaboration_key, title, type,
+                collaboration_sequence)
+             values (?, ?, ?, ?, ?, ?)`,
             [
               documentId,
+              ownerId,
+              documentId,
+              title,
+              input.type,
               initialSequence,
-              Buffer.from(initialCollaborationUpdate),
             ],
           )
-        }
+          await connection.execute(
+            `insert into document_members (document_id, user_id, role)
+             values (?, ?, 'owner')`,
+            [documentId, ownerId],
+          )
 
-        const rows = await connection.queryRows<DocumentRow>(
-          `select d.id, d.collaboration_key, d.title, d.type, d.status,
-                  m.role, d.created_at, d.updated_at, d.trashed_at
-           from documents d
-           join document_members m
-             on m.document_id = d.id and m.user_id = ?
-           where d.id = ?`,
-          [ownerId, documentId],
-        )
-        const row = rows[0]
+          if (snapshot) {
+            await connection.execute(
+              `insert into yjs_document_snapshots
+                 (document_id, revision_no, object_key, byte_size, sha256, etag)
+               values (?, ?, ?, ?, ?, ?)`,
+              [documentId, initialSequence, snapshot.objectKey, snapshot.byteSize, snapshot.sha256, snapshot.etag],
+            )
+          }
 
-        if (!row) throw new Error('Failed to read the created document.')
+          const rows = await connection.queryRows<DocumentRow>(
+            `select d.id, d.collaboration_key, d.title, d.type, d.status,
+                    m.role, d.created_at, d.updated_at, d.trashed_at
+             from documents d
+             join document_members m
+               on m.document_id = d.id and m.user_id = ?
+             where d.id = ?`,
+            [ownerId, documentId],
+          )
+          const row = rows[0]
 
-        await connection.commit()
-        return toDocumentSummary(row)
+          if (!row) throw new Error('Failed to read the created document.')
+
+          created = toDocumentSummary(row)
+          return created
+        })
       } catch (error) {
-        await rollbackQuietly(connection)
+        if (snapshot) {
+          if (created) {
+            // COMMIT may have succeeded despite a lost reply. A current read on
+            // a new transaction waits for that insert to resolve. If the check
+            // itself fails, keep the object rather than risk deleting live data.
+            const published = await withDatabaseTransaction(database, (connection) =>
+              connection.queryRows<{ id: string }>(
+                'select id from documents where id = ? for share', [documentId],
+              ),
+            )
+            if (published.length) return created
+          }
+          await removeSnapshot(snapshot.objectKey)
+        }
         throw error
-      } finally {
-        connection.release()
       }
     },
 
@@ -529,7 +568,7 @@ export function createMySqlDocumentService(
     },
 
     async permanentlyDelete(userId, documentId) {
-      return withDatabaseTransaction(database, async (connection) => {
+      const removed = await withDatabaseTransaction(database, async (connection) => {
         // Same parent lock as member/file/version/persistence writers. Check
         // ownership with a current read, including after waiting for the lock.
         const rows = await connection.queryRows<{ id: string }>(
@@ -540,19 +579,27 @@ export function createMySqlDocumentService(
            for update`,
           [documentId, userId, userId],
         )
-        if (!rows[0]) return false
+        if (!rows[0]) return null
+
+        const objects = await connection.queryRows<{ object_key: string }>(
+          'select object_key from yjs_document_snapshots where document_id = ? for update', [documentId],
+        )
+        if (objects.length && !snapshots) throw new Error('Deletion requires a collaboration snapshot store.')
 
         await connection.execute('delete from document_members where document_id = ?', [documentId])
         await connection.execute('delete from document_shares where document_id = ?', [documentId])
         await connection.execute('delete from document_versions where document_id = ?', [documentId])
         await connection.execute('delete from yjs_document_updates where document_id = ?', [documentId])
         await connection.execute('delete from yjs_document_snapshots where document_id = ?', [documentId])
-        // Preserve the former SET NULL behavior; physical object cleanup is
-        // outside this transaction and outside this feature's scope.
+        // Ordinary uploaded files keep their existing SET NULL lifecycle.
         await connection.execute('update uploaded_files set document_id = null where document_id = ?', [documentId])
         const result = await connection.execute('delete from documents where id = ?', [documentId])
-        return result.affectedRows === 1
+        if (result.affectedRows !== 1) throw new Error('Failed to delete the locked document.')
+        return objects
       })
+      if (!removed) return false
+      await Promise.all(removed.map(({ object_key }) => removeSnapshot(object_key)))
+      return true
     },
 
     async restore(userId, documentId) {

@@ -36,6 +36,15 @@ export function readConversionConfig(env: NodeJS.ProcessEnv = process.env): Conv
     const name = `CONVERSION_${key.replace(/([A-Z])/gu, '_$1').toUpperCase()}`
     limits[key] = readInteger(env[name], limits[key], name)
   }
+  // Old templates pin both ordinary limits. Respect stricter local policies
+  // unless the operator explicitly configures the Excel data limit.
+  if (env.CONVERSION_MAX_SPREADSHEET_XML_BYTES === undefined) {
+    for (const key of ['maxEntryBytes', 'maxXmlBytes'] as const) {
+      if (limits[key] < DEFAULT_OFFICE_CONVERSION_LIMITS[key]) {
+        limits.maxSpreadsheetXmlBytes = Math.min(limits.maxSpreadsheetXmlBytes, limits[key])
+      }
+    }
+  }
   // XLSX's actual format dimensions, not a row*column allocation budget.
   if (limits.maxColumns > 16_384 || limits.maxRows > 1_048_576) throw new TypeError('Configured XLSX dimensions exceed the file format.')
   return {

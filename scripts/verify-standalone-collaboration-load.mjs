@@ -34,7 +34,7 @@ const realStore = createObjectStorageCollaborationSnapshotStore(storage)
 const keys = new Set(), users = [], peers = new Set()
 const store = { ...realStore, async close() {}, async save(input, options) { const result = await realStore.save(input, options); keys.add(result.objectKey); return result } }
 const authentication = createMySqlAuthenticationService(database)
-const documents = createMySqlDocumentService(database)
+const documents = createMySqlDocumentService(database, store)
 let collaboration, api, proxy
 try {
   const suffix = randomUUID().slice(0, 8)

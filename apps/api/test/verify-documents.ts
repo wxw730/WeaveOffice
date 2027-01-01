@@ -17,7 +17,11 @@ import { createApiServer } from '../src/routes/index.js'
 async function verify(): Promise<void> {
   const database = createMySqlDatabase(readDatabaseConfig())
   const authentication = createMySqlAuthenticationService(database)
-  const documents = createMySqlDocumentService(database)
+  const removedKeys: string[] = []
+  const documents = createMySqlDocumentService(database, {
+    async save() { throw new Error('Blank documents must not write a snapshot.') },
+    async delete({ objectKey }) { removedKeys.push(objectKey) },
+  })
   const suffix = randomUUID().slice(0, 8)
   const userIds: string[] = []
 
@@ -377,13 +381,14 @@ async function verify(): Promise<void> {
         headers: { cookie: ownerCookie },
       })
       assert.equal(secondTrashResponse.statusCode, 200)
+      const snapshotKey = `verification/${randomUUID()}/snapshot.yjs`
       await database.execute(
         `insert into yjs_document_snapshots
            (document_id, revision_no, object_key, byte_size, sha256)
          values (?, 0, ?, 1, ?)`,
         [
           apiDocument.id,
-          `verification/${randomUUID()}/snapshot.yjs`,
+          snapshotKey,
           'd'.repeat(64),
         ],
       )
@@ -411,6 +416,7 @@ async function verify(): Promise<void> {
         headers: { cookie: ownerCookie },
       })
       assert.equal(permanentDeleteResponse.statusCode, 204)
+      assert.deepEqual(removedKeys, [snapshotKey])
       const cascadeResult = await database.queryRows<{ count: string }>(
         `select (
            (select count(*) from document_members where document_id = ?) +

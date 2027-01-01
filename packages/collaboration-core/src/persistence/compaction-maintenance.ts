@@ -5,6 +5,7 @@ export const DEFAULT_COLLABORATION_COMPACTION_MAX_CONCURRENCY = 2
 
 export interface CompactionReport {
   outcome: 'success' | 'failed'
+  skipped?: 'snapshot_current'
   durationMs: number
   failedStage: string | null
   stageMs: Record<string, number>

@@ -5,7 +5,7 @@ import {
   type AuthenticatedUser,
   type AuthenticationService,
 } from '@weaveoffice/auth'
-import type { DocumentService } from '@weaveoffice/documents'
+import { DocumentSnapshotStorageError, type DocumentService } from '@weaveoffice/documents'
 import {
   FileServiceError,
   type FileService,
@@ -270,10 +270,10 @@ async function storeOfficeImport(
   }
 }
 
-function sendImportStorageError(reply: ApiReply, error: FileServiceError) {
+function sendImportStorageError(reply: ApiReply, error: FileServiceError | DocumentSnapshotStorageError) {
   return reply.code(503).send({
     error: {
-      code: error.code,
+      code: error instanceof DocumentSnapshotStorageError ? 'FILE_CONTENT_UNAVAILABLE' : error.code,
       message: '导入文件保存到对象存储失败，请稍后重试。',
     },
   })
@@ -385,7 +385,7 @@ export function registerImportRoutes(
             if (error instanceof SpreadsheetImportError) {
               return sendImportError(reply, error)
             }
-            if (error instanceof FileServiceError) {
+            if (error instanceof FileServiceError || error instanceof DocumentSnapshotStorageError) {
               return sendImportStorageError(reply, error)
             }
             throw error
@@ -474,7 +474,7 @@ export function registerImportRoutes(
           if (error instanceof DocumentImportError || error instanceof DocumentListsMetadataError) {
             return sendDocumentImportError(reply, error)
           }
-          if (error instanceof FileServiceError) {
+          if (error instanceof FileServiceError || error instanceof DocumentSnapshotStorageError) {
             return sendImportStorageError(reply, error)
           }
           throw error

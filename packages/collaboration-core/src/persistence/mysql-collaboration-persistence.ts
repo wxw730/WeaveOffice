@@ -193,20 +193,23 @@ export function createMySqlCollaborationPersistence(
           [document.id, snapshotSequence],
         )
 
-        if (!snapshot && updateRows.length === 0) {
+        const base = snapshot
+          ? await options.snapshots.load(toSnapshotDescriptor(snapshot))
+          : null
+        if (updateRows.length === 0) {
+          if (parseSequence(document.sequence) > Math.max(0, snapshotSequence)) {
+            throw new Error('Missing persisted collaboration data.')
+          }
+          // The store has verified the byte length and SHA-256. The room
+          // applies the update once, before it starts accepting edits.
           await connection.commit()
-          return null
+          return base
         }
 
         const yDocument = new Y.Doc()
 
         try {
-          if (snapshot) {
-            Y.applyUpdate(
-              yDocument,
-              await options.snapshots.load(toSnapshotDescriptor(snapshot)),
-            )
-          }
+          if (base) Y.applyUpdate(yDocument, base)
 
           for (const persistedUpdate of updateRows) {
             parseSequence(persistedUpdate.revision_no)
@@ -319,9 +322,9 @@ export function createMySqlCollaborationPersistence(
           const updateRows = await diagnostic.measure('readUpdates', () => transaction.queryRows<PersistedUpdateRow>(
             `select revision_no, \`update\` as \`update\`
              from yjs_document_updates
-             where document_id = ? and revision_no > ? and revision_no <= ?
+             where document_id = ? and revision_no > ?
              order by revision_no`,
-            [document.id, previousSequence, parseSequence(document.sequence)],
+            [document.id, previousSequence],
           ))
           return { document, snapshotRows, updateRows }
         })
@@ -332,6 +335,21 @@ export function createMySqlCollaborationPersistence(
         sqlUpdateRows = report.updateCount
         sqlUpdateBytes = report.updateBytes
         diagnostic.setCompactionSql({ sqlUpdateRows, sqlUpdateBytes })
+        // The parent row is locked. Only the database can tell us whether a
+        // previous room left durable updates waiting to be compacted.
+        const baseSequence = previousSnapshot ? parseSequence(previousSnapshot.revision_no) : 0
+        if (previousSnapshot && baseSequence === currentSequence && !updateRows.length) {
+          commitAttempted = true
+          await measure('commit', () => transaction.commit())
+          report.skipped = 'snapshot_current'
+          report.outcome = 'success'
+          return
+        }
+        const lastUpdate = updateRows.at(-1)
+        if (baseSequence > currentSequence ||
+            (lastUpdate ? parseSequence(lastUpdate.revision_no) : baseSequence) !== currentSequence) {
+          throw new Error('Inconsistent collaboration revisions during compaction.')
+        }
         const previous = previousSnapshot ? await measure('download', () => options.snapshots.load(
           toSnapshotDescriptor(previousSnapshot), { signal: controller.signal },
         )) : null

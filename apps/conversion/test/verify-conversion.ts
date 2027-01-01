@@ -174,6 +174,30 @@ try {
     }
   }
 
+  // Exercise real workbook mapping across the two per-entry limits at a
+  // reduced scale. Leave all other XML (including styles) under both limits.
+  const dataWorkbook = new ExcelJS.Workbook()
+  const dataSheet = dataWorkbook.addWorksheet('data')
+  for (let index = 0; index < 1000; index++) dataSheet.addRow([`row-${index}-${'x'.repeat(50)}`])
+  const dataBytes = new Uint8Array(await dataWorkbook.xlsx.writeBuffer() as ArrayBuffer)
+  const dataZip = await JSZip.loadAsync(dataBytes)
+  for (const path of ['xl/worksheets/sheet1.xml', 'xl/sharedStrings.xml']) {
+    assert.ok((await dataZip.file(path)!.async('nodebuffer')).length > 32 * 1024)
+  }
+  config.limits = { ...limits, maxEntryBytes: 32 * 1024, maxXmlBytes: 12 * 1024, maxSpreadsheetXmlBytes: 96 * 1024 }
+  const dataImport = await client.importOffice('xlsx', dataBytes, 'large-data.xlsx')
+  const { workbook: restored } = decodeCollaborativeWorkbookUpdateWithFeatures(dataImport.initialUpdate, readAccess)
+  const restoredSheet = restored.sheets[restored.sheetOrder[0]!]!
+  assert.equal(dataImport.stats.populatedCellCount, 1000)
+  for (let index = 0; index < 1000; index++) {
+    assert.equal(restoredSheet.cellData?.[index]?.[0]?.v, dataSheet.getCell(index + 1, 1).value)
+  }
+  config.limits.maxSpreadsheetXmlBytes = 32 * 1024
+  await assert.rejects(client.importOffice('xlsx', dataBytes, 'PRIVATE.xlsx'), (error: unknown) =>
+    error instanceof OfficeConversionError && error.statusCode === 413 && error.code === 'CONVERSION_RESOURCE_LIMIT' &&
+    /Excel .*单项解压大小 .*上限 32768/.test(error.message))
+  config.limits = { ...limits }
+
   // Admission rejects immediately; parent health stays responsive during work.
   const workbook = new ExcelJS.Workbook()
   const sheet = workbook.addWorksheet('预算')

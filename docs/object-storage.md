@@ -107,10 +107,10 @@ fileId 确实属于该有效文档、文件 ready 且未删除、bucket 匹配�
 CSV、ZIP、XLSX 和 DOCX，不接收 SVG/HTML 等可执行内容。这里的签名校验是基础格式防护，不能替代
 后续生产环境的病毒扫描和内容安全策略。
 
-XLSX/DOCX 导入继续先完成格式解析和 Yjs 初始编码，再创建在线文档并保存原始文件。MySQL 持久化
-模式必须启用对象存储；如果 MinIO/S3 写入失败，接口返回 503，并将刚创建的文档、成员关系和首个
-Yjs Update 补偿删除，避免向用户返回半成功文档。成功时原始文件记录使用 `purpose=import`，关联
-新文档 ID，导入接口的现有响应结构保持不变。
+XLS、XLSX、DOCX 导入完成转换后，API 先将初始 Yjs 正文写入自动快照目录，再事务创建文档、
+所有者关系和第 1 版快照索引。初始快照上传失败返回 503。后续保存图片或原件失败时，沿用文件和文档
+补偿流程，永久删除事务提交后再清理快照对象。成功时原始文件记录使用 `purpose=import`，关联
+新文档 ID，导入接口响应结构不变。详见[导入存储与失败处理](office-conversion-service.md)。
 
 表格和 Word 复用 Univer Drawing 插件提供的 `IImageIoService` 扩展点：用户选择或粘贴图片时，
 浏览器先把原始二进制上传到文件 API，上传成功后 Univer 才创建 drawing。Yjs 中只保存

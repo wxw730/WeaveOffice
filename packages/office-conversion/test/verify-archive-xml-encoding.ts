@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import JSZip from 'jszip'
 import { DEFAULT_OFFICE_CONVERSION_LIMITS, OfficeConversionError } from '@weaveoffice/shared'
 import { checkOfficeArchiveBudget } from '../src/archive-budget.js'
+import { readConversionConfig } from '../src/config.js'
 import { createXmlStreamDecoder } from '../src/xml-stream-decoder.js'
 
 type XmlEncoding = 'utf-8' | 'utf-16le' | 'utf-16be'
@@ -29,6 +30,40 @@ async function archive(xml: string | Uint8Array, path = 'customXml/item1.xml'): 
 
 const hasCode = (code: string) => (error: unknown): boolean =>
   error instanceof OfficeConversionError && error.code === code
+
+// Use small boundaries here to exercise both archive metadata and actual
+// inflated bytes without relying on the size of the compressed file.
+async function verifySpreadsheetXmlLimits(): Promise<void> {
+  const legacy = readConversionConfig({ CONVERSION_MAX_ENTRY_BYTES: '33554432', CONVERSION_MAX_XML_BYTES: '12582912' }).limits
+  assert.equal(legacy.maxSpreadsheetXmlBytes, 64 * 1024 * 1024)
+  assert.equal(legacy.maxXmlBytes, 12 * 1024 * 1024)
+  assert.equal(readConversionConfig({ CONVERSION_MAX_XML_BYTES: '128' }).limits.maxSpreadsheetXmlBytes, 128)
+  assert.equal(readConversionConfig({ CONVERSION_MAX_ENTRY_BYTES: '96' }).limits.maxSpreadsheetXmlBytes, 96)
+  const custom = readConversionConfig({
+    CONVERSION_MAX_ENTRY_BYTES: '192', CONVERSION_MAX_XML_BYTES: '128', CONVERSION_MAX_SPREADSHEET_XML_BYTES: '256',
+  }).limits
+  const payload = '<root>' + 'x'.repeat(243) + '</root>'
+  const overLimit = hasCode('CONVERSION_RESOURCE_LIMIT')
+  for (const path of ['xl/worksheets/sheet1.xml', 'xl/sharedStrings.xml']) {
+    const bytes = await archive(payload, path)
+    await checkOfficeArchiveBudget(bytes, custom, 'xlsx')
+    await assert.rejects(checkOfficeArchiveBudget(bytes, custom, 'docx'), overLimit)
+    for (const key of ['maxSpreadsheetXmlBytes', 'maxXmlTotalBytes', 'maxInflatedBytes']) {
+      await assert.rejects(checkOfficeArchiveBudget(bytes, { ...custom, [key]: 255 }, 'xlsx'), overLimit)
+    }
+    const central = bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]))
+    bytes.writeUInt32LE(1, central + 24)
+    await assert.rejects(checkOfficeArchiveBudget(bytes, { ...custom, maxSpreadsheetXmlBytes: 255 }, 'xlsx'), overLimit)
+  }
+  for (const path of ['xl/styles.xml', 'xl/worksheets/_rels/sheet1.xml.rels', 'xl/worksheets/other.xml',
+    'xl/cellimages.xml', 'word/document.xml', 'xl/media/image1.png', 'xl/other.bin']) {
+    await assert.rejects(checkOfficeArchiveBudget(await archive(payload, path), custom, 'xlsx'), overLimit)
+  }
+  const combined = await new JSZip().file('xl/worksheets/sheet1.xml', payload).file('xl/sharedStrings.xml', payload)
+    .generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  await assert.rejects(checkOfficeArchiveBudget(combined, { ...custom, maxXmlTotalBytes: 511 }, 'xlsx'), overLimit)
+}
+await verifySpreadsheetXmlLimits()
 let decodingCases = 0
 let archiveCases = 0
 for (const encoding of encodings) {

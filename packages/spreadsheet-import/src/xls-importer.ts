@@ -159,7 +159,7 @@ export async function importXlsWorkbook(data: Uint8Array, options: ImportXlsxOpt
     zip.file('xl/workbook.xml', (await properties.async('string')).replace(/\bdate1904="(true|false)"/gu, (_, value: string) => `date1904="${value === 'true' ? '1' : '0'}"`))
     intermediate = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
     budget(intermediate.byteLength <= limits.maxInputBytes, '规范化 XLSX 大小')
-    await checkOfficeArchiveBudget(intermediate, limits)
+    await checkOfficeArchiveBudget(intermediate, limits, 'xlsx')
     const result = await importXlsxWorkbook(intermediate, {
       ...options, fileName: options.fileName.replace(/\.xls$/iu, '.xlsx'), limits,
     })
